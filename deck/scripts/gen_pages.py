@@ -1,4 +1,4 @@
-"""生成 P14 竞品矩阵与 P16/P17 备用问答 SVG（矩阵数据来自竞品调研 §2.2，问答压缩自 PPT 大纲附表）。
+"""生成 P17 竞品矩阵与 P19/P20 备用问答 SVG（矩阵数据来自竞品调研 §2.2，问答压缩自 PPT 大纲附表）。
 
     python3 deck/scripts/gen_pages.py
 """
@@ -66,7 +66,7 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-# ---------- P14 ----------
+# ---------- P17 ----------
 COLS = ["转账", "账单", "理财", "卡片", "订阅", "跨场景", "强认证", "执行交易"]
 ROWS = [
     ("Revolut AIR", "?●◐●◐?◐◐"),
@@ -98,7 +98,7 @@ def p14():
     x0, name_w, col_w = 56, 172, 70
     y0, hdr_h, row_h = 136, 40, 44
     width = name_w + col_w * len(COLS)
-    s = head("14", "Part 5 · 证据与边界", "竞品对比")
+    s = head("17", "Part 5 · 证据与边界", "竞品对比")
     total_h = hdr_h + row_h * len(ROWS)
     s += f'\n  <g id="matrix" data-pptx-bounds="{x0} {y0} {width} {total_h}">\n'
     s += f'    <rect x="{x0}" y="{y0}" width="{width}" height="{hdr_h}" rx="8" ry="8" fill="#F5F6F8"/>\n'
@@ -153,10 +153,10 @@ def p14():
         s += "</text>\n"
         y += 30 + 26 * (len(lines) - 1) + 66
     s += "  </g>\n</svg>\n"
-    (OUT / "14_competitors.svg").write_text(s)
+    (OUT / "17_competitors.svg").write_text(s)
 
 
-# ---------- P16 / P17 ----------
+# ---------- P19 / P20 ----------
 QA = [
     ("规则模型分工", "规则这么多，为什么还需要 AI？",
      "规则处理完整识别的高频请求；模型处理开放理解、指代、复杂规划（第 4、6、9 页）。规则录屏不证明真实模型规划能力。"),
@@ -194,7 +194,7 @@ QA = [
 
 
 def qa_page(num, title, items, fname, start):
-    s = head(num, "Part 6 · 备用（不计入 8 分钟）", title)
+    s = head(num, "Part 6 · 备用问答（不计入讲解时长）", title)
     card_w, card_h, gap_x, gap_y = 572, 122, 24, 12
     for k, (topic, q, a) in enumerate(items):
         col, row = k % 2, k // 2
@@ -218,6 +218,6 @@ def qa_page(num, title, items, fname, start):
 
 if __name__ == "__main__":
     p14()
-    qa_page("16", "备用问答（一）", QA[:8], "16_backup_qa_1.svg", 1)
-    qa_page("17", "备用问答（二）", QA[8:], "17_backup_qa_2.svg", 9)
+    qa_page("19", "备用问答（一）", QA[:8], "19_backup_qa_1.svg", 1)
+    qa_page("20", "备用问答（二）", QA[8:], "20_backup_qa_2.svg", 9)
     print("ok")

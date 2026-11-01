@@ -94,8 +94,11 @@ async function main() {
   }
 
   try {
-    if (process.env.SHOT_PART !== 'extra') await mainLine()
-    await extras()
+    const part = process.env.SHOT_PART
+    if (!part) await mainLine()
+    if (!part || part === 'extra') await extras()
+    if (!part || part === 'innov') await innovation()
+    if (part === 'handoff') await handoff(process.env.SHOT_HANDOFF)
   } catch (e) {
     await page.screenshot({ path: path.join(OUT, '_error.png') })
     throw e
@@ -283,6 +286,27 @@ async function main() {
     }
     await say('我的联系人')
     await shot(lastMsg(), '54_contacts_msg')
+  }
+
+  async function innovation() {
+    // ── 创新页：知识库问答（规则模式，不改写问题）
+    await reset()
+    await enter()
+    await say('卡被盗刷银行赔吗')
+    await shot(lastMsg(), '60_kb_stolen_msg')
+    await say('订的鲜花能七天无理由退货吗')
+    await shot(lastMsg(), '61_kb_return_msg')
+  }
+
+  async function handoff(code) {
+    // ── 企业微信引导链接打开 App：转交码要在 innov 之后由渠道生成（重置临时库会清掉它），见 README
+    if (page.url().startsWith('http')) await page.evaluate(() => { sessionStorage.clear(); localStorage.clear() })
+    await page.goto(`${BASE}/?r=${code}`)
+    await page.getByTestId('entry-face').waitFor()
+    await view('62_handoff_face')
+    await enter()
+    await page.getByText('已带入你在企业微信里的请求').waitFor()
+    await view('63_handoff_prefilled')
   }
 }
 

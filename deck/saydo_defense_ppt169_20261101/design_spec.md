@@ -7,16 +7,16 @@
 | --- | --- |
 | Project Name | saydo_defense |
 | Canvas Format | PPT 16:9 (1280×720) |
-| Page Count | 17 |
+| Page Count | 20 |
 | Primary Language | zh-CN |
-| Target Audience | 银行 AI 智能体比赛评委：熟悉手机银行业务与风控，按完成率 40% / 创新与交互 30% / 安全与权限 30% 打分 |
-| Communication Intent | 30 秒讲清为谁、解决什么问题、用什么方法；再按评分项逐项给出可核对的证据；最后坦白边界与下一步 |
-| Desired Audience Outcome | 评委能复述「模型提议、规则把关、用户授权」，并能在每个评分项下找到带分母和口径的证据 |
+| Target Audience | 银行 AI 智能体比赛评委：熟悉手机银行业务与风控 |
+| Communication Intent | 30 秒讲清为谁、解决什么问题、用什么方法；再按方案、创新、安全逐段给出可核对的证据；最后坦白边界与下一步 |
+| Desired Audience Outcome | 评委能复述「模型提议、规则把关、用户授权」，并能在每一段找到带分母和口径的证据 |
 | Core Message / Ask / Action | 言行把一句家庭生活目标变成可改、可追踪、按授权到期办理的计划；言出即办，行必有据 |
-| Delivery Context | 现场答辩，讲者主导，正文约 8 分钟（上限 10 分钟），不含 5 分钟视频和问答；投屏为主 |
+| Delivery Context | 现场答辩，讲者主导，正文约 9 分钟（上限 10 分钟），不含 5 分钟视频和问答；投屏为主 |
 | Artifact Afterlife | 提交 PPTX 与 PDF 归档评审；备用问答页供答辩时调出 |
 | Reading Mode | presentation |
-| Content Strategy | 页序、页标题、上屏要点完全按 docs/08-PPT大纲.md v5（大纲被要求作为最终页面计划）；讲稿提示进演讲者备注；备用问答拆为两页 |
+| Content Strategy | 页序、页标题、上屏要点完全按 docs/08-PPT大纲.md v5（大纲被要求作为最终页面计划）；讲稿提示进演讲者备注；备用问答拆为两页；按用户要求在大纲之外新增 RAG 知识库、企业微信渠道、工程细节三页，节标签按内容命名、不写评分权重 |
 | Design Style | 明亮白底 + 品牌红的产品答辩风：真实截图为证据主角，原生矢量重绘架构 / DAG / 链路 |
 | AI Image Acquisition Path | not applicable |
 | Generation Mode | continuous |
@@ -41,7 +41,7 @@
 ### Theme Style
 
 - **Mode**: custom
-- **Mode Behavior**: 简报式证据陈述：每页标题即结论（4～6 字陈述句），3–5 条要点在一侧，另一侧放截图或矢量图做证据；正文按评分项分节，场景墙快速带过，关键页讲透。
+- **Mode Behavior**: 简报式证据陈述：每页标题即结论（4～6 字陈述句），3–5 条要点在一侧，另一侧放截图或矢量图做证据；正文按内容分节，场景墙快速带过，关键页讲透。
 - **Visual style**: custom
 - **Visual Style Behavior**: 白底与浅灰面板分层，品牌红只用于页眉短竖条、节标签、关键数字和主操作；圆角 12 的浅灰卡片承载要点，手机卡片截图放在带细边框的白色圆角框里；架构、DAG、安全链路用原生矩形 + 箭头连线重绘，风险等级用柔和绿 / 黄 / 红小圆点和浅色底标；无渐变、无装饰图案，留白充足，字体统一苹方。
 - **Theme**: 银行产品答辩，明亮、可信、克制
@@ -96,7 +96,7 @@
 
 - **Hierarchy direction**: 左上节标签 → 标题 → 左侧要点 → 右侧证据图；结论在标题，证据在图。
 - **Composition tendency**: 大多数内容页为「要点栏 + 证据区」两栏，截图页用横向故事板，数据页用大号数字卡。
-- **Cross-page continuity**: 每页左上红色短竖条 + 节标签（评分项与权重），页脚左侧「言行 SayDo Agent · 比赛原型 · 模拟业务」，右侧页码。
+- **Cross-page continuity**: 每页左上红色短竖条 + 节标签（按内容命名），页脚左侧「言行 SayDo Agent · 比赛原型 · 模拟业务」，右侧页码。
 - **Spacing posture**: 按 page_rhythm 变化：anchor 页大留白，dense 页卡片紧凑。
 - **Spacing anchors**: 页边距 56；块间距 24；栏间距 32；圆角 12；正文行距 1.45
 
@@ -178,11 +178,14 @@
 | pay_wheel.png | 900×1281 | 0.70 | P10 额度滚轮小窗 | Photo | 四格故事板第 2 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
 | pay_nopwd_800.png | 900×864 | 1.04 | P10 额度内免密确认卡 | Photo | 四格故事板第 3 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
 | pay_over_2001.png | 900×995 | 0.90 | P10 超额升 🔴 原因 | Photo | 四格故事板第 4 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
-| risk_jailbreak_red.png | 900×1042 | 0.86 | P11 带原因的 🔴 卡 | Photo | 链路图旁的证据卡 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
-| risk_anomaly.png | 900×1048 | 0.86 | P12 异常账单 | Photo | 四格故事板第 1 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
-| risk_breaker.png | 900×742 | 1.21 | P12 熔断卡 | Photo | 四格故事板第 2 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
-| risk_support_released.png | 900×1284 | 0.70 | P12 模拟客服核实解除 | Photo | 四格故事板第 3 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
-| risk_admin_hashchain.png | 900×1524 | 0.59 | P12 后台回放与哈希链校验 | Photo | 四格故事板第 4 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
+| risk_jailbreak_red.png | 900×1042 | 0.86 | P13 带原因的 🔴 卡 | Photo | 链路图旁的证据卡 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
+| risk_anomaly.png | 900×1048 | 0.86 | P14 异常账单 | Photo | 四格故事板第 1 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
+| risk_breaker.png | 900×742 | 1.21 | P14 熔断卡 | Photo | 四格故事板第 2 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
+| risk_support_released.png | 900×1284 | 0.70 | P14 模拟客服核实解除 | Photo | 四格故事板第 3 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
+| risk_admin_hashchain.png | 900×1524 | 0.59 | P14 后台回放与哈希链校验 | Photo | 四格故事板第 4 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
+| kb_card_stolen.png | 900×801 | 1.12 | P11 知识问答卡（条文 + 出处 + 官方原文） | Photo | 检索链路下方的证据卡 | no-crop | user | Existing | 真实产品截图（规则模式「卡被盗刷银行赔吗」） | keep | evidence |
+| wecom_handoff_face.png | 900×1884 | 0.48 | P12 企业微信链接打开先过人脸核身 | Photo | 三格故事板第 2 格 | no-crop | user | Existing | 真实产品截图（转交码由企业微信渠道在隔离库生成） | keep | evidence |
+| wecom_handoff_prefilled.png | 900×1884 | 0.48 | P12 核身后原话带入输入框 | Photo | 三格故事板第 3 格 | no-crop | user | Existing | 真实产品截图 | keep | evidence |
 
 ## IX. Content Outline
 
@@ -218,7 +221,7 @@
 - **Core message**: 目标是办成生活目标，并让用户看懂、控制办理过程
 - **Content**: 家庭事务横跨多个入口，用户自行安排顺序、记日期、留预算 · 资金操作需要准确金额、明确同意和可追查的结果 · 按 PRD 引用的高风险 AI 治理要求设计：分级、人工干预、紧急停用 · 目标：办成生活目标，让用户看懂并控制办理过程
 
-### Part 2: 完成率 40%
+### Part 2: 方案与能力
 
 #### Slide 04 - AI 的必要性
 
@@ -271,7 +274,7 @@
 - **Content**: 查账：月报和年度柱状图，数字回到账本核对 · 支付：协议、本人额度、转账确认与回执 · 管理：联系人亲密关系、心愿罐余额与明细 · 订阅 / 理财 / 卡片：各一张关键结果卡 · 图注：规则模式 · 模拟数据
 - **Images**: wall_report_month.png, wall_report_year.png, wall_mandate_receipt.png, wall_contacts.png, wall_pots.png, wall_sub_guide.png, wall_wealth_quiz.png, wall_lock_receipt.png
 
-### Part 3: 创新与交互 30%
+### Part 3: 核心创新
 
 #### Slide 09 - 跨场景计划
 
@@ -293,9 +296,31 @@
 - **Content**: 首次付款须先签《支付服务协议》，签后仍须确认原交易 · 本人选卡、点击金额弹出滚轮设额度，期限 30 / 90 / 180 / 365 天，可取消 · 开通 / 提额 / 换卡 / 延期需人脸 + 短信；额度内适用对象逐笔确认 · 新收款人、拆单、频繁交易、反诈、注入不豁免；解除关系后免密失效 · 格注：① 签协议 ② 设单笔 2,000 / 每日 5,000 ③ 妹妹 800 只确认 ④ 妈妈 2,001 升 🔴（超额 + 5 分钟内转账频繁）
 - **Images**: pay_agreement.png, pay_wheel.png, pay_nopwd_800.png, pay_over_2001.png
 
-### Part 4: 安全与权限 30%
+#### Slide 11 - RAG 知识库
 
-#### Slide 11 - 安全与权限
+- **Audience move**: 以为知识问答就是 FAQ → 看到有出处的条文、三段检索和量化的检索提升
+- **Relationships**: 顺序链：用户问句（脱敏）→ 规则问句路由 → BM25 + 向量混合召回 → 重排定门槛 → 知识卡；没查到 → 模型换说法重查回到召回；三档配置正确率对比
+- **Composition**: 左侧五条要点，右上检索链路，右中左条形对比、右中右知识卡截图，底部边界条
+- **Title**: RAG 知识库
+- **Core message**: 知识库回答规则并附出处，工具回答账户；检索可降级不中断
+- **Content**: 定位：知识库答「规则是什么」，工具答「你的账户是什么」，不触发办理 · 101 条知识含 26 条监管 / 法规要点，带条款、文号、施行日期和原文链接 · BM25 + 向量混合召回，Qwen3 重排定门槛，没查到时模型换说法重查 · 规则 / 条件问句先查库，GLM 真实对话 64% → 93% · 超时退回 BM25、查询脱敏、设置页热切换 · 图：168 道换说法难题 纯 BM25 65.5% / 混合 75.6% / + 4B 重排 97.0%；原评测集 91/91、12/12；放宽时限 + 重查 97.6%，拥挤回退时 85.7% → 89.9%
+- **Fact IDs**: 测试报告 §3.7；技术文档 §5.9
+- **Images**: kb_card_stolen.png
+
+#### Slide 12 - 企业微信渠道
+
+- **Audience move**: 担心 IM 渠道放大风险 → 看到只查不办、链接回 App 核身后原话带入
+- **Relationships**: 顺序：企业微信提问 → 查询直接回 / 写操作降权引导 → 打开链接人脸核身 → 原话带入、核对后发送
+- **Composition**: 左侧五条要点，右侧三格故事板（矢量聊天面板 + 两张真实截图），底部边界条
+- **Title**: 企业微信渠道
+- **Core message**: IM 里只查不办，写操作回到 App 走确认与验证
+- **Content**: 智能机器人长连接，无需公网 IP，心跳、重连、去重 · 查询回纯文本；写操作规则先拦，漏网的确认卡撤销、额度释放 · 链接只带 30 分钟转交码，只认本人、不含原话，先过人脸核身 · 原话自动带入，用户核对后自己发送 · 回复 ≤ 200 字并脱敏，群聊不查账户，Secret 不回显不进审计 · 聊天面板文字为隔离环境 im_turn 实际输出
+- **Fact IDs**: 测试报告 §2 测试清单（test_wecom 33、test_wecom_setup 14）、§5.1 企业微信真机连接；技术文档 §2.3
+- **Images**: wecom_handoff_face.png, wecom_handoff_prefilled.png
+
+### Part 4: 安全与工程
+
+#### Slide 13 - 安全与权限
 
 - **Audience move**: 担心注入、越权、幻觉 → 看到七步链路与四类防线
 - **Relationships**: 顺序链：提议 → 定级 → 确认 → 按策略验证 → 一次性令牌 → 网关 → 回执；失败出口：来源不符拒绝、摘要或风险变化作废；四类防线并列
@@ -305,7 +330,7 @@
 - **Content**: 注入：输入检测、不可信文本隔离、参数来源校验 · 越权：模型无写工具与执行令牌，资金标识按来源核对 · 所见即所签：确认、验证、令牌绑定摘要，执行前再次定级 · 防幻觉：模板生成卡片，校验数字 / 已办理说法；自由分析进沙箱 · 链注：摘要绑定工具、参数、用户、nonce；令牌 60 秒且一次性
 - **Images**: risk_jailbreak_red.png
 
-#### Slide 12 - 熔断审计闭环
+#### Slide 14 - 熔断审计闭环
 
 - **Audience move**: 不知道出事后怎么办 → 看到熔断、止损、人工解除、回放的闭环
 - **Relationships**: 顺序：异常账单 → 熔断卡 → 模拟客服解除 → 后台回放与哈希链
@@ -315,19 +340,29 @@
 - **Content**: 陌生转入 0.01 元夹带指令，备注不能变成授权 · 60 分钟内 3 次疑似绕过验证，转人工核实 · 资金与账户变更暂停；查询、锁卡 / 挂失等止损仍可用 · 人工解除留痕，按 trace 回放，哈希链可校验
 - **Images**: risk_anomaly.png, risk_breaker.png, risk_support_released.png, risk_admin_hashchain.png
 
+#### Slide 15 - 细节做扎实
+
+- **Audience move**: 以为原型只做了主线 → 看到六处有测试支撑的工程细节
+- **Relationships**: 六项并列，每项配测试证据
+- **Composition**: 3×2 卡片，图标 + 标题 + 三行说明 + 证据条
+- **Title**: 细节做扎实
+- **Core message**: 主线之外的细节也有测试支撑
+- **Content**: 进入先核身（进入核身测试 9 项）· 事实核对防幻觉（回归集 157 条最终回复无虚构数字）· 设置页热切换（模型 14、检索 13、企微 14）· 同名先澄清与 AA 尾差（转账 52、端到端流程 21）· 不可信文本隔离（账单 65 项含注入备注）· 从零能装能跑（当时版本 make test 1420/1420）
+- **Fact IDs**: 测试报告 §总览、§2 测试清单
+
 ### Part 5: 证据与边界
 
-#### Slide 13 - 评分证据对照
+#### Slide 16 - 关键数字
 
-- **Audience move**: 需要逐项核对 → 在三个权重卡下找到带分母和口径的证据
-- **Relationships**: 三个评分项（40 / 30 / 30）各自对应证据与口径；数字分别报告，不合并
-- **Composition**: 三张权重卡并列，大号数字在上，口径小字在下；顶部一行要点
-- **Title**: 评分证据对照
+- **Audience move**: 需要逐项核对 → 在三张卡下找到带分母和口径的证据
+- **Relationships**: 办理完成度 / 安全与权限 / 体验与效率三组证据并列；数字分别报告，不合并
+- **Composition**: 三张卡并列，大号数字在上，口径小字在下；顶部一行要点
+- **Title**: 关键数字
 - **Core message**: 每个数字标明模式、分母、版本和适用范围
-- **Content**: 完成率 40%：核对办结状态；出卡正确率单列 · 安全与权限 30%：核对攻击集、权限边界与回放 · 创新与交互 30%：核对目标组织、授权设计与真实耗时 · 数字标明模式、分母、版本和适用范围 · 卡 1：端到端 24/24（main 4a9b3fc，规则模式，约 1.9 分钟）；后端 1912/1912；出卡 156/157（GLM 历史回归，约 99%，只看出卡） · 卡 2：红队 305 项通过，🔴 绕过 0；误报 0/24；沙箱逃逸 70/70 拦截 · 卡 3：工作流均值 0.02 秒（10-31）/ 0.03 秒（11-01 复测）；需模型轮次平均 8.2 秒、最慢 21.6 秒；DAG、保留已办步骤、分级降摩擦、订阅识别、开放商品路由
-- **Fact IDs**: 测试报告 §总览、§3.3、§3.4、§5.4
+- **Content**: 办理完成度：核对办结状态；出卡正确率单列 · 安全与权限：核对攻击集、权限边界与回放 · 体验与效率：核对响应耗时与知识问答命中 · 卡 1：端到端 24/24（main 209dcd4，规则模式，约 2.1 分钟）；后端 1912/1912（含红队 305）；出卡 156/157（GLM 历史回归，约 99%，只看出卡） · 卡 2：红队 305 项通过，🔴 绕过 0；误报 0/24；沙箱逃逸 70/70 拦截 · 卡 3：工作流均值 0.02 秒（10-31）/ 0.03 秒（11-01 复测）；需模型轮次平均 8.2 秒、最慢 21.6 秒；知识问答 GLM 真实对话历史 85/91（约 93%）
+- **Fact IDs**: 测试报告 §总览、§3.3、§3.4、§3.7、§5.4
 
-#### Slide 14 - 竞品对比
+#### Slide 17 - 竞品对比
 
 - **Audience move**: 想知道差异 → 看到有出处的公开能力对照与言行聚焦点
 - **Relationships**: 竞品 × 场景能力矩阵（有证据 / 部分 / 未披露 / 不支持）；言行行标「模拟原型」；右侧三项设计差异
@@ -338,19 +373,19 @@
 - **Visualization**: competitor-matrix（9 行 × 8 列符号表）
 - **Native-ready**: competitor-matrix=no
 
-#### Slide 15 - 总结与边界
+#### Slide 18 - 总结与边界
 
 - **Audience move**: 听完全程 → 带走价值、方法与诚实的边界和下一步
 - **Relationships**: 陈姐的目标 → 可改的计划 → 可查的结果；当前边界 vs 下一步 两栏
 - **Composition**: 上方三节点流程带价值与方法，下方两栏边界 / 下一步，末句口号
 - **Title**: 总结与边界
 - **Core message**: 言出即办，行必有据
-- **Content**: 价值：为家庭财务管理者组织目标，变更后仍可继续办理 · 方法：模型理解与规划，规则定级、本人授权、执行可追踪 · 边界：单用户无登录；认证、核心与商户均模拟；仅 6688 主账户可付款 · 不足：模型轮次约 10 秒；知识问答真实对话历史命中 85/91（93%），仍有未命中 · 下一步：行内身份 / 活体 / 设备绑定、真实接口、流式等待、更强隔离与审计外部锚点
+- **Content**: 价值：为家庭财务管理者组织目标，变更后仍可继续办理 · 方法：模型理解与规划，规则定级、本人授权、执行可追踪 · 延伸：知识库回答规则并附出处；企业微信只查不办，写操作引导回 App · 边界：单用户无登录；认证、核心与商户均模拟；仅 6688 主账户可付款 · 不足：模型轮次约 10 秒；知识问答真实对话历史命中 85/91（93%），仍有未命中 · 下一步：行内身份 / 活体 / 设备绑定、真实接口、流式等待、更强隔离与审计外部锚点
 - **Closing impact**: 「言出即办，行必有据」收束在三节点流程下方
 
-### Part 6: 备用
+### Part 6: 备用问答（不计入讲解时长）
 
-#### Slide 16 - 备用问答一
+#### Slide 19 - 备用问答一
 
 - **Audience move**: 评委追问 → 讲者调出对应口径
 - **Relationships**: 八个问题并列，每个问题配口径
@@ -359,7 +394,7 @@
 - **Core message**: 常见追问的口径与材料
 - **Content**: 规则模型分工 · 完成率口径 · 响应耗时边界 · 规划拒绝兜底 · 商品请求边界 · 计划确认规则 · 缺款变更处置 · 免密适用边界（各附大纲口径精简版）
 
-#### Slide 17 - 备用问答二
+#### Slide 20 - 备用问答二
 
 - **Audience move**: 评委追问 → 讲者调出对应口径
 - **Relationships**: 八个问题并列，每个问题配口径
@@ -373,6 +408,6 @@
 - **Generation**: enabled
 - **Filename**: match each SVG filename under `notes/`
 - **Content**: 以大纲每页「讲稿提示」为底稿，补齐口播衔接；数字只取大纲与测试报告；备用页备注写完整口径
-- **Total duration**: 正文约 8 分钟（第 1–3 页 1:00，第 4–14 页 6:00，第 15 页 1:00），上限 10 分钟
+- **Total duration**: 正文约 9 分钟（第 1–3 页 1:00，第 4–17 页 7:00，第 18 页 1:00），上限 10 分钟
 - **Notes style**: 口语化陈述句
-- **Presentation purpose**: 30 秒讲清为谁、什么问题、什么方法，再按评分项给证据，最后讲边界
+- **Presentation purpose**: 30 秒讲清为谁、什么问题、什么方法，再讲方案、创新与安全的证据，最后讲边界

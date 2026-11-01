@@ -38,6 +38,9 @@ CROPS = {
     "risk_breaker": ("37_breaker", None),
     "risk_support_released": ("40_support_released", (0, 860, 1290, 2700)),
     "risk_admin_hashchain": ("44_admin_hashchain", (0, 515, 1290, 2700)),
+    "kb_card_stolen": ("60_kb_stolen_msg", (0, 498, 1194, 1560)),
+    "wecom_handoff_face": ("62_handoff_face", None),
+    "wecom_handoff_prefilled": ("63_handoff_prefilled", None),
 }
 
 

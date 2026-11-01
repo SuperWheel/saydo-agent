@@ -1,12 +1,12 @@
 # 答辩 PPT 源文件
 
-由 [docs/08-PPT大纲.md](../docs/08-PPT大纲.md) 用 ppt-master 制作：15 页正文 + 2 页备用问答，16:9，讲稿在演讲者备注。交付物是 `言行SayDo-答辩PPT.pptx` / `.pdf`，放在 `dist/submission/`（不入库）。
+由 [docs/08-PPT大纲.md](../docs/08-PPT大纲.md) 用 ppt-master 制作：18 页正文 + 2 页备用问答，16:9，讲稿在演讲者备注。交付物是 `言行SayDo-答辩PPT.pptx` / `.pdf`，放在 `dist/submission/`（不入库）。
 
 | 路径 | 内容 |
 |---|---|
 | `scripts/capture_shots.cjs` | 按[演示视频脚本](../docs/09-演示视频脚本.md)顺序，在隔离环境里截真实产品画面（430×900，3 倍密度） |
 | `scripts/prepare_images.py` | 把截图裁成 PPT 用图，写进 `saydo_defense_ppt169_20261101/images/` |
-| `scripts/gen_pages.py` | 生成 P14 竞品矩阵、P16/P17 备用问答的 SVG |
+| `scripts/gen_pages.py` | 生成 P17 竞品矩阵、P19/P20 备用问答的 SVG |
 | `scripts/postprocess_pptx.py` | 导出后处理：主题东亚字体改回苹方；加宽不换行文本框，避免 LibreOffice 折行 |
 | `saydo_defense_ppt169_20261101/` | ppt-master 项目：`design_spec.md`、`spec_lock.md`、`svg_output/`（每页 SVG）、`notes/total.md`（讲稿）、`icons/` |
 

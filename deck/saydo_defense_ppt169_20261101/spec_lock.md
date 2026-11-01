@@ -7,14 +7,14 @@
 
 ## communication
 - primary_language: zh-CN
-- audience: 银行 AI 智能体比赛评委，按完成率 40% / 创新与交互 30% / 安全与权限 30% 打分
-- objective: 8 分钟内讲清为谁、什么问题、什么方法，并让评委在每个评分项下找到带分母和口径的证据
+- audience: 银行 AI 智能体比赛评委，熟悉手机银行业务与风控
+- objective: 约 9 分钟讲清为谁、什么问题、什么方法，并让评委在方案、创新、安全各段找到带分母和口径的证据
 - core_message: 言行把一句家庭生活目标变成可改、可追踪、按授权到期办理的计划；言出即办，行必有据
 - consumption_mode: presentation
 
 ## mode
 - mode: custom
-- mode_behavior: 简报式证据陈述：标题即结论，3–5 条要点在一侧，截图或矢量图做证据在另一侧；按评分项分节，场景墙快速带过，关键页讲透。
+- mode_behavior: 简报式证据陈述：标题即结论，3–5 条要点在一侧，截图或矢量图做证据在另一侧；按内容分节，场景墙快速带过，关键页讲透。
 
 ## visual_style
 - visual_style: custom
@@ -53,7 +53,7 @@
 ## icons
 - library: tabler-outline
 - stroke_width: 2
-- inventory: user, users, heart, cake, gift, wallet, credit-card, lock, shield-check, shield-lock, receipt, chart-bar, chart-pie, calendar-event, list-check, route, sitemap, cpu, brain, code, robot, alert-triangle, hand-stop, history, file-search, scale, target, flag, arrow-right, repeat, bell, coin, building-bank, message-chatbot, key, fingerprint, git-branch, circle-check, circle-x, clock, pig-money, arrows-exchange, calendar-repeat, trending-up, lock-access, eye-check, link, ban, checklist, hourglass
+- inventory: user, users, heart, cake, gift, wallet, credit-card, lock, shield-check, shield-lock, receipt, chart-bar, chart-pie, calendar-event, list-check, route, sitemap, cpu, brain, code, robot, alert-triangle, hand-stop, history, file-search, scale, target, flag, arrow-right, repeat, bell, coin, building-bank, message-chatbot, key, fingerprint, git-branch, circle-check, circle-x, clock, pig-money, arrows-exchange, calendar-repeat, trending-up, lock-access, eye-check, link, ban, checklist, hourglass, face-id, settings
 
 ## images
 - cover_plan_birthday: images/cover_plan_birthday.png | source=user | crop=no-crop
@@ -77,6 +77,9 @@
 - risk_breaker: images/risk_breaker.png | source=user | crop=no-crop
 - risk_support_released: images/risk_support_released.png | source=user | crop=no-crop
 - risk_admin_hashchain: images/risk_admin_hashchain.png | source=user | crop=no-crop
+- kb_card_stolen: images/kb_card_stolen.png | source=user | crop=no-crop
+- wecom_handoff_face: images/wecom_handoff_face.png | source=user | crop=no-crop
+- wecom_handoff_prefilled: images/wecom_handoff_prefilled.png | source=user | crop=no-crop
 
 ## page_rhythm
 - P01: anchor
@@ -93,9 +96,12 @@
 - P12: dense
 - P13: dense
 - P14: dense
-- P15: anchor
+- P15: dense
 - P16: dense
 - P17: dense
+- P18: anchor
+- P19: dense
+- P20: dense
 
 ## pptx_structure
 - mode: flat
