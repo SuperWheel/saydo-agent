@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 2 · 完成率 40%</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">06</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">代码模型分工</text>
+  </g>
+
+  <g id="lane-workflow" data-pptx-bounds="56 140 540 140">
+    <rect x="56" y="140" width="540" height="140" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/code" x="76" y="158" width="26" height="26" fill="#1F2329" stroke-width="2"/>
+    <text x="112" y="178" font-size="20" font-weight="bold" fill="#1F2329">确定性工作流 <tspan font-size="14" font-weight="normal" fill="#646A73">来源标签「工作流」</tspan></text>
+    <text x="76" y="220" font-size="20" fill="#1F2329">完整识别、参数齐全的固定请求由代码工作流<tspan x="76" dy="29">处理；识别不全则交给模型</tspan></text>
+  </g>
+
+  <g id="lane-model" data-pptx-bounds="56 296 540 140">
+    <rect x="56" y="296" width="540" height="140" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/brain" x="76" y="314" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="334" font-size="20" font-weight="bold" fill="#C8102E">模型 <tspan font-size="14" font-weight="normal" fill="#646A73">来源标签「模型」</tspan></text>
+    <text x="76" y="376" font-size="20" fill="#1F2329">开放分析、多轮指代、复杂规划用模型；<tspan x="76" dy="29">账务数字始终由代码算</tspan></text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 460 540 120">
+    <use data-icon="tabler-outline/scale" x="56" y="470" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="489" font-size="20" fill="#1F2329">比较卡片、统计口径、复现性和耗时</text>
+    <use data-icon="tabler-outline/clock" x="56" y="522" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="541" font-size="20" fill="#1F2329">服务端处理时间与用户等待时间分别说明</text>
+  </g>
+
+  <g id="compare-table" data-pptx-bounds="628 140 596 456">
+    <text x="628" y="158" font-size="15" font-weight="bold" fill="#1F2329">11-01 冻结前复测 <tspan font-weight="normal" fill="#646A73">12 句 × 3 遍 · GLM glm-5.3-flash</tspan></text>
+    <rect x="884" y="174" width="170" height="380" rx="10" ry="10" fill="#FCEBEE"/>
+    <text x="644" y="208" font-size="17" font-weight="bold" fill="#646A73">指标</text>
+    <text x="969" y="208" text-anchor="middle" font-size="17" font-weight="bold" fill="#C8102E">确定性工作流</text>
+    <text x="1139" y="208" text-anchor="middle" font-size="17" font-weight="bold" fill="#646A73">全部交给模型</text>
+    <line x1="628" y1="226" x2="1224" y2="226" stroke="#1F2329" stroke-width="1.5"/>
+    <text x="644" y="272" font-size="17" fill="#1F2329">卡片类型正确</text>
+    <text x="969" y="276" text-anchor="middle" font-size="26" font-weight="bold" fill="#1F2329">36 / 36</text>
+    <text x="1139" y="276" text-anchor="middle" font-size="26" fill="#646A73">32 / 36</text>
+    <line x1="628" y1="306" x2="1224" y2="306" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="644" y="352" font-size="17" fill="#1F2329">区间、合计、笔数、口径一致</text>
+    <text x="969" y="356" text-anchor="middle" font-size="26" font-weight="bold" fill="#1F2329">36 / 36</text>
+    <text x="1139" y="356" text-anchor="middle" font-size="26" fill="#646A73">29 / 36</text>
+    <line x1="628" y1="386" x2="1224" y2="386" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="644" y="432" font-size="17" fill="#1F2329">3 遍结果相同</text>
+    <text x="969" y="436" text-anchor="middle" font-size="26" font-weight="bold" fill="#1F2329">12 / 12</text>
+    <text x="1139" y="436" text-anchor="middle" font-size="26" fill="#646A73">9 / 12</text>
+    <line x1="628" y1="466" x2="1224" y2="466" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="644" y="512" font-size="17" fill="#1F2329">平均响应</text>
+    <text x="969" y="516" text-anchor="middle" font-size="26" font-weight="bold" fill="#C8102E">0.03 秒</text>
+    <text x="1139" y="516" text-anchor="middle" font-size="26" fill="#646A73">11.49 秒</text>
+    <line x1="628" y1="554" x2="1224" y2="554" stroke="#1F2329" stroke-width="1.5"/>
+    <text x="628" y="584" font-size="13" fill="#646A73">10-31 同设计批次：0.02 秒 / 9.31 秒，模型卡片 33 / 36；两批分别呈现</text>
+  </g>
+
+  <g id="source" data-pptx-bounds="56 630 1168 26">
+    <text x="56" y="648" font-size="13" fill="#646A73">来源：测试报告 §3.4 · 0.03 秒为服务端处理时间，不等于所有问题的用户端全程耗时</text>
+  </g>
+</svg>

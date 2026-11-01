@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 2 · 完成率 40%</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">08</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">能力截图墙</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 136 328 520">
+    <text x="56" y="164" font-size="20" font-weight="bold" fill="#C8102E">查账</text>
+    <text x="56" y="194" font-size="20" fill="#1F2329">月报和年度柱状图，<tspan x="56" dy="29">数字回到账本核对</tspan></text>
+    <text x="56" y="282" font-size="20" font-weight="bold" fill="#C8102E">支付</text>
+    <text x="56" y="312" font-size="20" fill="#1F2329">协议、本人额度、<tspan x="56" dy="29">转账确认与回执</tspan></text>
+    <text x="56" y="400" font-size="20" font-weight="bold" fill="#C8102E">管理</text>
+    <text x="56" y="430" font-size="20" fill="#1F2329">联系人亲密关系、<tspan x="56" dy="29">心愿罐余额与明细</tspan></text>
+    <text x="56" y="518" font-size="20" font-weight="bold" fill="#C8102E">订阅 / 理财 / 卡片</text>
+    <text x="56" y="548" font-size="20" fill="#1F2329">各一张关键结果卡</text>
+    <rect x="56" y="606" width="200" height="30" rx="15" ry="15" fill="#F5F6F8"/>
+    <text x="156" y="626" text-anchor="middle" font-size="14" fill="#646A73">规则模式 · 模拟数据</text>
+  </g>
+
+  <g id="wall-row-1" data-pptx-bounds="408 136 816 252">
+    <rect x="408" y="136" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_report_month.png" x="413.1" y="136" width="175.7" height="206" preserveAspectRatio="xMidYMid meet"/>
+    <text x="501" y="362" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">账单 · 月报</text>
+    <text x="501" y="381" text-anchor="middle" font-size="13" fill="#646A73">「上个月的账单报告」</text>
+
+    <rect x="618" y="136" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_report_year.png" x="618" y="140.85" width="186" height="196.3" preserveAspectRatio="xMidYMid meet"/>
+    <text x="711" y="362" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">账单 · 年度柱状图</text>
+    <text x="711" y="381" text-anchor="middle" font-size="13" fill="#646A73">「2025年收支汇总」</text>
+
+    <rect x="828" y="136" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_mandate_receipt.png" x="828" y="165.65" width="186" height="146.7" preserveAspectRatio="xMidYMid meet"/>
+    <text x="921" y="362" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">支付 · 免密开通回执</text>
+    <text x="921" y="381" text-anchor="middle" font-size="13" fill="#646A73">人脸 + 短信后生效</text>
+
+    <rect x="1038" y="136" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_contacts.png" x="1041.25" y="136" width="179.5" height="206" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1131" y="362" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">管理 · 联系人</text>
+    <text x="1131" y="381" text-anchor="middle" font-size="13" fill="#646A73">「我的联系人」</text>
+  </g>
+
+  <g id="wall-row-2" data-pptx-bounds="408 396 816 252">
+    <rect x="408" y="396" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_pots.png" x="408" y="431.4" width="186" height="135.2" preserveAspectRatio="xMidYMid meet"/>
+    <text x="501" y="622" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">管理 · 心愿罐</text>
+    <text x="501" y="641" text-anchor="middle" font-size="13" fill="#646A73">「我的心愿罐」</text>
+
+    <rect x="618" y="396" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_sub_guide.png" x="618" y="397.75" width="186" height="202.5" preserveAspectRatio="xMidYMid meet"/>
+    <text x="711" y="622" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">订阅 · 停扣指引</text>
+    <text x="711" y="641" text-anchor="middle" font-size="13" fill="#646A73">「帮我取消爱奇艺会员」</text>
+
+    <rect x="828" y="396" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_wealth_quiz.png" x="828" y="405.5" width="186" height="187" preserveAspectRatio="xMidYMid meet"/>
+    <text x="921" y="622" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">理财 · 适当性测评</text>
+    <text x="921" y="641" text-anchor="middle" font-size="13" fill="#646A73">「有什么适合我的理财」</text>
+
+    <rect x="1038" y="396" width="186" height="206" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/wall_lock_receipt.png" x="1038" y="425.65" width="186" height="146.7" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1131" y="622" text-anchor="middle" font-size="14" font-weight="bold" fill="#1F2329">卡片 · 锁卡回执</text>
+    <text x="1131" y="641" text-anchor="middle" font-size="13" fill="#646A73">「把尾号3721的信用卡锁了」</text>
+  </g>
+</svg>

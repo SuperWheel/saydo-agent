@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 2 · 完成率 40%</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">07</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">六场景能力</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 136 1168 92">
+    <text x="56" y="160" font-size="24" font-weight="bold" fill="#C8102E">1</text>
+    <text x="82" y="160" font-size="20" fill="#1F2329">六类场景能力支撑同一家庭目标，<tspan x="82" dy="29">数量不代表创新</tspan></text>
+    <text x="456" y="160" font-size="24" font-weight="bold" fill="#C8102E">2</text>
+    <text x="482" y="160" font-size="20" fill="#1F2329">查询有来源，办理有确认，<tspan x="482" dy="29">执行有回执</tspan></text>
+    <text x="840" y="160" font-size="24" font-weight="bold" fill="#C8102E">3</text>
+    <text x="866" y="160" font-size="20" fill="#1F2329">重点演示生日与支付，其余能力<tspan x="866" dy="29">以表格说明覆盖范围</tspan></text>
+  </g>
+
+  <g id="scene-transfer" data-pptx-bounds="56 244 376 200">
+    <rect x="56" y="244" width="376" height="200" rx="12" ry="12" fill="#FFFFFF" stroke="#C8102E" stroke-width="2"/>
+    <use data-icon="tabler-outline/arrows-exchange" x="76" y="262" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="114" y="284" font-size="20" font-weight="bold" fill="#1F2329">智能转账</text>
+    <rect x="336" y="264" width="80" height="24" rx="12" ry="12" fill="#C8102E"/>
+    <text x="376" y="281" text-anchor="middle" font-size="13" font-weight="bold" fill="#FFFFFF">重点演示</text>
+    <text x="76" y="326" font-size="17" fill="#1F2329">称呼 / 姓名 / 手机号、同名澄清、<tspan x="76" dy="25">协议与免密</tspan></text>
+    <line x1="76" y1="372" x2="412" y2="372" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="76" y="400" font-size="15" fill="#646A73">逐笔确认，超额及其他风险升强验证</text>
+  </g>
+  <g id="scene-bill" data-pptx-bounds="452 244 376 200">
+    <rect x="452" y="244" width="376" height="200" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/chart-bar" x="472" y="262" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="510" y="284" font-size="20" font-weight="bold" fill="#1F2329">账单分析</text>
+    <text x="472" y="326" font-size="17" fill="#1F2329">月报、2024 / 2025 全年收支、<tspan x="472" dy="25">逐月柱状图与同比</tspan></text>
+    <line x1="472" y1="372" x2="808" y2="372" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="472" y="400" font-size="15" fill="#646A73">代码计算，消费与转账分口径</text>
+  </g>
+  <g id="scene-wealth" data-pptx-bounds="848 244 376 200">
+    <rect x="848" y="244" width="376" height="200" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/trending-up" x="868" y="262" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="906" y="284" font-size="20" font-weight="bold" fill="#1F2329">理财操作</text>
+    <text x="868" y="326" font-size="17" fill="#1F2329">本人测评、适当性过滤、申购 / 赎回</text>
+    <line x1="868" y1="372" x2="1204" y2="372" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="868" y="400" font-size="15" fill="#646A73">不代填问卷，不承诺保本收益</text>
+  </g>
+  <g id="scene-card" data-pptx-bounds="56 460 376 200">
+    <rect x="56" y="460" width="376" height="200" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/credit-card" x="76" y="478" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="114" y="500" font-size="20" font-weight="bold" fill="#1F2329">卡片管理</text>
+    <text x="76" y="542" font-size="17" fill="#1F2329">锁卡 / 挂失、限额调整、绑卡 / 解绑</text>
+    <line x1="76" y1="588" x2="412" y2="588" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="76" y="616" font-size="15" fill="#646A73">主账户不能在线解绑；熔断不挡止损</text>
+  </g>
+  <g id="scene-subscription" data-pptx-bounds="452 460 376 200">
+    <rect x="452" y="460" width="376" height="200" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/calendar-repeat" x="472" y="478" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="510" y="500" font-size="20" font-weight="bold" fill="#1F2329">订阅代扣</text>
+    <text x="472" y="542" font-size="17" fill="#1F2329">流水识别、续费提示、停止本行代扣</text>
+    <line x1="472" y1="588" x2="808" y2="588" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="472" y="616" font-size="15" fill="#646A73">停代扣 ≠ 商户解约</text>
+  </g>
+  <g id="scene-cross" data-pptx-bounds="848 460 376 200">
+    <rect x="848" y="460" width="376" height="200" rx="12" ry="12" fill="#FFFFFF" stroke="#C8102E" stroke-width="2"/>
+    <use data-icon="tabler-outline/route" x="868" y="478" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="906" y="500" font-size="20" font-weight="bold" fill="#1F2329">跨场景联动</text>
+    <rect x="1128" y="480" width="80" height="24" rx="12" ry="12" fill="#C8102E"/>
+    <text x="1168" y="497" text-anchor="middle" font-size="13" font-weight="bold" fill="#FFFFFF">重点演示</text>
+    <text x="868" y="542" font-size="17" fill="#1F2329">生日 / 普通日期购物、心愿罐、到期执行</text>
+    <line x1="868" y1="588" x2="1204" y2="588" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="868" y="616" font-size="15" fill="#646A73">商品、预算、来源有界，风险变化重确认</text>
+  </g>
+</svg>

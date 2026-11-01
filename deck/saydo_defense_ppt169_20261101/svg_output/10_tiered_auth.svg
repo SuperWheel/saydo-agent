@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr10" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 3 · 创新与交互 30%</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">10</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">分级降摩擦</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 132 1168 128">
+    <circle cx="66" cy="150" r="4" fill="#C8102E"/>
+    <text x="80" y="157" font-size="18" fill="#1F2329">首次付款须先签《支付服务协议》，签后仍须确认原交易</text>
+    <circle cx="66" cy="214" r="4" fill="#C8102E"/>
+    <text x="80" y="221" font-size="18" fill="#1F2329">本人选卡、点击金额弹出滚轮设额度，<tspan x="80" dy="26">期限 30 / 90 / 180 / 365 天，可取消</tspan></text>
+    <circle cx="674" cy="150" r="4" fill="#C8102E"/>
+    <text x="688" y="157" font-size="18" fill="#1F2329">开通 / 提额 / 换卡 / 延期需人脸 + 短信；<tspan x="688" dy="26">额度内适用对象逐笔确认</tspan></text>
+    <circle cx="674" cy="214" r="4" fill="#C8102E"/>
+    <text x="688" y="221" font-size="18" fill="#1F2329">新收款人、拆单、频繁交易、反诈、注入不豁免；<tspan x="688" dy="26">解除关系后免密失效</tspan></text>
+  </g>
+
+  <g id="storyboard" data-pptx-bounds="56 270 1168 396">
+    <rect x="56" y="274" width="271" height="320" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/pay_agreement.png" x="88.35" y="278" width="206.3" height="312" preserveAspectRatio="xMidYMid meet"/>
+    <text x="191.5" y="620" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">① 签协议</text>
+    <text x="191.5" y="644" text-anchor="middle" font-size="14" fill="#646A73">「给我妈转500，备注生活费」</text>
+
+    <line x1="329" y1="434" x2="353" y2="434" stroke="#C8102E" stroke-width="2" marker-end="url(#arr10)"/>
+
+    <rect x="355" y="274" width="271" height="320" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/pay_wheel.png" x="380.9" y="278" width="219.2" height="312" preserveAspectRatio="xMidYMid meet"/>
+    <text x="490.5" y="620" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">② 设额度</text>
+    <text x="490.5" y="644" text-anchor="middle" font-size="14" fill="#646A73">单笔 2,000 / 每日 5,000</text>
+
+    <line x1="628" y1="434" x2="652" y2="434" stroke="#C8102E" stroke-width="2" marker-end="url(#arr10)"/>
+
+    <rect x="654" y="274" width="271" height="320" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/pay_nopwd_800.png" x="658" y="307.75" width="263" height="252.5" preserveAspectRatio="xMidYMid meet"/>
+    <text x="789.5" y="620" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">③ 妹妹 800 只确认</text>
+    <text x="789.5" y="644" text-anchor="middle" font-size="14" fill="#646A73">额度内免验证，不免确认</text>
+
+    <line x1="927" y1="434" x2="951" y2="434" stroke="#C8102E" stroke-width="2" marker-end="url(#arr10)"/>
+
+    <rect x="953" y="274" width="271" height="320" rx="10" ry="10" fill="#FDECEC"/>
+    <image href="../images/pay_over_2001.png" x="957" y="288.5" width="263" height="290.8" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1088.5" y="620" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">④ 妈妈 2,001 升为高风险</text>
+    <text x="1088.5" y="644" text-anchor="middle" font-size="14" fill="#D9534F">超额 + 5 分钟内转账频繁</text>
+  </g>
+</svg>

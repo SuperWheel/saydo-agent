@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="cover" font-family='"PingFang SC", Arial, sans-serif'>
+    <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+
+  <rect id="cover-field" data-pptx-role="background" x="760" y="0" width="520" height="720" fill="#F5F6F8"/>
+
+  <g id="cover-kicker" data-pptx-bounds="80 120 520 30">
+    <rect x="80" y="126" width="6" height="20" fill="#C8102E"/>
+    <text x="98" y="143" font-size="16" font-weight="bold" fill="#C8102E">银行 AI 智能体比赛 · 答辩</text>
+  </g>
+
+  <g id="cover-title" data-pptx-bounds="80 170 640 170">
+    <text x="80" y="246" font-size="64" font-weight="bold" fill="#1F2329">言行</text>
+    <text x="80" y="316" font-size="44" font-weight="bold" fill="#1F2329">SayDo Agent</text>
+  </g>
+
+  <g id="cover-lines" data-pptx-bounds="80 366 640 96">
+    <text x="80" y="396" font-size="24" fill="#1F2329">面向家庭财务管理者的手机银行 AI 助手</text>
+    <text x="80" y="446" font-size="22" fill="#646A73">将一句生活目标转为有授权、有进度的办理计划</text>
+  </g>
+
+  <g id="cover-slogan" data-pptx-bounds="80 494 600 84">
+    <rect x="80" y="494" width="480" height="84" rx="12" ry="12" fill="#FCEBEE"/>
+    <text x="108" y="552" font-size="44" font-weight="bold" fill="#C8102E">言出即办，行必有据</text>
+  </g>
+
+  <g id="cover-note" data-pptx-bounds="80 628 640 24">
+    <text x="80" y="646" font-size="15" fill="#646A73">比赛原型 · 全部为模拟业务 · 演示环境 · 模拟数据</text>
+  </g>
+
+  <g id="cover-card" data-pptx-bounds="822 56 403 608">
+    <rect x="822" y="56" width="403" height="608" rx="18" ry="18" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="2"/>
+    <image href="../images/cover_plan_birthday.png" x="826" y="60" width="395" height="600" preserveAspectRatio="xMidYMid meet"/>
+  </g>
+
+  <g id="cover-card-label" data-pptx-bounds="784 676 480 24">
+    <text x="1023" y="694" text-anchor="middle" font-size="14" fill="#646A73">「妈妈生日准备」计划卡 · 规则模式真实截图</text>
+  </g>
+</svg>

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 6 · 备用（不计入 8 分钟）</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">16</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">备用问答（一）</text>
+  </g>
+
+  <g id="qa-01" data-pptx-bounds="56 132 572 122">
+    <rect x="56" y="132" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="56" y="146" width="4" height="24" fill="#C8102E"/>
+    <text x="72" y="164" font-size="17" font-weight="bold" fill="#1F2329">01 规则模型分工<tspan font-size="15" font-weight="normal" fill="#646A73">　规则这么多，为什么还需要 AI？</tspan></text>
+    <text x="72" y="194" font-size="15" fill="#1F2329">规则处理完整识别的高频请求；模型处理开放理解、指代、复杂规划（第 4、<tspan x="72" dy="22">6、9 页）。规则录屏不证明真实模型规划能力。</tspan></text>
+  </g>
+
+  <g id="qa-02" data-pptx-bounds="652 132 572 122">
+    <rect x="652" y="132" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="652" y="146" width="4" height="24" fill="#C8102E"/>
+    <text x="668" y="164" font-size="17" font-weight="bold" fill="#1F2329">02 完成率口径<tspan font-size="15" font-weight="normal" fill="#646A73">　99% 是端到端完成率吗？</tspan></text>
+    <text x="668" y="194" font-size="15" fill="#1F2329">不是。156 / 157 是历史出卡正确率；本轮规则端到端 24 / 24 另报，既<tspan x="668" dy="22">含办理也含查询。</tspan></text>
+  </g>
+
+  <g id="qa-03" data-pptx-bounds="56 266 572 122">
+    <rect x="56" y="266" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="56" y="280" width="4" height="24" fill="#C8102E"/>
+    <text x="72" y="298" font-size="17" font-weight="bold" fill="#1F2329">03 响应耗时边界<tspan font-size="15" font-weight="normal" fill="#646A73">　为什么 0.02 秒，现场还要等？</tspan></text>
+    <text x="72" y="328" font-size="15" fill="#1F2329">0.02 秒是 10-31 固定账单工作流均值，11-01 复测 0.03 秒；模型轮次<tspan x="72" dy="22">平均 8.2 秒、自由分析约 18 秒。尚无用户端延迟分布，不承诺所有问题</tspan><tspan x="72" dy="22">&lt; 4 秒。</tspan></text>
+  </g>
+
+  <g id="qa-04" data-pptx-bounds="652 266 572 122">
+    <rect x="652" y="266" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="652" y="280" width="4" height="24" fill="#C8102E"/>
+    <text x="668" y="298" font-size="17" font-weight="bold" fill="#1F2329">04 规划拒绝兜底<tspan font-size="15" font-weight="normal" fill="#646A73">　模型规划被拒怎么办？</tspan></text>
+    <text x="668" y="328" font-size="15" fill="#1F2329">整份丢弃，按用户原话用模板重建并说明，审计 plan_rejected；见<tspan x="668" dy="22">agent/planner.py 与对应后端测试。</tspan></text>
+  </g>
+
+  <g id="qa-05" data-pptx-bounds="56 400 572 122">
+    <rect x="56" y="400" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="56" y="414" width="4" height="24" fill="#C8102E"/>
+    <text x="72" y="432" font-size="17" font-weight="bold" fill="#1F2329">05 商品请求边界<tspan font-size="15" font-weight="normal" fill="#646A73">　商品没有、只是提醒或问句呢？</tspan></text>
+    <text x="72" y="462" font-size="15" fill="#1F2329">不以其他商品替代；无对应商品时如实说明并列出类目，问句 / 提醒不进<tspan x="72" dy="22">入计划。8 类商城不是任意商品都有。</tspan></text>
+  </g>
+
+  <g id="qa-06" data-pptx-bounds="652 400 572 122">
+    <rect x="652" y="400" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="652" y="414" width="4" height="24" fill="#C8102E"/>
+    <text x="668" y="432" font-size="17" font-weight="bold" fill="#1F2329">06 计划确认规则<tspan font-size="15" font-weight="normal" fill="#646A73">　计划确认后还要确认吗？</tspan></text>
+    <text x="668" y="462" font-size="15" fill="#1F2329">生日订单逐笔确认；普通购物可授权到期付款，风险升高、补款后价格 /<tspan x="668" dy="22">配送变化再确认。存罐独立验证，罐付 1,099 元可能升高风险。</tspan></text>
+  </g>
+
+  <g id="qa-07" data-pptx-bounds="56 534 572 122">
+    <rect x="56" y="534" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="56" y="548" width="4" height="24" fill="#C8102E"/>
+    <text x="72" y="566" font-size="17" font-weight="bold" fill="#1F2329">07 缺款变更处置<tspan font-size="15" font-weight="normal" fill="#646A73">　缺钱或改主意怎么办？</tspan></text>
+    <text x="72" y="596" font-size="15" fill="#1F2329">锁预算、前一天提醒、到期待补款；点「补款后继续」重询价，超过原送达<tspan x="72" dy="22">日不付款。保留已办步骤，不承诺已配送订单任意撤销。</tspan></text>
+  </g>
+
+  <g id="qa-08" data-pptx-bounds="652 534 572 122">
+    <rect x="652" y="534" width="572" height="122" rx="10" ry="10" fill="#F5F6F8"/>
+    <rect x="652" y="548" width="4" height="24" fill="#C8102E"/>
+    <text x="668" y="566" font-size="17" font-weight="bold" fill="#1F2329">08 免密适用边界<tspan font-size="15" font-weight="normal" fill="#646A73">　免密随便转？1000 元是法规吗？</tspan></text>
+    <text x="668" y="596" font-size="15" fill="#1F2329">免验证不免确认，限本人卡、对象、额度与期限，风险不豁免。1000 元是<tspan x="668" dy="22">原型阈值，不是法规统一阈值，银行硬限额另查。</tspan></text>
+  </g>
+</svg>

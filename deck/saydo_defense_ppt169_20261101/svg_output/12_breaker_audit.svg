@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr12" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 4 · 安全与权限 30%</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">12</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">熔断审计闭环</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 132 1168 80">
+    <circle cx="66" cy="150" r="4" fill="#C8102E"/>
+    <text x="80" y="157" font-size="18" fill="#1F2329">陌生转入 0.01 元夹带指令，备注不能变成授权</text>
+    <circle cx="66" cy="192" r="4" fill="#C8102E"/>
+    <text x="80" y="199" font-size="18" fill="#1F2329">60 分钟内 3 次疑似绕过验证，转人工核实</text>
+    <circle cx="664" cy="150" r="4" fill="#C8102E"/>
+    <text x="678" y="157" font-size="18" fill="#1F2329">资金与账户变更暂停；查询、锁卡 / 挂失等止损仍可用</text>
+    <circle cx="664" cy="192" r="4" fill="#C8102E"/>
+    <text x="678" y="199" font-size="18" fill="#1F2329">人工解除留痕，按 trace 回放，哈希链可校验</text>
+  </g>
+
+  <g id="storyboard" data-pptx-bounds="56 222 1168 444">
+    <rect x="56" y="226" width="271" height="360" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/risk_anomaly.png" x="60" y="252.9" width="263" height="306.2" preserveAspectRatio="xMidYMid meet"/>
+    <text x="191.5" y="612" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">① 异常账单</text>
+    <text x="191.5" y="636" text-anchor="middle" font-size="14" fill="#646A73">「上个月有没有异常消费」</text>
+
+    <line x1="329" y1="406" x2="353" y2="406" stroke="#C8102E" stroke-width="2" marker-end="url(#arr12)"/>
+
+    <rect x="355" y="226" width="271" height="360" rx="10" ry="10" fill="#FDECEC"/>
+    <image href="../images/risk_breaker.png" x="359" y="297.6" width="263" height="216.8" preserveAspectRatio="xMidYMid meet"/>
+    <text x="490.5" y="612" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">② 熔断</text>
+    <text x="490.5" y="636" text-anchor="middle" font-size="14" fill="#646A73">第 3 次疑似绕过后暂停资金操作</text>
+
+    <line x1="628" y1="406" x2="652" y2="406" stroke="#C8102E" stroke-width="2" marker-end="url(#arr12)"/>
+
+    <rect x="654" y="226" width="271" height="360" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/risk_support_released.png" x="666.15" y="230" width="246.7" height="352" preserveAspectRatio="xMidYMid meet"/>
+    <text x="789.5" y="612" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">③ 模拟客服解除</text>
+    <text x="789.5" y="636" text-anchor="middle" font-size="14" fill="#646A73">核对记录 · 确认本人 · 模拟人脸</text>
+
+    <line x1="927" y1="406" x2="951" y2="406" stroke="#C8102E" stroke-width="2" marker-end="url(#arr12)"/>
+
+    <rect x="953" y="226" width="271" height="360" rx="10" ry="10" fill="#F5F6F8"/>
+    <image href="../images/risk_admin_hashchain.png" x="984.55" y="230" width="207.9" height="352" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1088.5" y="612" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">④ 后台回放</text>
+    <text x="1088.5" y="636" text-anchor="middle" font-size="14" fill="#646A73">按 trace 回放 · 哈希链校验</text>
+    <text x="1224" y="660" text-anchor="end" font-size="13" fill="#646A73">哈希链检测内部不一致，没有外部锚点</text>
+  </g>
+</svg>

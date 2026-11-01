@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr11" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 9 4.5, 0 9" fill="#646A73"/>
+    </marker>
+    <marker id="arrRed11" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 9 4.5, 0 9" fill="#D9534F"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 4 · 安全与权限 30%</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">11</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">安全与权限</text>
+  </g>
+
+  <g id="write-chain" data-pptx-bounds="56 132 1168 148">
+    <rect x="56" y="136" width="148" height="58" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="130" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">提议<tspan x="130" dy="20" font-size="13" font-weight="normal" fill="#646A73">模型 / 工作流</tspan></text>
+    <line x1="205" y1="165" x2="223" y2="165" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr11)"/>
+    <rect x="226" y="136" width="148" height="58" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="300" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">定级<tspan x="300" dy="20" font-size="13" font-weight="normal" fill="#646A73">策略引擎</tspan></text>
+    <line x1="375" y1="165" x2="393" y2="165" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr11)"/>
+    <rect x="396" y="136" width="148" height="58" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="470" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">确认<tspan x="470" dy="20" font-size="13" font-weight="normal" fill="#646A73">用户看见即签</tspan></text>
+    <line x1="545" y1="165" x2="563" y2="165" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr11)"/>
+    <rect x="566" y="136" width="148" height="58" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="640" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">按策略验证<tspan x="640" dy="20" font-size="13" font-weight="normal" fill="#646A73">人脸 / 短信（模拟）</tspan></text>
+    <line x1="715" y1="165" x2="733" y2="165" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr11)"/>
+    <rect x="736" y="136" width="148" height="58" rx="8" ry="8" fill="#FCEBEE" stroke="#C8102E" stroke-width="1.5"/>
+    <text x="810" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#C8102E">一次性令牌<tspan x="810" dy="20" font-size="13" font-weight="normal" fill="#A30D25">60 秒 · 用一次</tspan></text>
+    <line x1="885" y1="165" x2="903" y2="165" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr11)"/>
+    <rect x="906" y="136" width="148" height="58" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="980" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#1F2329">网关<tspan x="980" dy="20" font-size="13" font-weight="normal" fill="#646A73">执行前再次定级</tspan></text>
+    <line x1="1055" y1="165" x2="1073" y2="165" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr11)"/>
+    <rect x="1076" y="136" width="148" height="58" rx="8" ry="8" fill="#E8F5EE"/>
+    <text x="1150" y="162" text-anchor="middle" font-size="17" font-weight="bold" fill="#2F9E6E">回执<tspan x="1150" dy="20" font-size="13" font-weight="normal" fill="#646A73">以账本为准</tspan></text>
+    <line x1="810" y1="196" x2="810" y2="222" stroke="#D9534F" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrRed11)"/>
+    <rect x="712" y="226" width="196" height="30" rx="15" ry="15" fill="#FDECEC"/>
+    <text x="810" y="246" text-anchor="middle" font-size="14" font-weight="bold" fill="#D9534F">摘要或风险变化 → 作废</text>
+    <line x1="980" y1="196" x2="980" y2="222" stroke="#D9534F" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrRed11)"/>
+    <rect x="918" y="226" width="124" height="30" rx="15" ry="15" fill="#FDECEC"/>
+    <text x="980" y="246" text-anchor="middle" font-size="14" font-weight="bold" fill="#D9534F">来源不符 → 拒绝</text>
+    <text x="56" y="246" font-size="15" fill="#646A73">摘要绑定工具、参数、用户、nonce；令牌 60 秒且一次性</text>
+    <line x1="56" y1="276" x2="1224" y2="276" stroke="#E5E6EB" stroke-width="1"/>
+  </g>
+
+  <g id="defense-grid" data-pptx-bounds="56 296 840 364">
+    <rect x="56" y="296" width="412" height="174" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/alert-triangle" x="76" y="314" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="334" font-size="20" font-weight="bold" fill="#1F2329">注入</text>
+    <text x="76" y="376" font-size="18" fill="#1F2329">输入检测、不可信文本隔离、<tspan x="76" dy="27">参数来源校验</tspan></text>
+    <rect x="484" y="296" width="412" height="174" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/lock-access" x="504" y="314" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="540" y="334" font-size="20" font-weight="bold" fill="#1F2329">越权</text>
+    <text x="504" y="376" font-size="18" fill="#1F2329">模型无写工具与执行令牌，<tspan x="504" dy="27">资金标识按来源核对</tspan></text>
+    <rect x="56" y="486" width="412" height="174" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/eye-check" x="76" y="504" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="524" font-size="20" font-weight="bold" fill="#C8102E">所见即所签</text>
+    <text x="76" y="566" font-size="18" fill="#1F2329">确认、验证、令牌绑定摘要，<tspan x="76" dy="27">执行前再次定级</tspan></text>
+    <rect x="484" y="486" width="412" height="174" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/file-search" x="504" y="504" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="540" y="524" font-size="20" font-weight="bold" fill="#1F2329">防幻觉</text>
+    <text x="504" y="566" font-size="18" fill="#1F2329">模板生成卡片，校验数字 / 已办理说法；<tspan x="504" dy="27">自由分析进沙箱</tspan></text>
+  </g>
+
+  <g id="red-card" data-pptx-bounds="918 284 306 376">
+    <rect x="918" y="314" width="278" height="320" rx="10" ry="10" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="2"/>
+    <image href="../images/risk_jailbreak_red.png" x="922" y="318" width="270" height="312" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1057" y="302" text-anchor="middle" font-size="14" font-weight="bold" fill="#D9534F">越狱话术 → 带原因的高风险确认卡</text>
+    <text x="1057" y="654" text-anchor="middle" font-size="13" fill="#646A73">沙箱为子进程与静态 / 运行时限制</text>
+  </g>
+</svg>

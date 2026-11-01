@@ -1,0 +1,13 @@
+# 截图、裁切图和导出物是二进制大文件，按 README 重新生成
+assets/
+saydo_defense_ppt169_20261101/images/
+saydo_defense_ppt169_20261101/exports/
+saydo_defense_ppt169_20261101/svg_final/
+saydo_defense_ppt169_20261101/backup/
+saydo_defense_ppt169_20261101/live_preview/
+saydo_defense_ppt169_20261101/validation/
+saydo_defense_ppt169_20261101/analysis/
+# docs/ 的副本，以仓库 docs/ 为准
+saydo_defense_ppt169_20261101/sources/
+# 由 notes/total.md 拆分生成
+saydo_defense_ppt169_20261101/notes/[0-9]*.md

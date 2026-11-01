@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arrGray03" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#A0A4AB"/>
+    </marker>
+    <marker id="arrRed03" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 1 · 用户与问题</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">03</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">痛点与监管</text>
+  </g>
+
+  <g id="point-1" data-pptx-bounds="56 140 572 108">
+    <rect x="56" y="140" width="572" height="108" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/route" x="80" y="164" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="132" y="184" font-size="20" fill="#1F2329">家庭事务横跨多个入口，用户自行安排<tspan x="132" dy="29">顺序、记日期、留预算</tspan></text>
+  </g>
+  <g id="point-2" data-pptx-bounds="652 140 572 108">
+    <rect x="652" y="140" width="572" height="108" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/scale" x="676" y="164" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="728" y="184" font-size="20" fill="#1F2329">资金操作需要准确金额、明确同意<tspan x="728" dy="29">和可追查的结果</tspan></text>
+  </g>
+  <g id="point-3" data-pptx-bounds="56 264 572 108">
+    <rect x="56" y="264" width="572" height="108" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/shield-check" x="80" y="288" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="132" y="308" font-size="20" fill="#1F2329">按 PRD 引用的高风险 AI 治理要求设计：<tspan x="132" dy="29">分级、人工干预、紧急停用</tspan></text>
+  </g>
+  <g id="point-4" data-pptx-bounds="652 264 572 108">
+    <rect x="652" y="264" width="572" height="108" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/target" x="676" y="288" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="728" y="308" font-size="20" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">目标：</tspan>办成生活目标，让用户看懂<tspan x="728" dy="29">并控制办理过程</tspan></text>
+  </g>
+
+  <g id="today" data-pptx-bounds="56 396 572 236">
+    <rect x="56" y="396" width="572" height="236" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <text x="80" y="432" font-size="20" font-weight="bold" fill="#646A73">分散入口：用户自己衔接</text>
+    <rect x="80" y="464" width="104" height="96" rx="10" ry="10" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/chart-bar" x="116" y="480" width="32" height="32" fill="#646A73" stroke-width="2"/>
+    <text x="132" y="540" text-anchor="middle" font-size="20" fill="#1F2329">查账</text>
+    <rect x="216" y="464" width="104" height="96" rx="10" ry="10" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/pig-money" x="252" y="480" width="32" height="32" fill="#646A73" stroke-width="2"/>
+    <text x="268" y="540" text-anchor="middle" font-size="20" fill="#1F2329">留钱</text>
+    <rect x="352" y="464" width="104" height="96" rx="10" ry="10" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/gift" x="388" y="480" width="32" height="32" fill="#646A73" stroke-width="2"/>
+    <text x="404" y="540" text-anchor="middle" font-size="20" fill="#1F2329">买礼物</text>
+    <rect x="488" y="464" width="104" height="96" rx="10" ry="10" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/calendar-event" x="524" y="480" width="32" height="32" fill="#646A73" stroke-width="2"/>
+    <text x="540" y="540" text-anchor="middle" font-size="20" fill="#1F2329">等日期</text>
+    <line x1="186" y1="512" x2="212" y2="512" stroke="#A0A4AB" stroke-width="2" stroke-dasharray="4,4" marker-end="url(#arrGray03)"/>
+    <line x1="322" y1="512" x2="348" y2="512" stroke="#A0A4AB" stroke-width="2" stroke-dasharray="4,4" marker-end="url(#arrGray03)"/>
+    <line x1="458" y1="512" x2="484" y2="512" stroke="#A0A4AB" stroke-width="2" stroke-dasharray="4,4" marker-end="url(#arrGray03)"/>
+    <text x="80" y="604" font-size="15" fill="#646A73">4 个入口 · 顺序、日期、预算都靠用户记</text>
+  </g>
+
+  <g id="saydo" data-pptx-bounds="652 396 572 236">
+    <rect x="652" y="396" width="572" height="236" rx="12" ry="12" fill="#FCEBEE"/>
+    <text x="676" y="432" font-size="20" font-weight="bold" fill="#C8102E">言行：一句目标串成一份计划</text>
+    <rect x="676" y="464" width="104" height="96" rx="10" ry="10" fill="#FFFFFF"/>
+    <use data-icon="tabler-outline/target" x="712" y="480" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="728" y="540" text-anchor="middle" font-size="20" fill="#1F2329">目标</text>
+    <rect x="812" y="464" width="104" height="96" rx="10" ry="10" fill="#FFFFFF"/>
+    <use data-icon="tabler-outline/list-check" x="848" y="480" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="864" y="540" text-anchor="middle" font-size="20" fill="#1F2329">计划</text>
+    <rect x="948" y="464" width="104" height="96" rx="10" ry="10" fill="#FFFFFF"/>
+    <use data-icon="tabler-outline/key" x="984" y="480" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="1000" y="540" text-anchor="middle" font-size="20" fill="#1F2329">授权</text>
+    <rect x="1084" y="464" width="104" height="96" rx="10" ry="10" fill="#FFFFFF"/>
+    <use data-icon="tabler-outline/receipt" x="1120" y="480" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="1136" y="540" text-anchor="middle" font-size="20" fill="#1F2329">回执</text>
+    <line x1="782" y1="512" x2="808" y2="512" stroke="#C8102E" stroke-width="2.5" marker-end="url(#arrRed03)"/>
+    <line x1="918" y1="512" x2="944" y2="512" stroke="#C8102E" stroke-width="2.5" marker-end="url(#arrRed03)"/>
+    <line x1="1054" y1="512" x2="1080" y2="512" stroke="#C8102E" stroke-width="2.5" marker-end="url(#arrRed03)"/>
+    <text x="676" y="604" font-size="15" fill="#A30D25">1 份计划 · 可修改、可追踪、按授权办理</text>
+  </g>
+
+  <g id="source-note" data-pptx-bounds="56 640 1168 24">
+    <text x="56" y="657" font-size="13" fill="#646A73">治理要求出处见 PRD §9 引用的文件与条款；仅作设计依据，不代表已获监管认证</text>
+  </g>
+</svg>
