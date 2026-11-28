@@ -624,8 +624,13 @@ class PlanSyncIn(BaseModel):
 def plan_sync(body: PlanSyncIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """确认卡办完后前端调一次：计划里的步骤跟着推进（出下一张确认卡）。没有进行中的计划时返回空。"""
     from ..agent import planner
+    from ..models import ChatSession
+    from ..scenes.calendar import plan_reminders
 
     out = planner.sync_session(db, user_id=user_id, session_id=body.session_id)
+    # 重置后传来的旧会话沿用空结果，不消耗新会话的提醒。
+    if body.session_id is None or db.get(ChatSession, body.session_id) is not None:
+        out["reminders"] = plan_reminders(db, user_id)
     db.commit()
     return out
 
@@ -642,6 +647,8 @@ def fast_forward(body: FastForwardIn, db: Session = Depends(get_db), user_id: in
     from datetime import datetime
 
     from ..agent import planner
+    from ..scenes.api import tick as scene_tick
+    from ..scenes.calendar import plan_reminders
 
     delta = timedelta(days=body.days, hours=body.hours)
     if body.to:
@@ -652,8 +659,10 @@ def fast_forward(body: FastForwardIn, db: Session = Depends(get_db), user_id: in
     at = clock.travel(delta)
     catch_up(db)  # 先补新过去的日历流水（工资、订阅扣费），再跑到期任务
     events = planner.tick(db, user_id=user_id)
+    events.extend(scene_tick(db, user_id))
+    reminders = plan_reminders(db, user_id)
     db.commit()
-    return {"now": at.isoformat(), "events": events}
+    return {"now": at.isoformat(), "events": events, "reminders": reminders}
 
 
 # ---------- 账号（REQ-0011） ----------

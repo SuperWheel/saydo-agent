@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from .. import audit, knowledge
 from ..auth.actions import ACTIVE as ACTIVE_ACTIONS
 from ..cards import auth_reply, notice_card
+from ..scenes import chat as scene_chat
 from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
@@ -128,6 +129,8 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     elif refusal := guardrails.check(db, user_id, guard.text):
         audit.record(db, trace_id, "scope_refused", {"category": refusal.category, "rule": refusal.rule}, session.id)
         text_out, source = refusal.reply, "rule"
+    elif not guard.suspicious and not public_query and (scene_reply := scene_chat.turn(ctx, guard.text)):
+        text_out, source = scene_reply, "template"
     elif edit := quoted_bank_edit(guard.text):
         text_out, source = _edit_quoted_text(ctx, guard.text, *edit)
     elif not public_query and requests_credit_line_change(guard.text):
@@ -768,6 +771,8 @@ def _apply(ctx: ToolContext, result: ToolResult) -> str:
 
 
 def _selection_turn(ctx: ToolContext, selection: dict) -> str:
+    if selection.get("type") == "scene_pick":
+        return scene_chat.selection(ctx, selection)
     if selection.get("type") in {"contact_" + op for op in contact.VERBS}:
         return _apply(ctx, contact.selection_turn(ctx, selection))
     if selection.get("type") == "pot_manage":
