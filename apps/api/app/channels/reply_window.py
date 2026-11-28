@@ -123,6 +123,12 @@ class ReplyWindow[T]:
         with self._lock:
             return {"entries": len(self._entries)}
 
+    def pending_fallbacks(self) -> list[T]:
+        """主任务仍在排队或执行、且已经生成兜底回复的消息。"""
+        with self._lock:
+            return [e.late.result() for e in self._entries.values() if not e.work.done() and e.late is not None
+                    and e.late.done() and e.late.exception() is None]
+
     def clear(self) -> None:
         """清空测试用的登记表，已提交的任务会继续执行。"""
         with self._lock:

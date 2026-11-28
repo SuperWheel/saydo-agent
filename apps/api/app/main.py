@@ -73,7 +73,10 @@ def create_app() -> FastAPI:
             yield
         finally:
             deadline = asyncio.get_running_loop().time() + CHANNEL_DRAIN_SECONDS
-            pending = sum(await asyncio.gather(wechat_mp.window().shutdown(deadline), wecom.shutdown(deadline)))
+            mp_pending, wecom_pending = await asyncio.gather(wechat_mp.window().shutdown(deadline), wecom.shutdown(deadline))
+            if mp_pending:
+                await wechat_mp.persist_interrupted_results()
+            pending = mp_pending + wecom_pending
             if calendar.task is not None:
                 await asyncio.gather(calendar.task, return_exceptions=True)
             if pending:

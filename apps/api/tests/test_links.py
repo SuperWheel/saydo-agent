@@ -146,6 +146,26 @@ def test_result_can_be_polled_until_ready(client):
     assert_gone(client.post(f"{path}/open"))
 
 
+def test_restart_only_fills_unfinished_public_account_results(client):
+    ready = issue("result")
+    pending = issue("result")
+    bind_token = issue("bind", external_id="wx-user")
+    handoff = issue("handoff", user_id=1, payload={"text": "办理原话"})
+    with new_session() as db:
+        other = links.issue(db, purpose="result", channel="wecom")
+        links.fill_result(db, ready, "完整回复")
+        db.commit()
+        links.interrupt_results(db, "wechat_mp", [], "重启提示")
+        db.commit()
+        links.fill_result(db, ready, "重复提交")
+        links.fill_result(db, pending, "迟到的结果")
+        db.commit()
+        assert links.find(db, ready).payload == {"text": "完整回复"}
+        assert links.find(db, pending).payload == {"text": "重启提示"}
+        assert links.find(db, other).payload is None and links.find(db, bind_token).payload is None
+        assert links.find(db, handoff).payload == {"text": "办理原话"}
+
+
 @pytest.mark.parametrize("token", ["absent", "x" * 65])
 def test_invalid_link(client, token):
     path = f"/api/link/{token}"

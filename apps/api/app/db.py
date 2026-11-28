@@ -47,10 +47,10 @@ def remaining_write_wait() -> float:
 
 
 @contextmanager
-def write_wait_budget(*, background: bool = False):
+def write_wait_budget(*, background: bool = False, timeout: float | None = None):
     # HTTP 依赖复用请求期限；独立消息或结果回填从本次工作开始计时。
     deadline = None if background else _write_deadline.get()
-    token = _write_deadline.set(deadline or monotonic() + WRITE_TIMEOUT)
+    token = _write_deadline.set(deadline or monotonic() + (WRITE_TIMEOUT if timeout is None else timeout))
     mode = _http_write.set(not background)
     try:
         yield

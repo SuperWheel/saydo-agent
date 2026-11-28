@@ -395,7 +395,8 @@ def test_lifespan_drains_pending_mp_result_before_dispose(tmp_path, monkeypatch)
         assert conn.execute("SELECT json_extract(payload, '$.text') FROM one_time_links").fetchall() == [("停服前回填",)]
 
 
-def test_mp_worker_fills_result_after_lifespan_drain_timeout(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("queued", [False, True], ids=["answering", "queued"])
+def test_lifespan_persists_restart_reply_before_worker_finishes(tmp_path, monkeypatch, caplog, queued):
     import sqlite3
     from contextlib import closing
     from functools import partial
@@ -420,26 +421,55 @@ def test_mp_worker_fills_result_after_lifespan_drain_timeout(tmp_path, monkeypat
             with new_session() as db:
                 db.add(ImBinding(channel="wechat_mp", external_id=OPENID, user_id=1))
                 db.commit()
-            window = wechat_mp.window()
-            monkeypatch.setattr(window, "_max_attempts", 1)
-            monkeypatch.setattr(window, "_wait_s", 0)
+            window = ReplyWindow(wait_s=0, max_workers=1, max_attempts=1)
+            monkeypatch.setattr(wechat_mp, "_window", window)
+            if queued:
+                window._executor.submit(release.wait, 5)
             reply = partial(window.reply, "消息", lambda: message.answer("余额"), on_late=message.late_reply)
             late = client.portal.call(reply)
             worker = window._entries["消息"].work
             assert _token({"Url": late.article["url"]}) == message.token
-            assert entered.wait(2)
+            if queued:
+                assert not worker.running()
+            else:
+                assert entered.wait(2)
+            path = f"/api/link/{message.token}"
+            assert client.get(path).json()["status"] == "pending"
         assert not worker.done()
         assert "仍有 1 项在途任务，数据库连接保留至进程退出" in caplog.text
-        release.set()
-        worker.result(timeout=2)
         with closing(sqlite3.connect(tmp_path / "test.db")) as conn:
-            assert conn.execute("SELECT json_extract(payload, '$.text') FROM one_time_links").fetchall() == [
-                ("停服期限之后的结果",)]
+            query = "SELECT json_extract(payload, '$.text') FROM one_time_links"
+            assert conn.execute(query).fetchall() == [(wechat_mp.RESTART_REPLY,)]
+            release.set()
+            reply = worker.result(timeout=2)
+            assert reply.text == (wechat_mp.RESTART_REPLY if queued else "停服期限之后的结果")
+            assert conn.execute(query).fetchall() == [(wechat_mp.RESTART_REPLY,)]
+            assert "公众号消息处理失败" not in caplog.text
     finally:
         release.set()
         if worker is not None:
             worker.result(timeout=2)
         dispose_engines()
+    with _make_client(tmp_path, monkeypatch, llm=False) as restarted:
+        assert restarted.get(path).json()["status"] == "ok"
+        assert restarted.post(path + "/open").json() == {"purpose": "result", "reply": {"text": wechat_mp.RESTART_REPLY}}
+        assert restarted.post(path + "/open").status_code == 410
+
+
+def test_restart_notice_write_stops_at_locked_database_deadline(mp, monkeypatch, caplog):
+    import asyncio
+
+    with new_session() as db:
+        token = links.issue(db, purpose="result", channel="wechat_mp")
+        db.commit()
+    monkeypatch.setattr(wechat_mp, "RESTART_WRITE_SECONDS", 0.10)
+    with new_session() as holder:
+        holder.connection()
+        start = time.monotonic()
+        asyncio.run(wechat_mp.persist_interrupted_results())
+        assert time.monotonic() - start < 1
+    assert "未能保存公众号重启提示" in caplog.text
+    assert mp.get(f"/api/link/{token}").json()["status"] == "pending"
 
 
 def test_lifespan_gives_both_channels_one_ten_second_deadline(tmp_path, monkeypatch):
