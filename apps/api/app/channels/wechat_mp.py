@@ -140,9 +140,7 @@ class _Message:
             reply = self._turn(content, prepared.user_id)
             full_text = reply.text
             response = _Reply(reply.text)
-            if reply.downgraded:
-                if not reply.link:
-                    raise ValueError("渠道降权回复缺少办理链接。")
+            if reply.downgraded and reply.link:
                 response = _card(HANDOFF_TITLE, HANDOFF_DESCRIPTION, reply.link, "handoff")
                 if reply.link not in full_text:
                     full_text = f"{full_text}\n{reply.link}"

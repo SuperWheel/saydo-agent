@@ -34,15 +34,17 @@ function submitEdit() {
 }
 
 const busy = ref(false)
-const done = ref('')
+const done = ref(props.card.closed_label || '')
 const left = ref(0)
 const cool = ref(0) // 冷静期剩余秒数（反诈）：倒计时结束前确认按钮不可用，后端也会拒绝提前确认
 const coolEnd = Date.now() + (props.card.cooling_off_s || 0) * 1000
 // 有效期按服务端给的剩余秒数算：演示「时间快进」后服务端时钟和浏览器不一致
-const deadline = props.card.expires_in_s != null ? Date.now() + props.card.expires_in_s * 1000 : new Date(props.card.expires_at)
+const deadline = props.card.deadline_at ?? (props.card.expires_in_s == null
+  ? new Date(props.card.expires_at).getTime() : Date.now() + props.card.expires_in_s * 1000)
 let timer
 
 const isRed = computed(() => props.card.level === 'RED')
+const authHint = computed(() => props.card.auth_hint || (!isRed.value ? '确认后默认进行人脸识别，也可改用支付密码。' : ''))
 const expired = computed(() => !done.value && left.value <= 0)
 const countdown = computed(() => `${Math.floor(left.value / 60)}:${String(left.value % 60).padStart(2, '0')}`)
 
@@ -50,10 +52,15 @@ function tick() {
   left.value = Math.max(0, Math.round((deadline - Date.now()) / 1000))
   cool.value = Math.max(0, Math.ceil((coolEnd - Date.now()) / 1000))
 }
-onMounted(() => { tick(); timer = setInterval(tick, 1000) })
+onMounted(() => {
+  tick()
+  if (!done.value && !expired.value) timer = setInterval(tick, 1000)
+})
 onUnmounted(() => clearInterval(timer))
 
 async function act(kind) {
+  if (busy.value || done.value || props.card.voided || expired.value) return
+  if (kind === 'confirm' && cool.value > 0) return
   if (kind === 'modify' && props.card.edit?.kind === 'order') {
     editOpen.value = true
     return
@@ -65,7 +72,7 @@ async function act(kind) {
       : await api.cancel(props.card.action_id)
     done.value = { confirm: '已提交确认', cancel: '已取消', modify: '已作废，请重新说一遍' }[kind]
     clearInterval(timer)
-    emit('outcome', out)
+    emit('outcome', { ...out, closed_label: done.value })
     if (kind === 'modify') emit('modify')
   } catch (e) {
     showToast(e.message)
@@ -90,13 +97,13 @@ async function act(kind) {
     </div>
     <div v-if="card.nopwd" class="nopwd" data-testid="confirm-nopwd">
       <van-tag type="success" plain size="medium">免密支付 · 今日已用 {{ card.nopwd.used_today }} / {{ card.nopwd.daily_max }} 元</van-tag>
-      <span class="nopwd-note">免验证，仍需你点确认</span>
+      <span class="nopwd-note">本笔仍需确认并核身</span>
     </div>
     <div v-for="[k, v] in card.rows" :key="k" class="row"><span class="k">{{ k }}</span><span class="v">{{ v }}</span></div>
     <div v-if="card.today_after" class="row"><span class="k">今日累计转出</span><span class="v">¥{{ card.today_after }}</span></div>
     <div class="reasons">
       <div v-for="r in card.reasons" :key="r">· {{ r }}</div>
-      <div v-if="card.auth_hint" class="hint">{{ card.auth_hint }}</div>
+      <div v-if="authHint" class="hint">{{ authHint }}</div>
     </div>
     <div v-if="done" class="done-mask">{{ done }}</div>
     <div v-else-if="card.voided" class="done-mask">{{ typeof card.voided === 'string' ? card.voided : '已移出计划，这张确认卡作废，没有发生资金变动' }}</div>

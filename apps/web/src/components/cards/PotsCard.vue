@@ -1,7 +1,7 @@
 <script setup>
 // 心愿罐管理（说「我的心愿罐」）：每个罐的余额、到期日、已支出和待执行计划，顶部是活期余额。
 // 转入 / 转出 / 新建点开小弹窗填金额，转成 selection（pot_manage）回到对话出确认卡：
-// 转入 🔴 人脸或短信任选其一，转出到活期 🟡 只需确认。「明细」直接打开收支明细弹层，不走对话。
+// 转入 🔴 人脸或短信任选其一，转出到活期 🟡 确认后扫脸或输入支付密码。「明细」直接打开收支明细弹层，不走对话。
 // 金额上限只是前端先拦一道：转入不超过活期余额、转出不超过罐余额；被待执行计划预占的部分由后端拒绝并说明。
 import { computed, ref } from 'vue'
 import PotDetailSheet from './PotDetailSheet.vue'
@@ -121,7 +121,7 @@ function submitEdit() {
         </van-field>
         <div v-if="editProblem && amount" class="pb-tip bad">{{ editProblem }}</div>
         <div v-else-if="edit.op === 'withdraw' && edit.pot.plans?.length" class="pb-tip">有待执行的计划会用到这笔钱，被预占的部分不能转出</div>
-        <div v-else class="pb-tip">{{ edit.op === 'withdraw' ? '转出到活期只需确认' : '提交后需人脸或短信验证（任选其一）' }}</div>
+        <div v-else class="pb-tip">{{ edit.op === 'withdraw' ? '转出到活期须确认，并扫脸或输入支付密码' : '提交后需人脸或短信验证（任选其一）' }}</div>
         <div class="btns">
           <van-button size="small" @click="edit = null">取消</van-button>
           <van-button size="small" type="danger" :disabled="!!editProblem" data-testid="pot-amount-ok" @click="submitEdit">确定</van-button>

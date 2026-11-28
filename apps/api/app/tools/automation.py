@@ -521,7 +521,8 @@ def quote_problem(q: shops.Quote | None, at: datetime) -> str | None:
     }, "required": ["quote_id"]},
 )
 def order_propose(ctx: ToolContext, quote_id: str, pot_id: str | None = None,
-                  payment_source: str | None = None) -> ToolResult:
+                  payment_source: str | None = None, *, plan_order_key: str | None = None,
+                  plan_version: int | None = None) -> ToolResult:
     db, at = ctx.db, now()
     q = shops.lookup_quote(quote_id or "")
     if problem := quote_problem(q, at):
@@ -539,6 +540,9 @@ def order_propose(ctx: ToolContext, quote_id: str, pot_id: str | None = None,
     pay_from = f"心愿罐「{pot.purpose}」" if pot else f"{debit.name} · 尾号 {debit.card_tail}"
     args = {"quote_id": q.quote_id, "shop_id": q.shop.id, "sku": q.item.sku, "amount_fen": price,
             "pot_id": pot.id if pot else None, "from_account_id": debit.id, "delivery_date": f"{q.delivery_date}"}
+    if plan_order_key:
+        args["plan_order_key"] = plan_order_key
+        args["plan_version"] = plan_version
     rows = [["订购平台", q.shop.platform], ["商户", q.shop.name + ("（合作商户）" if q.shop.whitelisted else "")],
             ["商品", q.item.name], ["配送", q.delivery], ["付款方式", pay_from], ["退款条件", q.shop.refund],
             ["报价有效期", f"至 {q.valid_until:%m-%d %H:%M}"]]
@@ -587,7 +591,8 @@ def edit_order(ctx: ToolContext, selection: dict) -> ToolResult:
     sp = db.begin_nested()
     actions.cancel(db, action_id=old.id, user_id=ctx.user_id)
     result = order_propose(ctx, q.quote_id, pot_id=old.args.get("pot_id"),
-                           payment_source="pot" if old.args.get("pot_id") else "debit")
+                           payment_source="pot" if old.args.get("pot_id") else "debit",
+                           plan_order_key=old.args.get("plan_order_key"), plan_version=old.args.get("plan_version"))
     if not (result.card and result.card["type"] == "confirm"):
         sp.rollback()
         audit.record(db, ctx.trace_id, "action_modify_failed", {"action_id": old.id, "status": result.data.get("status")},
@@ -599,6 +604,7 @@ def edit_order(ctx: ToolContext, selection: dict) -> ToolResult:
         for s in plan.steps:
             if s.get("action_id") == old.id:
                 s["action_id"] = result.card["action_id"]
+                s["requires_new_order"] = True
                 flag_modified(plan, "steps")
     result.card |= {"void_action_ids": [old.id], "void_reason": "已修改，原确认卡作废，请看下面的新确认卡"}
     return result
@@ -609,8 +615,18 @@ def order_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
 
     q = shops.lookup_quote(args["quote_id"])
     block = quote_problem(q, now())
-    if block is None and (q.item.price_fen != args["amount_fen"] or q.shop.id != args["shop_id"]):
+    if block is None and (q.item.price_fen != args["amount_fen"] or q.shop.id != args["shop_id"]
+                          or q.item.sku != args["sku"] or str(q.delivery_date) != args["delivery_date"]):
         block = "商户价格或商品有变化，请重新确认"
+    if key := args.get("plan_order_key"):
+        _, plan_id, sid = key.split(":")
+        plan = db.get(TaskPlan, plan_id)
+        step = next((s for s in plan.steps if s["id"] == sid), None) if plan and plan.user_id == env.user_id else None
+        if (not step or plan.status not in ("running", "waiting") or plan.version != args["plan_version"]
+                or step["status"] not in ("pending", "awaiting", "awaiting_funds")):
+            block = "计划节点已暂停或撤销，请查询原订单"
+        if db.scalar(select(MerchantOrder).where(MerchantOrder.idempotency_key == key)):
+            block = "本计划节点已有订单，请查询原订单"
     pot = _own_pot(db, env.user_id, args.get("pot_id")) if args.get("pot_id") else None
     if block is None and args.get("pot_id") and (pot is None or pot.status != "active"):
         block = "心愿罐已经释放，请重新下单"
@@ -630,6 +646,7 @@ def order_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     policy_context=order_context, description="向模拟商户下单并付款。只能由工具网关凭执行令牌调用。",
 )
 def order_pay(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
+    idempotency_key = args.get("plan_order_key") or idempotency_key
     existing = ownership.replay(db, MerchantOrder, idempotency_key, user_id)
     if existing:  # 幂等：同一个动作只下一单
         return _order_result(db, existing)
@@ -966,6 +983,8 @@ def run_authorized(db: Session, *, user_id: int, session_id: str | None, trace_i
                    display: dict, authorized: Risk, label: str) -> tuple[str, dict]:
     """返回 (结果, 卡片)。结果：succeeded / needs_confirm（风险变高，转为普通确认卡）/ blocked（熔断）/
     needs_user（余额不足等策略拒绝）/ failed。执行走和用户确认后同一条路径：令牌 → 网关 → 回执。"""
+    if tool not in ("transfer.create", "pot.release"):
+        return "blocked", notice_card("此操作需要专属授权凭据，请重新核对授权范围。", "warning")
     block = breaker.check(db, user_id=user_id, tool=tool, session_id=session_id, args=args)
     if block is not None:
         audit.record(db, trace_id, "breaker_blocked", {"tool": tool, **block.as_dict()}, session_id)

@@ -75,17 +75,20 @@ def coverage_start(db: Session, user_id: int) -> datetime | None:
 
 
 def load(db: Session, user_id: int, start: datetime, end: datetime, *,
-         before_llm: Callable[[], None] | None = None) -> list[Txn]:
+         before_llm: Callable[[], None] | None = None, account_id: int | None = None) -> list[Txn]:
     """读出 [start, end) 内已入账的交易并分类。期初余额不算交易。
 
     before_llm：要调用隔离模型之前执行（主循环用它结束事务，避免调模型时占着数据库写锁）。
     """
-    rows = db.scalars(
+    query = (
         select(Transaction).join(Account, Account.id == Transaction.account_id)
         .where(Account.user_id == user_id, Transaction.status == "succeeded", Transaction.channel != "system",
                Transaction.created_at >= start, Transaction.created_at < end)
         .order_by(Transaction.created_at, Transaction.id)
-    ).all()
+    )
+    if account_id is not None:
+        query = query.where(Transaction.account_id == account_id)
+    rows = db.scalars(query).all()
     contacts = {c.id: c for c in db.scalars(select(Contact).where(Contact.user_id == user_id))}
     out: list[Txn] = []
     pending: list[tuple[Txn, Transaction]] = []

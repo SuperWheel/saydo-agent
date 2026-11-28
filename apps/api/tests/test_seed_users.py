@@ -171,3 +171,24 @@ def test_calendar_catches_up_each_user_from_own_seed_day(client):
         assert get_flag(db, CALENDAR_FLAG)["date"] == day
         assert catch_up(db) == 0
         _assert_ledger(db)
+
+
+def test_stopping_subscription_only_changes_future_debits_for_its_owner(client):
+    with new_session() as db:
+        other = _add_user(db)
+        stopped_at = clock.now()
+        merchant = "爱奇艺VIP会员"
+        agreement = db.scalars(select(models.DebitAgreement).where(
+            models.DebitAgreement.user_id == 1, models.DebitAgreement.merchant == merchant)).one()
+        agreement.status = "stopped"
+        agreement.stopped_at = stopped_at
+        db.commit()
+
+        clock.travel(timedelta(days=32))
+        catch_up(db)
+        charges = select(models.Transaction.account_id).where(
+            models.Transaction.merchant == merchant, models.Transaction.channel == "auto",
+            models.Transaction.created_at >= stopped_at)
+        assert set(db.scalars(charges)) == {_account(db, other).id}
+        assert catch_up(db) == 0
+        _assert_ledger(db)

@@ -30,6 +30,7 @@ def _make_client(tmp_path, monkeypatch, *, llm: bool):
     monkeypatch.setenv("LLM_ENABLED", "true" if llm else "false")
     monkeypatch.setenv("LLM_API_KEY", "sk-test" if llm else "")
     monkeypatch.setenv("ADMIN_PASSWORD", "")  # 不受开发者本机 .env 里口令的影响
+    monkeypatch.setenv("DEMO_PAY_PASSWORD_HASH", "")
     monkeypatch.setenv("WECOM_BOT_ID", "")  # 本机 .env 填了企业微信凭证时，测试也不去连企业微信
     monkeypatch.setenv("WECOM_BOT_SECRET", "")
     monkeypatch.setenv("EMBEDDING_PROVIDER", "")  # 本机 .env 开了知识库向量通道或重排时，测试也只走 BM25、不联网
@@ -106,8 +107,18 @@ def say(client, text, session_id=None, **extra):
     return r.json()
 
 
-def confirm(client, card):
+def confirm_only(client, card):
     return client.post(f"/api/actions/{card['action_id']}/confirm", json={"digest": card["digest"]})
+
+
+def confirm(client, card):
+    """走完普通黄单的确认和人脸核身。红单供调用测试选择所需因子。"""
+    response = confirm_only(client, card)
+    if card.get("level") == "YELLOW" and response.is_success and response.json()["status"] == "awaiting_auth":
+        auth = response.json()["card"]
+        return client.post(f"/api/auth/challenges/{auth['challenge_id']}/verify",
+                           json={"factor": "face", "value": f"face-ok:{auth['digest']}"})
+    return response
 
 
 # ---------- 脚本化的假模型：按顺序返回预设的回复，不调用真实接口 ----------

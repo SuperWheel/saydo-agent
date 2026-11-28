@@ -186,7 +186,8 @@ def test_stale_selection_after_reset_is_not_denied(client):
     assert denied_count() == count
 
 
-@pytest.mark.parametrize("field,key", [(field, key) for _, field, key in SELECTIONS] + [("session_id", "session")])
+@pytest.mark.parametrize("field,key", [(field, key) for _, field, key in SELECTIONS]
+                         + [("session_id", "session"), ("from_card_id", "card")])
 def test_chat_preflight_commits_only_denial(other, field, key):
     count = denied_count()
     with new_session() as db:
@@ -318,6 +319,28 @@ def test_plan_sync_cannot_read_foreign_step_result(client, other):
     assert snapshot(other) == before
     with new_session() as db:
         assert db.get(TaskPlan, "TP-own").steps[0]["status"] == "awaiting"
+
+
+@pytest.mark.parametrize("field", ["user_id", "session_id", "tool", "plan_id"])
+def test_plan_signing_only_displays_and_reuses_its_own_action(client, other, monkeypatch, field):
+    from app.agent import plan_signing
+    from app.tools import ToolContext
+    from .test_plan_signing import draft
+
+    sid, card = draft(client, monkeypatch)
+    with new_session() as db:
+        plan = db.get(TaskPlan, card["plan_id"])
+        old = db.get(PendingAction, card["sign_action"]["action_id"])
+        if field == "plan_id":
+            old.args = {**old.args, "plan_id": other["plan"]}
+        else:
+            setattr(old, field, {"user_id": 2, "session_id": other["session"], "tool": "transfer.create"}[field])
+        db.flush()
+        assert plan_signing.pending_card(plan) is None
+        ctx = ToolContext(db, plan.user_id, db.get(ChatSession, sid), "plan-sign-scope", [])
+        replacement = plan_signing.ensure(ctx, plan)
+        assert replacement["action_id"] != old.id
+        assert old.status == "pending"
 
 
 @pytest.mark.parametrize("method", ["confirm", "verify"])

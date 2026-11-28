@@ -4,6 +4,9 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
 
 from .channels import wechat_mp, wecom
@@ -13,6 +16,7 @@ from .db import Base, init_engine, new_session
 from .knowledge import warm_embeddings
 from .routes import admin, api, dev, public
 from .routes.link import router as link_router
+from .security.password_service import needs_secure_channel
 from .tools import bank  # noqa: F401  注册银行工具
 from .tools import bill  # noqa: F401  注册账单分析工具
 from .tools import card  # noqa: F401  注册卡片工具
@@ -58,6 +62,16 @@ def create_app() -> FastAPI:
         await wecom.shutdown()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/auth/challenges/"):
+            return JSONResponse(status_code=422, content={"detail": "验证请求格式无效，请重新输入"})
+        if request.url.path == "/api/chat" and isinstance(exc.body, dict):
+            text = exc.body.get("text")
+            if isinstance(text, str) and needs_secure_channel(text):
+                return JSONResponse(status_code=422, content={"detail": "消息格式无效，请勿在聊天中输入密码或验证码"})
+        return await request_validation_exception_handler(request, exc)
+
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
         # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记。

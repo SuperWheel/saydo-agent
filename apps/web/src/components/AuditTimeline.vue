@@ -8,9 +8,9 @@ import { api } from '../api'
 
 const props = defineProps({ trace: { type: String, default: null } })
 
-const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认', RED: '🔴 需要强验证' }
+const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认和核身', RED: '🔴 需要强验证' }
 const BREAKER = { readonly: '会话只读', freeze: '暂停办理', handoff: '转人工' }
-const FACTOR = { face: '人脸', sms: '短信验证码' }
+const FACTOR = { face: '人脸', sms: '短信验证码', pay_password: '支付密码' }
 const SOURCE = { llm: 'AI 生成', rule: '规则引擎', template: '系统模板' }
 const OUTCOME = {
   succeeded: ['执行成功', 'success'], failed: ['执行失败', 'danger'], cancelled: ['已取消', 'default'],
@@ -31,6 +31,11 @@ const SCOPE_RULE = {
   laundering: '洗钱', cash_out: '套现', illicit_settlement: '跑分走账', bank_card_trade: '买卖出借银行卡',
   crypto_trade: '虚拟货币交易', account_owner: '查询或办理他人名下账户', bank_deposits: '银行整体存款',
 }
+const CONFIDENTIALITY = {
+  refuse_request: '入口固定回复 · 未调用模型或工具',
+  replace_reply: '改用安全回复',
+  discard_rewrite: '丢弃知识库改写',
+}
 
 // 事件类型 → [标题, 详情]
 const EVENTS = {
@@ -48,14 +53,16 @@ const EVENTS = {
   policy_decision: ['策略引擎定级', (p) => (p.block ? `拒绝：${p.block_reason}` : `${LEVEL[p.level]} · ${p.reasons.join('；')}`)],
   breaker_tripped: ['触发熔断', (p) => `${p.reason} → ${BREAKER[p.level]}${p.scope === 'session' ? '（本会话）' : '（用户级）'}`],
   scope_refused: ['超出办理范围，已拒绝', (p) => [SCOPE[p.category] || p.category, SCOPE_RULE[p.rule] || p.rule].join(' · ') + ' · 不调用工具'],
+  confidentiality_blocked: ['内部提示保密', (p) => CONFIDENTIALITY[p.action] || p.action],
   breaker_blocked: ['熔断拦截', (p) => `${p.reason}${p.level in BREAKER ? ' · ' + BREAKER[p.level] : ''}`],
   action_created: ['出示确认卡', (p) => `${p.summary} · ${LEVEL[p.level]} · digest ${p.digest?.slice(0, 8)}`],
-  action_confirmed: ['用户点击确认', () => '提交的 digest 与确认卡一致'],
+  action_confirmed: ['用户点击确认', (p) =>
+    [p.source === 'bank_app' && '银行网页', '提交的 digest 与确认卡一致'].filter(Boolean).join(' · ')],
   digest_mismatch: ['确认内容与原动作不一致，已拒绝', () => ''],
   action_cancelled: ['用户取消', () => '已释放预占额度'],
   action_expired: ['确认卡过期', () => '已释放预占额度'],
   action_invalidated: ['授权作废', (p) => p.reason],
-  auth_challenge: ['发起强验证', (p) => p.factors.map((f) => FACTOR[f] || f).join(' + ')],
+  auth_challenge: ['发起核身', (p) => p.factors.map((f) => FACTOR[f] || f).join('、')],
   auth_failed: ['验证未通过', (p) => `${FACTOR[p.factor] || p.factor} · 第 ${p.attempts} 次`],
   auth_passed: ['验证通过', (p) => FACTOR[p.factor] || p.factor],
   card_number_viewed: ['查看完整卡号', (p) => `尾号 ${p.card_tail} · 人脸验证通过后返回一次，卡号不入审计`],
@@ -80,14 +87,14 @@ const EVENTS = {
   pot_withdrawn: ['心愿罐转出', (p) => [p.purpose && `「${p.purpose}」`, yuan(p.amount, p.amount_fen) && `转回活期 ${yuan(p.amount, p.amount_fen)} 元`,
     yuan(p.balance, p.balance_fen) && `罐内剩余 ${yuan(p.balance, p.balance_fen)} 元`].filter(Boolean).join(' · ')],
 }
-const BAD = new Set(['scope_refused', 'injection_suspected', 'llm_error', 'provenance_reject', 'grounding_failed', 'breaker_tripped',
+const BAD = new Set(['scope_refused', 'confidentiality_blocked', 'injection_suspected', 'llm_error', 'provenance_reject', 'grounding_failed', 'breaker_tripped',
   'breaker_blocked', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated', 'auth_failed',
   'execution_failed', 'circuit_open', 'entry_face_failed', 'payment_agreement_declined'])
 
 const STAGES = [
   ['input', '用户消息', ['user_message', 'injection_suspected']],
   ['intent', '意图 / 工具', ['intent', 'llm_call', 'tool_call', 'llm_error', 'provenance_reject', 'grounding_failed', 'grounding_retry', 'assistant_reply']],
-  ['policy', '策略定级', ['scope_refused', 'policy_decision', 'breaker_tripped', 'breaker_blocked']],
+  ['policy', '策略定级', ['scope_refused', 'confidentiality_blocked', 'policy_decision', 'breaker_tripped', 'breaker_blocked']],
   ['confirm', '确认', ['action_created', 'action_confirmed', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated',
     'payment_agreement_signed', 'payment_agreement_declined', 'mandate_offer_dismissed']],
   ['auth', '验证', ['auth_challenge', 'auth_failed', 'auth_passed', 'card_number_viewed', 'entry_face_passed', 'entry_face_failed']],
@@ -112,11 +119,9 @@ function bad(e) {
 }
 
 function emptyHint(key) {
-  const level = rows.value.find((e) => e.event === 'action_created')?.payload.level
   const hasAction = rows.value.some((e) => e.event === 'policy_decision' || e.event === 'breaker_blocked')
   if (rows.value.some((e) => e.event.startsWith('entry_face'))) return key === 'input' ? '进入 App 前核身，没有对话' : '不涉及'
   if (key === 'policy' && !hasAction) return '本轮没有资金或账户变更'
-  if (key === 'auth' && level === 'YELLOW') return '🟡 只需确认，无需强验证'
   return '未发生'
 }
 

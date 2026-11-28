@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../../api'
 import { icon } from '../../icons'
@@ -9,79 +9,171 @@ const emit = defineEmits(['outcome'])
 
 const cur = ref(props.card)
 const code = ref('')
+const password = ref('')
+const selectedFactor = ref('face')
 const busy = ref('')
-const done = ref(false)
-const faceDone = computed(() => cur.value.factors.find((f) => f.factor === 'face')?.passed)
-// any：🔴 人脸、短信任选一种（小额只因额度升级、绑定亲密关系、转入心愿罐；默认人脸，可改用短信）；all：两步都要过
-const anyOne = computed(() => cur.value.mode === 'any')
-const useSms = ref(false)
-const showSms = computed(() => (anyOne.value ? useSms.value : faceDone.value))
+const message = ref('')
+const ended = ref('')
+const left = ref(null)
+let expiryTimer
 
-async function verify(factor) {
+const isRed = computed(() => cur.value.level
+  ? cur.value.level === 'RED'
+  : !cur.value.factors.some((f) => f.factor === 'pay_password'))
+const anyOne = computed(() => cur.value.mode === 'any')
+const unavailablePassword = computed(() => cur.value.factors.find((f) => f.factor === 'pay_password' && f.available === false))
+const availableFactors = computed(() => cur.value.factors.filter((f) => f.available !== false
+  && (!isRed.value || f.factor !== 'pay_password')))
+const active = computed(() => anyOne.value
+  ? (availableFactors.value.find((f) => f.factor === selectedFactor.value) ?? availableFactors.value[0])
+  : availableFactors.value.find((f) => !f.passed))
+const alternate = computed(() => anyOne.value && availableFactors.value.find((f) => f.factor !== active.value?.factor))
+const closed = computed(() => ended.value || props.card.closed_label || props.card.voided)
+const expired = computed(() => left.value === 0)
+const buttonType = computed(() => isRed.value ? 'danger' : 'warning')
+const passwordReady = computed(() => /^[0-9]{6}$/.test(password.value))
+
+function startExpiry(card) {
+  if (card.expires_in_s == null) return
+  clearInterval(expiryTimer)
+  const deadline = card.deadline_at ?? Date.now() + card.expires_in_s * 1000
+  const tick = () => {
+    left.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+    if (expired.value) clearInterval(expiryTimer)
+  }
+  expiryTimer = setInterval(tick, 1000)
+  tick()
+}
+if (!closed.value) startExpiry(props.card)
+onUnmounted(() => clearInterval(expiryTimer))
+
+function clearInputs() {
+  password.value = ''
+  code.value = ''
+}
+
+watch([closed, expired], ([isClosed, isExpired]) => {
+  if (isClosed) clearInterval(expiryTimer)
+  if (isClosed || isExpired) clearInputs()
+})
+
+function selectFactor(factor) {
+  if (busy.value || closed.value || expired.value) return
+  clearInputs()
+  message.value = ''
+  selectedFactor.value = factor
+}
+
+function finish(out, label) {
+  ended.value = label
+  emit('outcome', { ...out, closed_label: label })
+}
+
+async function verify() {
+  const factor = active.value?.factor
+  if (!factor || busy.value || closed.value || expired.value) return
+  if (factor === 'sms' && code.value.length !== 6) return
+  if (factor === 'pay_password' && !passwordReady.value) return
+
   busy.value = factor
+  message.value = ''
   try {
-    const value = factor === 'face' ? `face-ok:${cur.value.digest}` : code.value
+    const value = factor === 'face' ? `face-ok:${cur.value.digest}` : factor === 'sms' ? code.value : password.value
+    clearInputs()
     const out = await api.verify(cur.value.challenge_id, factor, value)
     if (out.status === 'awaiting_auth') {
       cur.value = out.card
-      if (out.message) showToast(out.message)
-      if (factor === 'sms') code.value = ''
+      if (unavailablePassword.value && factor === 'pay_password') selectedFactor.value = 'face'
+      message.value = out.message === unavailablePassword.value?.unavailable_reason ? '' : out.message || ''
+      startExpiry(out.card)
     } else {
-      if (out.status === 'succeeded') {
-        cur.value = { ...cur.value, factors: cur.value.factors.map((f) => ({ ...f, passed: true })) }
-      }
-      done.value = true
-      emit('outcome', out)
+      finish(out, {
+        expired: '验证已超时，请重新发起',
+        invalidated: '验证已失效，请重新发起',
+      }[out.status] || '验证流程已结束')
     }
+  } catch (e) {
+    if ([404, 409, 410].includes(e.status)) {
+      finish({ status: 'invalidated' }, '验证已失效，请重新发起')
+    } else {
+      message.value = '提交验证失败，请重试'
+    }
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function cancel() {
+  if (busy.value || closed.value) return
+  busy.value = 'cancel'
+  clearInputs()
+  try {
+    const out = await api.cancel(cur.value.action_id)
+    finish(out, '已取消验证')
   } catch (e) {
     showToast(e.message)
   } finally {
     busy.value = ''
   }
 }
+
+const factorNames = { face: '人脸识别', sms: '短信验证码', pay_password: '支付密码' }
 </script>
 
 <template>
-  <div class="card auth" :class="{ closed: done }" data-testid="auth-card">
+  <div class="card auth" :class="{ closed: closed || expired }" data-testid="auth-card">
     <div class="card-title">
-      <span>强验证（模拟）</span>
-      <van-tag type="danger" size="medium"><IconText :text="anyOne ? '🔴 任选一种验证' : '🔴 两步验证'" /></van-tag>
+      <span>{{ isRed ? '强验证（模拟）' : '银行安全验证（模拟）' }}</span>
+      <van-tag :type="buttonType" size="medium">
+        <IconText :text="`${isRed ? '🔴' : '🟡'} ${anyOne ? '任选一种验证' : '两步验证'}`" />
+      </van-tag>
     </div>
     <div class="summary">{{ cur.summary }}</div>
-    <template v-if="anyOne">
-      <div class="row step">
-        <span class="k">{{ useSms ? '短信验证码（模拟）' : '人脸识别（模拟）' }}</span>
-        <span class="v" :class="{ ok: done }">{{ done ? '已通过' : '待完成' }}</span>
+    <div v-if="closed" class="done-mask">{{ typeof closed === 'string' ? closed : '验证已失效，请重新发起' }}</div>
+    <template v-else>
+      <div v-for="f in anyOne ? [active].filter(Boolean) : cur.factors" :key="f.factor" class="row step">
+        <span class="k">{{ f.label }}</span>
+        <span class="v" :class="{ ok: f.passed }">{{ f.passed ? '已通过' : '待完成' }}</span>
       </div>
-    </template>
-    <div v-for="f in cur.factors" v-else :key="f.factor" class="row step">
-      <span class="k">{{ f.label }}</span>
-      <span class="v" :class="{ ok: f.passed }">{{ f.passed ? '已通过' : '待完成' }}</span>
-    </div>
-    <template v-if="!done">
-      <van-button v-if="!showSms" block size="small" type="danger" plain :loading="busy === 'face'"
-                  :icon="icon('face-id', 'contact')" @click="verify('face')">模拟人脸识别</van-button>
+      <div v-if="expired" class="done-mask" role="status">验证已超时，请重新发起</div>
       <template v-else>
-        <div v-if="cur.sms_preview" class="sms">
-          <div class="sms-label">模拟短信（演示环境直接显示）</div>
-          {{ cur.sms_preview }}
+        <van-button v-if="active?.factor === 'face'" block size="small" :type="buttonType" plain
+                    :loading="busy === 'face'" :disabled="!!busy"
+                    :icon="icon('face-id', 'contact')" @click="verify">模拟人脸识别</van-button>
+        <template v-else-if="active?.factor === 'sms'">
+          <div v-if="cur.sms_preview" class="sms">
+            <div class="sms-label">模拟短信（演示环境直接显示）</div>
+            {{ cur.sms_preview }}
+          </div>
+          <form class="factor-input" @submit.prevent="verify">
+            <van-field v-model="code" type="digit" maxlength="6" placeholder="输入 6 位验证码"
+                       autocomplete="one-time-code" :disabled="!!busy" />
+            <van-button native-type="submit" size="small" :type="buttonType" :loading="busy === 'sms'"
+                        :disabled="!!busy || code.length !== 6">提交</van-button>
+          </form>
+        </template>
+        <form v-else-if="active?.factor === 'pay_password'" class="factor-input" @submit.prevent="verify">
+          <input v-model="password" class="password" type="password" inputmode="numeric" maxlength="6"
+                 aria-label="支付密码" placeholder="输入 6 位演示支付密码" autocomplete="off" spellcheck="false"
+                 :disabled="!!busy" />
+          <van-button native-type="submit" size="small" :type="buttonType" :loading="busy === 'pay_password'" loading-text="正在验证支付密码"
+                      :disabled="!!busy || !passwordReady">验证支付密码</van-button>
+        </form>
+        <div v-if="unavailablePassword" class="auth-message" role="status">
+          {{ unavailablePassword.unavailable_reason || '尚未配置演示支付密码，请使用人脸识别继续。' }}
         </div>
-        <div class="sms-input">
-          <van-field v-model="code" type="digit" maxlength="6" placeholder="输入 6 位验证码" />
-          <van-button size="small" type="danger" :loading="busy === 'sms'" :disabled="code.length !== 6"
-                      @click="verify('sms')">提交</van-button>
-        </div>
+        <div v-if="message" class="auth-message" role="status">{{ message }}</div>
       </template>
-      <div v-if="anyOne" class="switch">
-        <a v-if="!useSms" data-testid="auth-use-sms" @click="useSms = true">改用短信验证码</a>
-        <a v-else @click="useSms = false">改用人脸识别</a>
+      <div v-if="!expired" class="auth-actions">
+        <van-button v-if="alternate" plain size="mini" :data-testid="`auth-use-${alternate.factor}`"
+                    :disabled="!!busy" @click="selectFactor(alternate.factor)">改用{{ factorNames[alternate.factor] }}</van-button>
+        <van-button plain size="mini" data-testid="auth-cancel" :loading="busy === 'cancel'" :disabled="!!busy"
+                    @click="cancel">取消验证</van-button>
       </div>
-      <div class="meta">
-        还可尝试 {{ cur.attempts_left }} 次 ·
-        {{ anyOne ? '本笔只需一种验证，人脸不是唯一可选方式' : '人脸不能作为唯一验证方式' }} · 人脸断言和验证码都绑定本笔交易摘要
+      <div v-if="!expired" class="meta">
+        还可尝试 {{ cur.attempts_left }} 次<span v-if="left != null"> · 剩余 {{ left }} 秒</span>
       </div>
     </template>
-    <div v-else class="done-mask">验证流程已结束</div>
   </div>
 </template>
 
@@ -91,8 +183,11 @@ async function verify(factor) {
 .auth .van-button--block { margin-top: 10px; }
 .sms { background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px var(--space-3); font-size: var(--fs-sm); line-height: 1.6; margin-top: 10px; }
 .sms-label { color: var(--muted); font-size: var(--fs-2xs); margin-bottom: var(--space-1); }
-.sms-input { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
-.switch { text-align: center; margin-top: var(--space-2); font-size: var(--fs-sm); }
-.switch a { color: var(--brand); cursor: pointer; }
-.sms-input .van-field { flex: 1; background: var(--surface-2); border-radius: var(--radius-sm); padding: 6px 10px; }
+.factor-input { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.factor-input .van-field { flex: 1; background: var(--surface-2); border-radius: var(--radius-sm); padding: 6px 10px; }
+.password { flex: 1; min-width: 0; box-sizing: border-box; height: 34px; padding: 0 10px; border: 1px solid var(--line);
+  border-radius: var(--radius-sm); background: var(--surface-2); color: var(--ink); font: inherit; }
+.password::placeholder { color: var(--muted); font-size: var(--fs-sm); }
+.auth-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+.auth-message { margin-top: var(--space-2); font-size: var(--fs-sm); color: var(--muted); }
 </style>

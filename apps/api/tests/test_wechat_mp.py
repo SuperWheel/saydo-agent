@@ -15,6 +15,7 @@ from app.channels.wxcrypto import MsgCrypt, parse_xml, sign
 from app.config import get_settings
 from app.db import new_session
 from app.models import AuditLog, ChatSession, ImBinding, OneTimeLink, PendingAction
+from app.security import password_service
 
 CALLBACK = "/wx/callback"
 TOKEN = "fixture-token"
@@ -240,6 +241,17 @@ def test_write_is_downgraded_to_one_time_handoff(mp):
     path = f"/api/link/{token}/open"
     assert mp.post(path).json() == {"purpose": "handoff", "text": request}
     assert mp.post(path).status_code == 410
+
+
+def test_password_guidance_returns_safe_text_without_handoff(mp):
+    _bind_user(mp)
+    response = _text(_post(mp, _message(content="请修改我的支付密码为938462")))
+    assert response == password_service.GUIDE
+    with new_session() as db:
+        assert db.scalar(select(func.count()).select_from(OneTimeLink).where(OneTimeLink.purpose == "handoff")) == 0
+        result = db.scalars(select(OneTimeLink).where(OneTimeLink.purpose == "result")).one()
+        assert result.payload["text"] == password_service.GUIDE
+        assert db.scalar(select(func.count()).select_from(PendingAction)) == 0
 
 
 @pytest.mark.parametrize("kind", ["image", "voice", "video", "shortvideo", "location", "link"])

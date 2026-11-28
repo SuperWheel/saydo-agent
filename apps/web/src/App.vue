@@ -45,7 +45,8 @@ let seq = 1
 // 凭证过期、后端说无效（重置演示数据）都回到人脸页；聊天记录留在内存里，验证后接着聊
 const entered = ref(!!entryPass.get())
 const entryNotice = ref('')
-const fromHandoff = ref(new URLSearchParams(location.search).has('r')) // 企业微信引导链接或一次性办理链接打开的，人脸页上提示一句
+const fromHandoff = ref(new URLSearchParams(location.search).has('r') ? 'code' : '')
+let takingHandoff = false
 let entryTimer
 let faceOptional = false // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
 
@@ -99,6 +100,10 @@ function closeSheets() {
 }
 
 function resetConversation() {
+  input.value = ''
+  pendingHandoff.value = null
+  handoffFrom.value = ''
+  fromHandoff.value = new URLSearchParams(location.search).has('r') ? 'code' : ''
   sessionId.value = null
   messages.value = [{ ...WELCOME }]
 }
@@ -137,6 +142,7 @@ async function onLoggedIn(user) {
   dropEntry() // 进入凭证按用户签发：登录后重新过人脸
   if (pendingBind.value) { await bindLink(pendingBind.value); return }
   if (pendingOpen) { const t = pendingOpen; pendingOpen = null; await openLinkPost(t) }
+  else if (entered.value) await takeHandoff()
 }
 
 function onLogout() {
@@ -236,7 +242,7 @@ async function openLinkPost(token) {
     dropEntry()
   }
   pendingHandoff.value = r.text || ''
-  fromHandoff.value = true
+  fromHandoff.value = 'link'
   linkView.value = null
   if (entered.value && !showLogin.value) { armEntryExpiry(); await takeHandoff() }
 }
@@ -251,8 +257,7 @@ async function onEntered() {
   entered.value = true
   entryNotice.value = ''
   armEntryExpiry()
-  await takeHandoff() // 引导链接 / 办理链接：过了人脸再带入那句话
-  fromHandoff.value = false
+  await takeHandoff()
 }
 
 const waitText = computed(() => {
@@ -276,25 +281,42 @@ onMounted(async () => {
   await takeHandoff()
 })
 
-// 一次性办理链接带来的原话，或企业微信旧引导链接（?r=转交码）：把那句话填进输入框，核对后自己点发送
+// 新办理链接和旧转交码都只填入草稿，核身后由用户自行发送。
 async function takeHandoff() {
+  if (!entered.value || showLogin.value) return
   if (pendingHandoff.value !== null) {
     input.value = pendingHandoff.value
     pendingHandoff.value = null
-    handoffFrom.value = '公众号'
+    fromHandoff.value = ''
+    handoffFrom.value = '聊天'
+    await nextTick()
     inputRef.value?.focus()
     return
   }
-  const code = new URLSearchParams(location.search).get('r')
-  if (!code) return
-  history.replaceState(null, '', location.pathname)  // 刷新页面不重复带入
+  const url = new URL(location.href)
+  const code = url.searchParams.get('r')
+  if (!code || takingHandoff) return
+  const owner = convUserId
+  takingHandoff = true
   try {
-    input.value = (await api.handoff(code)).text
+    const draft = await api.handoff(code)
+    if (owner !== convUserId || !entered.value || showLogin.value) return
+    input.value = draft.text
     handoffFrom.value = '企业微信'
+    await nextTick()
     inputRef.value?.focus()
   } catch (e) {
+    if (e.status !== 404) {
+      if (entered.value) showToast('暂时无法带入原请求，请重新打开引导链接')
+      return
+    }
     showToast(e.message)
+  } finally {
+    takingHandoff = false
   }
+  url.searchParams.delete('r')
+  history.replaceState(history.state, '', url)
+  fromHandoff.value = ''
 }
 
 async function scrollDown() {
@@ -303,19 +325,23 @@ async function scrollDown() {
 }
 
 function push(msg) {
-  messages.value.push({ id: seq++, cards: [], ...msg })
-  voidStaleCards(msg.cards || [])
+  const cards = (msg.cards || []).map((card) => card.expires_in_s == null ? card : {
+    ...card, deadline_at: Date.now() + card.expires_in_s * 1000,
+  })
+  messages.value.push({ id: seq++, ...msg, cards })
+  voidStaleCards(cards)
   scrollDown()
 }
 
-// 计划重新规划（「蛋糕不要了」）后，被移出计划那一步的确认卡在后端已作废，这里把画面上的旧卡也盖上遮罩
-// 熔断提示卡同理：被安全保护拦下的旧确认卡也盖上遮罩（void_reason 是遮罩文字）
+// 服务端作废动作后，关闭画面上的旧确认卡和验证卡。
 function voidStaleCards(cards) {
   for (const card of cards) {
     const ids = new Set(card.void_action_ids || [])
     if (!ids.size) continue
     for (const m of messages.value) {
-      for (const c of m.cards) if (c.type === 'confirm' && ids.has(c.action_id)) c.voided = card.void_reason || true
+      for (const c of m.cards) {
+        if ((c.type === 'confirm' || c.type === 'auth') && ids.has(c.action_id)) c.voided = card.void_reason || true
+      }
     }
   }
 }
@@ -323,7 +349,12 @@ function voidStaleCards(cards) {
 async function send(text, selection) {
   const t = (text ?? input.value).trim()
   if ((!t && !selection) || sending.value) return
-  if (t) push({ role: 'user', text: t })
+  const compact = t.normalize('NFKC').replace(/\s+/g, '')
+  const mayContainCredential = /密码|验证码|口令|pin/i.test(compact)
+    || /^(是|是这个)?[0-9零一二三四五六七八九两]{4,8}[。.]?$/.test(compact)
+  if (t && !mayContainCredential) push({ role: 'user', text: t })
+  const owner = convUserId
+  const draftSource = handoffFrom.value
   input.value = ''
   handoffFrom.value = ''
   sending.value = true
@@ -331,12 +362,21 @@ async function send(text, selection) {
   waitTimer = setInterval(() => { waited.value += 1 }, 1000)
   try {
     const r = await api.chat({ session_id: sessionId.value, text: t, selection })
+    if (owner !== convUserId) return
     sessionId.value = r.session_id
+    if (t && mayContainCredential) {
+      push({ role: 'user', text: r.hide_user_text ? '已隐藏涉及密码或验证码的消息' : t })
+    }
     push({ role: 'assistant', text: r.reply.text, source: r.reply.source, workflow: r.reply.workflow,
            ms: r.reply.elapsed_ms, cards: r.cards, trace: r.trace_id })
   } catch (e) {
-    if (!entered.value || showLogin.value) { // 核身过期 / 演示数据重置 / 会话失效，已回到人脸页或登录页：撤回这句，验证后原话还在输入框里
-      if (t) { messages.value.pop(); input.value = t }
+    if (owner !== convUserId) return
+    if (!entered.value || showLogin.value) {
+      if (t && !mayContainCredential) {
+        messages.value.pop()
+        input.value = t
+        handoffFrom.value = draftSource
+      }
       return
     }
     push({ role: 'assistant', text: `出错了：${e.message}`, source: 'template' })
@@ -346,10 +386,11 @@ async function send(text, selection) {
   }
 }
 
-function onOutcome(out) {
+function onOutcome(out, sourceCard) {
+  if (out.closed_label && sourceCard) sourceCard.closed_label = out.closed_label
   // extra_cards：追加在回执后面的卡（如首次支付成功后的免密邀请）
   const cards = out.cards || [out.card, ...(out.extra_cards || [])].filter(Boolean)
-  push({ role: 'assistant', text: out.message || '', source: 'template', cards, trace: out.trace })
+  if (out.message || cards.length) push({ role: 'assistant', text: out.message || '', source: 'template', cards, trace: out.trace })
   if (['succeeded', 'cancelled', 'invalidated', 'failed', 'expired'].includes(out.status)) syncPlan()
 }
 
@@ -473,13 +514,13 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
           <i class="dot" />{{ tagText(m) }}<span v-if="m.trace" class="replay" @click="openAudit(m.trace)"> · 回放</span>
         </div>
         <CardHost v-for="(c, i) in m.cards" :key="i" :card="c"
-                  @outcome="onOutcome" @modify="onModify" @select="onSelect" @say="send" />
+                  @outcome="onOutcome($event, c)" @modify="onModify" @select="onSelect" @say="send" />
       </div>
       <div v-if="sending" class="msg assistant"><div class="bubble typing"><van-loading size="16" /> {{ waitText }}</div></div>
     </main>
 
     <div v-if="handoffFrom" class="handoff-tip" role="status" data-testid="handoff-tip">
-      <span class="handoff-text">已带入你在{{ handoffFrom }}里说的话，核对后点发送。</span>
+      <span class="handoff-text" data-testid="handoff-draft">已带入你在{{ handoffFrom }}里说的话。请核对后发送，并按银行网页提示确认和核身。</span>
       <button type="button" class="handoff-close" aria-label="关闭提示" @click="handoffFrom = ''">
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
       </button>

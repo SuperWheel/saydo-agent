@@ -42,7 +42,7 @@ const viewAgreement = () => pick({ type: 'payment_agreement', action: 'view' }, 
       <div class="row"><span class="k">今日已用</span><span class="v">¥{{ m.used_today }}</span></div>
       <div class="row"><span class="k">有效期至</span><span class="v">{{ m.valid_until }}</span></div>
     </template>
-    <div v-else class="hint">未开通。开通后，对亲密联系人和合作商户的小额付款只需点确认，不用刷脸和输验证码</div>
+    <div v-else class="hint">未开通。开通后，符合授权范围和额度的黄色付款仍须逐笔确认，可扫脸或输入支付密码。</div>
 
     <template v-if="m">
       <div class="sec">适用对象</div>

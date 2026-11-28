@@ -91,7 +91,7 @@ def manage(ctx: ToolContext) -> ToolResult:
     card = {"type": "pots", "title": "我的心愿罐", "pots": pots,
             "debit": {"account_id": debit.id, "label": f"{debit.name} · 尾号 {debit.card_tail}",
                       "balance": fmt_yuan(debit.balance_fen), "balance_fen": debit.balance_fen},
-            "verify_note": "转入心愿罐需人脸或短信验证（任选其一）；转出到活期只需确认",
+            "verify_note": "转入心愿罐需人脸或短信验证（任选其一）；转出到活期须确认，并扫脸或输入支付密码",
             "empty_text": "还没有心愿罐，可以说「存 500 到心愿罐，给妈妈买生日礼物」"}
     return ToolResult({"status": "ok", **card}, card)
 

@@ -187,7 +187,7 @@ def test_scanner_finds_fixture_secrets_in_files(tmp_path, monkeypatch, capsys, s
     monkeypatch.setattr("sys.argv", ["scan_secrets.py", str(tmp_path)])
     assert scan_secrets.main() == 1
     output = capsys.readouterr().out
-    assert str(path) in output and "WECOM_BOT_SECRET" in output
+    assert repr(str(path)) in output and "WECOM_BOT_SECRET" in output
     assert all(value not in output for value in secret_env.values())
 
 
