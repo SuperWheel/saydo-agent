@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
 
-const API_PORT = 8765
-const WEB_PORT = 5174
-const tmp = join(tmpdir(), 'saydo-e2e')
+const API_PORT = Number(process.env.E2E_API_PORT || 8765)
+const WEB_PORT = Number(process.env.E2E_WEB_PORT || 5174)
+const tmp = join(tmpdir(), `saydo-e2e-${API_PORT}`)
 mkdirSync(tmp, { recursive: true })
 const envFile = join(tmp, 'empty.env') // 空配置文件：SAYDO_ENV_FILE 指到这里，真实 .env 不会被读到
 writeFileSync(envFile, '')

@@ -116,7 +116,7 @@ function emptyHint(key) {
   const hasAction = rows.value.some((e) => e.event === 'policy_decision' || e.event === 'breaker_blocked')
   if (rows.value.some((e) => e.event.startsWith('entry_face'))) return key === 'input' ? '进入 App 前核身，没有对话' : '不涉及'
   if (key === 'policy' && !hasAction) return '本轮没有资金或账户变更'
-  if (key === 'auth' && level === 'YELLOW') return '🟡 只需确认，无需强验证'
+  if (key === 'auth' && level === 'YELLOW') return '尚无本笔核身记录'
   return '未发生'
 }
 

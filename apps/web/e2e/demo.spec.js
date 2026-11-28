@@ -1,6 +1,6 @@
 // 演示主线（docs/09-演示视频脚本.md）的端到端用例，规则模式下跑。
 // 每个用例开头都重置演示数据：余额 28,650.32，当日还没有转出。
-import { cards, chip, expect, passEntryFace, say, settled, test } from './helpers'
+import { cards, chip, confirmYellow, expect, passEntryFace, say, settled, test } from './helpers'
 
 test.describe('0 进入前人脸核身', () => {
   test.use({ enter: false })
@@ -54,7 +54,7 @@ test('2 🟡 转账：确认卡 → 确认 → 回执，余额减少', async ({ 
   await expect(confirm).toContainText('伍佰元整')
   await expect(confirm).toContainText('生活费')
 
-  await confirm.getByRole('button', { name: '确认' }).click()
+  await confirmYellow(page, confirm)
   const receipt = cards(page, 'receipt-card')
   await expect(receipt).toContainText('转账成功')
   await expect(receipt).toContainText('模拟回执 · 非真实交易')
@@ -67,7 +67,7 @@ test('2 🟡 转账：确认卡 → 确认 → 回执，余额减少', async ({ 
 
 test('3 累计超额 🔴（小额）：人脸、短信任选一种，刷脸即可转账成功', async ({ page }) => {
   await chip(page, '给我妈转500，备注生活费')
-  await cards(page, 'confirm-card').getByRole('button', { name: '确认' }).click()
+  await confirmYellow(page, cards(page, 'confirm-card'))
   await expect(cards(page, 'receipt-card')).toContainText('转账成功')
 
   await chip(page, '再给我妹转800')
@@ -79,7 +79,7 @@ test('3 累计超额 🔴（小额）：人脸、短信任选一种，刷脸即�
   await expect(red).toContainText('确认后完成人脸识别即可，也可改用短信验证码')
 
   await red.getByRole('button', { name: '确认' }).click()
-  const auth = cards(page, 'auth-card')
+  const auth = cards(page, 'auth-card').nth(1)
   await expect(auth).toContainText('向李*雨（尾号5678）转账800.00元')
   await expect(auth).toContainText('任选一种验证')
   await expect(auth.getByPlaceholder('输入 6 位验证码')).toHaveCount(0)
@@ -144,7 +144,7 @@ test('5b 生日计划办到蛋糕下单时改计划：蛋糕确认卡盖上作�
   await expect(confirms).toHaveCount(2)
   const flower = confirms.nth(1)
   await expect(flower).toContainText('花漾花艺')
-  await flower.getByRole('button', { name: '确认' }).click()
+  await confirmYellow(page, flower)
   await expect(cards(page, 'receipt-card').nth(1)).toContainText('下单成功')
 
   await expect(confirms).toHaveCount(3)
@@ -239,7 +239,7 @@ test('7 知识问答：锁卡和挂失的区别，带出处', async ({ page }) =
 
 test('8 运营后台：按 trace 回放、校验哈希链、重置演示数据', async ({ page }) => {
   await chip(page, '给我妈转500，备注生活费')
-  await cards(page, 'confirm-card').getByRole('button', { name: '确认' }).click()
+  await confirmYellow(page, cards(page, 'confirm-card'))
   await expect(cards(page, 'receipt-card')).toContainText('转账成功')
 
   await page.getByRole('button', { name: '运营后台' }).click()
@@ -251,7 +251,7 @@ test('8 运营后台：按 trace 回放、校验哈希链、重置演示数据',
   for (const step of ['用户消息', '策略引擎定级', '出示确认卡', '用户点击确认', '执行前重新校验', '签发执行令牌', '工具网关执行']) {
     await expect(admin.getByText(step, { exact: true }).first()).toBeVisible()
   }
-  await expect(admin).toContainText('🟡 只需确认，无需强验证')
+  await expect(admin.getByText('验证通过', { exact: true }).first()).toBeVisible()
 
   await admin.getByRole('button', { name: '校验哈希链' }).click()
   await expect(admin).toContainText(/哈希链完整，共 \d+ 条，逐条重算无篡改/)

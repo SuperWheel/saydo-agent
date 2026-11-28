@@ -109,7 +109,7 @@ def submit_setup(ctx: ToolContext, selection: dict) -> ToolResult:
                              rows=[["付款卡", payments.card_label(card)],
                                    ["单笔额度", fmt_yuan(args["single_max_fen"]) + " 元"],
                                    ["每日额度", fmt_yuan(args["daily_max_fen"]) + " 元"],
-                                   ["有效期", f"{valid_days}天（至 {datetime.fromisoformat(args['valid_until']):%Y-%m-%d}）"], ["规则", "免验证不免确认，新收款人与风险交易仍需强验证"]])
+                                   ["有效期", f"{valid_days}天（至 {datetime.fromisoformat(args['valid_until']):%Y-%m-%d}）"], ["规则", "符合授权条件时逐笔确认，再扫脸或输入支付密码；新收款人与风险交易仍需强验证"]])
     return actions.propose_action(ctx, tool=f"mandate.{operation}", args=args, display=display)
 
 

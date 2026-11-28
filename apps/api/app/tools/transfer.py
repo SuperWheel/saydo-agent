@@ -197,6 +197,7 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
     if phone:
         rows.append(["手机号", mask_phone(phone)])
     rows.append(["收款银行", f"{bank} · 尾号 {tail}"])
+    rows.append(["付款账户", f"{acct.name} · 尾号 {acct.card_tail}"])
     if contact is None:
         rows.append(["说明", "按手机号查到的新收款人，请核对户名；转账成功后会保存到收款人"])
     if memo:
