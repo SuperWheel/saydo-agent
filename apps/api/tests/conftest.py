@@ -39,7 +39,8 @@ def _make_client(tmp_path, monkeypatch, *, llm: bool):
     clock.reset()
     from app.main import create_app
 
-    return TestClient(create_app())
+    # 兑换一次性链接的 POST 校验来源（routes/link.py same_origin）；测试客户端模拟从本站页面发起
+    return TestClient(create_app(), headers={"Origin": "http://testserver"})
 
 
 @pytest.fixture(autouse=True)
