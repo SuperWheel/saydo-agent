@@ -21,7 +21,8 @@ from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
 from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
-from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, public_guidance_query, quoted_bank_edit, requests_credit_line_change, resolve_payee, rule_intent
+from ..nlu import (amounts_in, names_merchant, narrow_payees, ordinal_index, parse_amount, public_guidance_query, quoted_bank_edit,
+                   requests_credit_line_change, resolve_payee, rule_intent)
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
@@ -35,9 +36,10 @@ from ..tools.gateway import GatewayError, ToolViolation, run_read_tool
 from ..tools.transfer import aa_status, propose, propose_aa
 from ..tools.wealth import rule_turn as wealth_rule_turn
 from ..tools.automation import edit_order, pick_option
-from ..tools import contact, payment, register_pot_tools
+from ..tools import contact, payment, register_pot_tools, wealth
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
-from ..tools.wealth import accepts_recommendation, budget_followup, budget_from_card, buy_from_card, recommend, submit_quiz
+from ..tools.wealth import (accepts_recommendation, budget_followup, budget_from_card, buy_from_card, pick_confirm_turn, recommend,
+                            submit_quiz)
 from . import confidentiality, pending_transfer, planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
 from .llm import LLMError, LLMReply, get_llm
@@ -112,6 +114,12 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         db.flush()
     ctx = ToolContext(db=db, user_id=user_id, session=session, trace_id=trace_id,
                       user_texts=_recent_user_texts(db, session.id), channel=channel, injection_flag=guard.suspicious)
+
+    if not selection and (session.state or {}).get("wealth_pick_pending"):
+        intent = rule_intent(guard.text)
+        if (intent.intent == "wealth" and intent.slots["op"] in ("subscribe", "compare")
+                and wealth.find_products(db, guard.text)):
+            session.state = {k: v for k, v in session.state.items() if k != "wealth_pick_pending"}
 
     public_query = public_guidance_query(guard.text)
     on_workflow = False
@@ -266,6 +274,21 @@ def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolRe
         args = json.loads(tc.function.arguments or "{}")
         if not isinstance(args, dict):
             raise GatewayError("参数必须是对象")
+        # 模型可能把序号或尚未确认的选项改写成产品名。
+        if spec.name in ("wealth.compare", "wealth.subscribe_propose") and ctx.user_texts:
+            original = ctx.user_texts[0]
+            op = "compare" if spec.name == "wealth.compare" else "subscribe"
+            product_key = "products_text" if op == "compare" else "product_text"
+            state = ctx.session.state or {}
+            question = state.get("pending_question") or {}
+            if isinstance(args.get(product_key), str):
+                if ordinal_index(original) is not None or wealth.find_products(ctx.db, original):
+                    args[product_key] = original
+                elif op == "subscribe" and question.get("kind") == "wealth" and question.get("op") == op:
+                    args[product_key] = question["code"]
+                elif not question and (state.get("wealth_pick_pending") or {}).get("op") == op:
+                    # 工具按服务端暂存和原有效期处理「继续」，模型不能替用户点选。
+                    args[product_key] = original
         result = run_read_tool(spec, ctx, args)
     except (GatewayError, json.JSONDecodeError, TypeError) as e:
         result = ToolResult({"status": "error", "message": str(e)})
@@ -770,6 +793,8 @@ def _selection_turn(ctx: ToolContext, selection: dict) -> str:
         return _apply(ctx, budget_from_card(ctx, selection))
     if selection.get("type") == "wealth_buy":  # 理财产品详情卡上的「申购」：和说出来走同一个提议工具
         return buy_from_card(ctx, selection)
+    if selection.get("type") == "wealth_pick_confirm":
+        return pick_confirm_turn(ctx, selection)
     if selection.get("type") == "card_bind":  # 绑卡卡片上点选一张或输入后四位：和说「绑定尾号1234的卡」走同一个提议工具
         tail = str(selection.get("tail") or "")[:8]
         return _apply(ctx, propose_bind(ctx, tail, pool_id=selection.get("pool_id") and str(selection["pool_id"])[:4],
