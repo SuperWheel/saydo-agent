@@ -7,10 +7,20 @@ from ..core_mock import phone_directory
 from ..nlu import fraud, normalize_hint, parse_amount, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in, replace_phone_numbers
 from ..tools import ToolContext, ToolResult
+from ..tools.bank import get_balance
+from ..tools.bill import rule_turn as bill_query
 from ..tools.transfer import propose
 
 _KIND = "verify_transfer_payee"
-_WARNING = "这可能是冒充领导或熟人的诈骗。请先用原来保存的电话联系本人，核实付款要求和收款账户。"
+_WARNINGS = {
+    "冒充领导或熟人": "这可能是冒充领导或熟人的诈骗。请先用原来保存的电话联系本人，核实付款要求和收款账户。",
+    "网恋与交友投资": "这可能是网恋与交友投资诈骗。请暂停付款，自行通过官方渠道核实投资平台和收款账户。",
+}
+_DIRECTED_TRANSFER = re.compile(
+    r"(?:[让叫催要请托喊]我|要求我?|我要|我想|我准备|帮我)[^，,。；;！？!?\n]{0,24}?"
+    r"(?:转[账帐钱款给到入本\d零一二两三四五六七八九十百千万]|汇[款钱给到入]|打[款钱]|垫[款付钱]|入金|充值|付款)"
+)
+_READ_REQUEST = re.compile(r"^(?:我|现在|想|只|仅|先|要|请|帮我|麻烦)*(?:查|看|核对)")
 _CONTINUE = {"继续", "继续办理", "继续转账", "我想继续", "我想继续办理"}
 _CANCEL = {"取消", "算了", "不转了", "不用了", "先不转了"}
 
@@ -23,8 +33,8 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
     state = dict(ctx.session.state or {})
     question = state.get("pending_question") or {}
     pending = question.get("kind") == _KIND
-    suspect = "冒充领导或熟人" in fraud.scan([text]).hits
-    if not pending and not suspect:
+    warnings = [_WARNINGS[hit] for hit in fraud.scan([text]).hits if hit in _WARNINGS]
+    if not pending and not warnings:
         return None
 
     if pending:
@@ -35,7 +45,7 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
         ctx.session.state = state
         if phrase in _CANCEL:
             return _notice("已取消这次转账请求。")
-        if not suspect:
+        if not warnings:
             # 只认用户直接给出的收款标识，避免把提问或否定句中提到的人当作收款人。
             hint = re.sub(r"^(?:收款人是|转给|给)", "", phrase)
             name = normalize_hint(hint)
@@ -48,10 +58,21 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
                 return _notice("要转多少钱？") if result.data["status"] == "need_amount" else result
             return None
 
+    # 引述对方的转款要求后，用户本轮可能只想查自己的余额或流水。
+    last_clause = re.split(r"[，,。；;！？!?\n]+", text.strip().rstrip("。！？!?"))[-1].strip()
+    if _READ_REQUEST.match(last_clause):
+        query = rule_intent(last_clause)
+        if query.intent == "balance":
+            return get_balance(ctx)
+        if query.intent.startswith("bill_"):
+            return bill_query(ctx, query.intent, last_clause)
+
     # 只有绑定在收款位置的号码才可用于提议。来电号码可能属于发送指令的人。
     phones = phones_in(text)
     placeholder = "此手机号码"
     intent = rule_intent(replace_phone_numbers(text, placeholder) if phones else text)
+    if intent.intent != "transfer" and not _DIRECTED_TRANSFER.search(text):
+        return None
     slots = intent.slots if intent.intent == "transfer" else {}
     hint = slots.get("payee_hint", "")
     if phones:
@@ -64,4 +85,4 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
     ctx.session.state = {**state, "pending_question": {
         "kind": _KIND, "amount_fen": parse_amount(slots.get("amount_text", "")),
     }}
-    return _notice(_WARNING + "核实后如仍需办理，可以说“继续办理”。")
+    return _notice("".join(warnings) + "核实后如仍需办理，可以说“继续办理”。")
