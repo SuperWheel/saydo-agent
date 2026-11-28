@@ -20,6 +20,48 @@ from .common import SceneOrder, require_module
 
 _FOOD_ORDER = r"外卖|午饭|午餐|餐品|餐单"
 _SHOP_ORDER = r"网购|商城|商品|步行鞋"
+_ORDER_LOOKUP = r"查|看|找|刚才|刚刚|最近|上一[笔张单]|到哪|送到|进度|状态"
+_RAIL = r"高铁|火车|动车"
+_AIR_TRAVEL = r"飞去|飞往|直飞"
+_AIR = r"飞机|机票|航班"
+_TICKET = rf"(?:{_RAIL})票|车票|飞机票|机票"
+_TICKET_ADDON = r"夹|本|套|包|保险"
+_TICKET_PRODUCT = re.compile(rf"(?:{_TICKET})\s*(?:{_TICKET_ADDON})")
+_SUPPORTED_CITY = rf"(?:{'|'.join(CITIES)})(?:市)?"
+_NEGATED_TRAVEL_MODE = re.compile(
+    rf"(?:别|不要|不)\s*(?:再\s*)?(?:(?:预?订(?!阅)|买|来\s*一张|坐|乘坐?|搭乘?)"
+    rf"[^，。；！？,;!?]{{0,30}}?)?(?:{_TICKET}|{_RAIL}|{_AIR}|{_AIR_TRAVEL})"
+)
+_RIDE = rf"(?:坐|乘坐?|搭乘?)\s*(?:{_RAIL}|飞机|航班)"
+_TRAVEL_MOVEMENT = re.compile(rf"(?:{_RIDE}\s*(?:去|到|往)|{_AIR_TRAVEL})\s*[\u4e00-\u9fff]{{2}}")
+_TICKET_REQUEST = re.compile(
+    rf"(?:买(?!了|过)|(?<!退)订(?!了|过|阅|单)|再来\s*一张)[^，。；！？,;!?]{{0,30}}?"
+    rf"(?:{_TICKET}|航班|(?:{_RAIL})(?!票))"
+    rf"(?!\s*(?:{_TICKET_ADDON}|便宜吗|的?(?:[这那]一?[笔张个])?(?:订单|原单)))"
+)
+_MODE_REPLY = re.compile(rf"(?:改[为成]|换成)?(?:{_RIDE}|{_RAIL}|{_AIR})(?:票)?[。！!]?")
+_TRAVEL_HINT = re.compile(
+    rf"坐车|飞(?!书)|机场|出行|回(?:老)?家|去(?:一)?趟|过去|怎么去|行程|航班|车次|{_RAIL}"
+    rf"|(?<![发股彩投钞门])票(?!{_TICKET_ADDON})"
+)
+
+
+def _travel_modes(text):
+    text = _NEGATED_TRAVEL_MODE.sub("，", text)
+    return [mode for mode, pattern in (("rail", rf"{_RAIL}|车票"), ("air", rf"{_AIR}|{_AIR_TRAVEL}"))
+            if re.search(pattern, text)]
+
+
+def _ticket_order_lookup(text):
+    return (re.search(_ORDER_LOOKUP, text) and re.search(r"订单|原单", text)
+            and re.search(rf"{_TICKET}|(?:{_RAIL}|{_AIR})的?(?=订单|原单)", text))
+
+
+def suggests_travel(text):
+    if _ticket_order_lookup(text):
+        return False
+    clean = _TICKET_PRODUCT.sub("，", _NEGATED_TRAVEL_MODE.sub("，", text))
+    return bool(_TRAVEL_HINT.search(clean))
 
 
 def _order_query(text):
@@ -28,7 +70,7 @@ def _order_query(text):
     order = re.search(r"订单|原单|(?:外卖|午饭|午餐|网购|商城|这[一笔张]?|那[一笔张]?|上一|最近一)的?单", text)
     if not order:
         return bool(re.fullmatch(r"(?:请|帮我)?查(?:一下)?(?:我.{0,6}的)?单[？?。]?", text))
-    return bool(re.search(r"查|看|找|刚才|刚刚|最近|上一[笔张单]|到哪|送到|进度|状态", text)
+    return bool(re.search(_ORDER_LOOKUP, text)
                 or re.fullmatch(rf"(?:我的)?(?:{_FOOD_ORDER}|{_SHOP_ORDER})?(?:订单|原单)[？?。]?", text))
 
 
@@ -62,7 +104,9 @@ def intent(text):
         return "shop"
     if re.search(r"水电|水费|电费|预付电表|电表充值", text):
         return "utility"
-    if re.search(r"出差|比较.{0,6}(高铁|飞机)|高铁.{0,6}(飞机|机票)", text):
+    travel_text = _NEGATED_TRAVEL_MODE.sub("，", text)
+    if ("出差" in text or re.search(rf"比较.{{0,6}}(?:{_RAIL}|{_AIR})|高铁.{{0,6}}(?:飞机|机票)", travel_text)
+            or _TICKET_REQUEST.search(travel_text) or _TRAVEL_MOVEMENT.search(travel_text)):
         return "travel"
     return None
 
@@ -72,15 +116,22 @@ def _budget(text):
     return int(Decimal(next(g for g in m.groups() if g)) * 100) if m else None
 
 
-def _time(text):
-    m = re.search(r"(?<!\d)(?:(上午|中午|下午|晚上)\s*)?([01]?\d|2[0-3])"
-                  r"(?:[:：]([0-5]\d)|点(?:([0-5]?\d)分?|半)?)(?!\d)", text)
-    if not m:
-        return None
-    hour = int(m[2])
-    if (m[1] in {"下午", "晚上"} and hour < 12) or (m[1] == "中午" and 1 <= hour <= 3):
-        hour += 12
-    return time(hour, int(m[3] or m[4] or (30 if m[0].endswith("半") else 0)))
+_TIME = re.compile(r"(?<!\d)(?:(上午|中午|下午|晚上)\s*)?([01]?\d|2[0-3])"
+                   r"(?:[:：]([0-5]\d)|点(?:([0-5]?\d)分?|半)?)(?!\d)")
+_DEPARTURE_TIME_SUFFIX = re.compile(
+    rf"\s*(?:(?:从\s*[\u4e00-\u9fff]{{2,}}?|{_SUPPORTED_CITY})\s*)?(?:出发|走|发车|起飞)"
+)
+
+
+def _time(text, *, arrival=False):
+    for m in _TIME.finditer(text):
+        if arrival and _DEPARTURE_TIME_SUFFIX.match(text, m.end()):
+            continue
+        hour = int(m[2])
+        if (m[1] in {"下午", "晚上"} and hour < 12) or (m[1] == "中午" and 1 <= hour <= 3):
+            hour += 12
+        return time(hour, int(m[3] or m[4] or (30 if m[0].endswith("半") else 0)))
+    return None
 
 
 def _slot(name, label, *presets):
@@ -95,9 +146,8 @@ class Clarification:
 
     @property
     def question(self):
-        labels = "和".join(s["label"] for s in self.missing)
-        examples = "、".join(s["presets"][0] for s in self.missing)
-        return f"{self.note}请补充{labels}，例如{examples}。"
+        slot = self.missing[0]
+        return f"{self.note}请补充{slot['label']}，例如{slot['presets'][0]}。"
 
 
 _DATE_WORDS = r"[\d零〇一二两三四五六七八九十年月日号下个本这周末星期礼拜今天明后/-]+"
@@ -199,15 +249,17 @@ def _shop_preference(text):
     return None
 
 
-def _read(ctx, domain, text, manual_value=None, pending=None):
+def _read(ctx, domain, text, manual_value=None, pending=None, *, travel_slots=None):
     db, uid = ctx.db, ctx.user_id
     require_module(db, uid, domain)
+    if travel_slots is not None:
+        return _plan_trip(ctx, text, pending, travel_slots, model=True)
     budget = _budget(text)
     if budget is None and pending and "budget" in pending.get("missing", ["budget"]):
         bare = re.search(r"(?:^|[，,、])\s*(\d+(?:\.\d{1,2})?)\s*(?=[，,、。！!]|$)", text)
         if bare:
             budget = int(Decimal(bare[1]) * 100)
-    cutoff = _time(text)
+    cutoff = _time(text, arrival=domain == "travel")
     if domain == "utility":
         from .utility_provider import accounts
         data = {"items": accounts(uid)}
@@ -252,25 +304,31 @@ def _read(ctx, domain, text, manual_value=None, pending=None):
 
 
 _NEW_TRIP = re.compile(r"另一次|另一个行程|新行程|再去|另外")
+_NEW_TICKET = re.compile(r"再(?:帮我)?(?:买|订(?!阅)|来\s*一张)|另买")
 _TRIP_DESTINATION = re.compile(
-    r"(?:去|到|→|->)\s*(?!会场|场)([\u4e00-\u9fff]{2,8}?)(?=去?出差|去?开会|比较|帮我|高铁|飞机|[，。；！？,;!?\s]|$)"
+    rf"(?:去|到达?|往|直飞|→|->)\s*(?!会场|场|达)([\u4e00-\u9fff]{{2,8}}?)"
+    rf"(?=去?出差|去?开会|比较|帮我|的?(?:{_TICKET}|{_RAIL}|{_AIR})|{_RIDE}|"
+    r"明天|后天|今天|下周|上午|中午|下午|晚上|预算|最晚|[吧呢]?(?:[，。；！？,;!?\s]|$))"
 )
-_TRIP_ORIGIN = re.compile(r"从\s*([\u4e00-\u9fff]{2,6}?)(?=出发|去|到|→|->|[，。；！？,;!?\s]|$)")
+_TRIP_ORIGIN = re.compile(
+    rf"从\s*([\u4e00-\u9fff]{{2,}}?)\s*(?=出发|去|到|前?往|→|->|{_RIDE}|{_AIR_TRAVEL}|[，。；！？,;!?\s]|$)"
+)
 _BARE_TRIP_ORIGIN = re.compile(
-    rf"((?:{'|'.join(CITIES)})(?:市)?)(?=\s*(?:到|去|→|->)\s*(?!会场|场)[\u4e00-\u9fff])"
+    rf"({_SUPPORTED_CITY})(?=\s*(?:(?:出发\s*)?(?:到|去|前?往|飞往|→|->)\s*(?!会场|场)[\u4e00-\u9fff]"
+    rf"|{_TRAVEL_MOVEMENT.pattern}))"
 )
+_BARE_DEPARTURE = re.compile(r"([\u4e00-\u9fff]{2,8})\s*出发\s*(?=飞往|去|到)")
+_TRIP_EDIT = re.compile(r"(?:把|将)?(?:到场|到会场|到达|截止|时限|预算|日期|时间|改为|改成|推迟到|提前到).{0,24}")
 _TRIP_SLOTS = [
     _slot("from_place", "出发地", "从上海出发"), _slot("destination", "目的地", "去杭州"),
     _slot("date", "出差日期", "下周三", "明天", "后天"),
     _slot("arrive_by", "到会场的最晚时间", "14:00", "14:30", "15:00"),
     _slot("budget", "预算", "380 元", "500 元", "800 元"),
 ]
+_BOOKING_LABELS = {"date": "出行日期", "arrive_by": "最晚到达时间"}
 
 
 def _travel(ctx, text, manual_value, cutoff, budget, pending):
-    from .travel import Create, Patch, _trip, create_trip, edit_trip, options
-
-    db, uid = ctx.db, ctx.user_id
     day = date.fromisoformat(manual_value) if manual_value else parse_date(text, clock.now())
     if day is None:
         delta = re.search(r"(\d+|[一二两三四五六七八九])天后", text)
@@ -279,32 +337,52 @@ def _travel(ctx, text, manual_value, cutoff, budget, pending):
             day = clock.now().date() + timedelta(days=int(val) if val.isdigit() else
                 (2 if val == "两" else "一二三四五六七八九".index(val) + 1))
     place = _TRIP_DESTINATION.search(text)
-    origin = _TRIP_ORIGIN.search(text) or _BARE_TRIP_ORIGIN.search(text)
-    state = ctx.session.state or {}
-    previous_id = state.get("scene_trip_id")
-    new_trip = bool(_NEW_TRIP.search(text))
-    known = dict(pending.get("known", {})) if pending and not new_trip else {}
-    new_trip = known.pop("new_trip", False) or new_trip
+    origin = _TRIP_ORIGIN.search(text) or _BARE_TRIP_ORIGIN.search(text) or _BARE_DEPARTURE.search(text)
     destination = place[1] if place else None
     departure = origin[1] if origin else None
     city = re.fullmatch(r"(?:改成|改为)?([\u4e00-\u9fff]{2,5})", text)
-    if pending and city and not (place or origin or day):
+    if pending and city and not (place or origin or day or _MODE_REPLY.fullmatch(text)):
         if "from_place" in pending.get("missing", []):
             departure = city[1]
         elif "destination" in pending.get("missing", []):
             destination = city[1]
-    changes = known | {key: value for key, value in (
+    slots = {key: value for key, value in (
         ("destination", destination), ("from_place", departure),
         ("date", day.isoformat() if day else None), ("arrive_by", cutoff.strftime("%H:%M") if cutoff else None),
         ("budget_fen", budget)) if value is not None}
+    if modes := _travel_modes(text):
+        slots["mode"] = modes[0] if len(modes) == 1 else None
+    return _plan_trip(ctx, text, pending, slots)
+
+
+def _plan_trip(ctx, text, pending, slots, *, model=False):
+    from .travel import Create, Patch, _create_trip, _edit_trip, _options, _trip
+
+    db, uid = ctx.db, ctx.user_id
+    state = ctx.session.state or {}
+    previous_id = state.get("scene_trip_id")
+    travel_text = _NEGATED_TRAVEL_MODE.sub("，", text)
+    booking = model or bool(_TICKET_REQUEST.search(travel_text) or _TRAVEL_MOVEMENT.search(travel_text))
+    new_trip = bool(_NEW_TRIP.search(text) or (booking and _NEW_TICKET.search(travel_text)))
+    known = dict(pending.get("known", {})) if pending and not new_trip else {}
+    new_trip = known.pop("new_trip", False) or new_trip
+    business_trip = known.pop("business_trip", not booking) or "出差" in text or "会场" in text
+    changes = known | slots
+    if model:
+        business_trip = False
+        changes.setdefault("from_place", "上海")
+        changes.setdefault("mode", None)
     invalid_route = [key for key in ("from_place", "destination") if key in changes and city_name(changes[key]) not in CITIES]
     note = "支持的城市为" + "、".join(CITIES) + "。" if invalid_route else ""
     active = None
-    if previous_id and not new_trip and not invalid_route:
+    has_booking_details = all(changes.get(k) is not None for k in ("destination", "date", "arrive_by", "budget_fen"))
+    if previous_id and not new_trip and not invalid_route and (not model or has_booking_details):
         current = _trip(db, uid, previous_id)
-        same_route = all(changes[k] == current.constraints[k] for k in ("date", "destination", "from_place") if k in changes)
-        if same_route or re.search(r"改[为成到期]|改一下|调整", text):
-            active = current
+        if not (booking and current.tickets):
+            same_route = all(changes[k] == current.constraints[k] for k in ("date", "destination", "from_place") if k in changes)
+            complete_route = "date" in changes and "destination" in changes
+            if (same_route and (not booking or complete_route)) or re.search(r"改[为成到期]|改一下|调整", text):
+                active = current
     route = (active.constraints if active else {"from_place": "上海"}) | changes
     if not invalid_route and city_name(route["from_place"]) == city_name(route.get("destination", "")):
         invalid_route.append("destination")
@@ -314,24 +392,29 @@ def _travel(ctx, text, manual_value, cutoff, budget, pending):
     trip_id = None
     if active and not invalid_route:
         trip_id = active.id
-        if any(value != active.constraints[k] for k, value in changes.items()):
-            edit_trip(trip_id, Patch(expected_version=active.version, **changes), uid, db)
+        if any(value != active.constraints.get(k) for k, value in changes.items()):
+            _edit_trip(trip_id, Patch(expected_version=active.version, **changes), uid, db)
     if not trip_id:
         changes.setdefault("from_place", "上海")
-        if not changes.get("date") and not invalid_route:
+        if business_trip and not changes.get("date") and not invalid_route:
             require_module(db, uid, "calendar")
         missing = [s for s in _TRIP_SLOTS if s["field"] in invalid_route or
                    changes.get("budget_fen" if s["field"] == "budget" else s["field"]) is None]
         if missing:
-            return Clarification(missing, {**changes, "new_trip": new_trip or bool(previous_id)}, note)
+            if not business_trip:
+                missing = [{**s, "label": _BOOKING_LABELS.get(s["field"], s["label"])} for s in missing]
+            return Clarification(missing, {**changes, "new_trip": new_trip or bool(previous_id),
+                                           "business_trip": business_trip}, note)
         # 新请求以会话、上一行程和初始条件标识。创建后即使查询重试也能取回已建行程。
         request_key = "/".join(str(v) for v in (ctx.session.id, previous_id, changes["from_place"],
                                changes["destination"], changes["date"], changes["arrive_by"], changes["budget_fen"]))
-        trip = create_trip(Create(**changes, request_id=uuid5(NAMESPACE_URL, request_key).hex), uid, db)
-        trip_id = trip["trip_id"]
+        if changes.get("mode"):
+            request_key += "/" + changes["mode"]
+        trip_id = _create_trip(Create(**changes, request_id=uuid5(NAMESPACE_URL, request_key).hex), uid, db).id
     ctx.session.state = {**state, "scene_trip_id": trip_id}
-    data = options(trip_id, uid, db)
-    return "比较铁路和航空，票款与接驳估价分别列示。", data, [
+    data = _options(trip_id, uid, db)
+    label = {"rail": "查看铁路班次", "air": "查看航班"}.get(data["constraints"]["mode"], "比较铁路和航空")
+    return f"{label}，票款与接驳估价分别列示。", data, [
         (i["offer_ref"], i["service_no"]) for i in data["options"]
         if i["variant"] == "standard" or i["variant"].startswith("scheduled.")]
 
@@ -340,17 +423,22 @@ def turn(ctx, text):
     if "生日" in text or (ctx.session.state or {}).get("birthday_clarify"):
         if reply := _birthday_turn(ctx, text):
             return reply
+    if _ticket_order_lookup(text):
+        return None
     domain = intent(text)
     if domain == "life_order":
         return _recent_order(ctx, text)
     pending = (ctx.session.state or {}).get("scene_clarify")
     if not domain and not pending and (ctx.session.state or {}).get("scene_domain") == "travel":
-        if re.fullmatch(r"(?:把|将)?(?:到场|到会场|到达|截止|时限|预算|日期|时间|改为|改成|推迟到|提前到).{0,24}", text) and (
-                _time(text) or _budget(text) is not None or parse_date(text, clock.now())):
+        if _MODE_REPLY.fullmatch(text) or (_TRIP_EDIT.fullmatch(text) and (
+                _time(text, arrival=True) or _budget(text) is not None or parse_date(text, clock.now()))):
             domain = "travel"
     if domain or pending:
         bank_intent = rule_intent(text).intent
         if bank_intent in {"card", "balance", "transfer", "credit_line_change"}:
+            return None
+        if (domain == "travel" or (not domain and pending["domain"] == "travel")) and (
+                bank_intent.startswith("bill_") or bank_intent in {"pot", "wealth", "sub"}):
             return None
         if re.search(r"流水|消费记录|交易明细|重复扣|(?:上月|上个月|去年|过去).{0,12}(?:花|支出|消费|付了)", text):
             return None
@@ -381,7 +469,9 @@ def _answers_scene(pending, text):
         return bool(category_of(text))
     if pending["domain"] == "travel":
         return bool(parse_date(text, clock.now()) or re.search(r"去|从|改成|改为|天后", text)
+                    or _MODE_REPLY.fullmatch(text)
                     or ({"destination", "from_place"}.intersection(pending.get("missing", []))
+                        and not _NEGATED_TRAVEL_MODE.search(text)
                         and re.fullmatch(r"[\u4e00-\u9fff]{2,5}", text)))
     return False
 
@@ -403,9 +493,16 @@ def _gap(ctx, domain, detail):
     return card["text"]
 
 
-def _query(ctx, domain, text, manual_value=None, pending=None):
+def plan_trip_from_model(ctx, slots):
+    pending = (ctx.session.state or {}).get("scene_clarify") or {}
+    text = ctx.user_texts[0] if ctx.user_texts else ""
+    return _query(ctx, "travel", text, pending=pending if pending.get("domain") == "travel" else None,
+                  travel_slots=slots)
+
+
+def _query(ctx, domain, text, manual_value=None, pending=None, *, travel_slots=None):
     try:
-        result = _read(ctx, domain, text, manual_value, pending)
+        result = _read(ctx, domain, text, manual_value, pending, travel_slots=travel_slots)
     except HTTPException as ex:
         if isinstance(ex.detail, dict) and ex.detail.get("code") == "MODULE_DISCONNECTED":
             state = dict(ctx.session.state or {})

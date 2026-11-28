@@ -32,6 +32,7 @@ from .tools import wealth  # noqa: F401  注册理财工具
 from .tools import subscription  # noqa: F401  注册订阅代扣工具
 from .tools import bill_analysis  # noqa: F401  注册自由分析（沙箱）工具
 from .tools import knowledge  # noqa: F401  注册知识问答工具
+from .tools import travel as travel_tools  # noqa: F401  注册出行规划工具
 
 
 CHANNEL_DRAIN_SECONDS = 10

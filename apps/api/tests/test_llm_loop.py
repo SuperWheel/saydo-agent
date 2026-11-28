@@ -38,11 +38,11 @@ def test_llm_proposes_transfer(llm_client, fake):
     assert "card_lock_propose" not in tool_names  # 只发这句话涉及的业务域
 
 
-def test_unrecognized_text_gets_all_tools(llm_client, fake):
+def test_unrecognized_text_gets_all_general_tools(llm_client, fake):
     f = fake(text("你好，有什么可以帮你？"))
     say(llm_client, "我还有多少钱？这个月钱怎么花这么快？")  # 后半句规则认不出：发全部工具
     names = {t["function"]["name"] for t in f.calls[0]["tools"]}
-    assert {s.llm_name for s in REGISTRY.values() if s.llm_visible} == names
+    assert {s.llm_name for s in REGISTRY.values() if s.llm_visible and s.domain != "travel"} == names
 
 
 def test_follow_up_keeps_previous_domain(llm_client, fake):

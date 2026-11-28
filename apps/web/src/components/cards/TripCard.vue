@@ -12,6 +12,7 @@ import { arriveIso, hm, md, weekday, yuan } from '../../scenes/travelCheckout'
 import TripOptions from './trip/TripOptions.vue'
 import TripIntents from './trip/TripIntents.vue'
 import TripTickets from './trip/TripTickets.vue'
+import TripAllSheet from './trip/TripAllSheet.vue'
 import TripEditSheet from './trip/TripEditSheet.vue'
 import TripQuoteSheet from './trip/TripQuoteSheet.vue'
 import TripAftersaleSheet from './trip/TripAftersaleSheet.vue'
@@ -181,6 +182,16 @@ function actOnIntent({ kind, intent }) {
   quoteAct.value = { kind, intent }
   quoteOpen.value = true
 }
+// 全部行程页：点一班先关掉本页，再和卡里点班次一样走选票弹层
+const allOpen = ref(false)
+const allTitle = computed(() => `全部行程 · ${c.value.from_place || ''} → ${c.value.destination || ''}`)
+const condSummary = computed(() => `${md(c.value.date)} ${weekday(c.value.date)} · ${arriveBy.value} 前到会场 · 预算 ${yuan(c.value.budget_fen)}`)
+// 行程上 mode 为 null 表示两种方式都要；只有行程数据里没有 mode 字段（旧后端）时才看消息里的快照
+const tripMode = computed(() => ('mode' in c.value ? c.value.mode : props.card.scene_data?.constraints?.mode) || null)
+function pickFromAll(o) {
+  allOpen.value = false
+  pickOption(o)
+}
 function openAftersale(t) {
   afterTicket.value = t
   afterOpen.value = true
@@ -205,9 +216,11 @@ const push = (out) => emit('outcome', out)
     <!-- 草稿：条件框（缺字段时可填）+ 开始比较 -->
     <template v-if="!tripId">
       <div v-if="!missing" class="cond">
-        <div class="tx">
-          <span class="main">{{ md(card.fields.date) }} {{ weekday(card.fields.date) }} · <b>{{ hm(card.fields.arrive_by) }}</b> 前到会场 · 预算 <b>{{ yuan(card.fields.budget_fen) }}</b></span>
-          <span v-if="condFrom" class="from">{{ condFrom }}</span>
+        <div class="ch"><span>{{ condFrom ? `出行条件 · ${condFrom}` : '出行条件' }}</span></div>
+        <div class="kv">
+          <span><i>日期</i><b>{{ md(card.fields.date) }} {{ weekday(card.fields.date) }}</b></span>
+          <span><i>到会场</i><b>{{ hm(card.fields.arrive_by) }} 前</b></span>
+          <span><i>预算</i><b>{{ yuan(card.fields.budget_fen) }}</b></span>
         </div>
       </div>
       <div v-else class="list draft" data-testid="trip-draft-form">
@@ -241,11 +254,15 @@ const push = (out) => emit('outcome', out)
           <button v-if="!disconnected" type="button" class="lk sm" @click="editOpen = true">改条件</button>
         </div>
         <div v-else-if="!disconnected" class="cond">
-          <div class="tx">
-            <span class="main">{{ md(c.date) }} {{ weekday(c.date) }} · <b>{{ arriveBy }}</b> 前到会场 · 预算 <b>{{ yuan(c.budget_fen) }}</b></span>
-            <span v-if="condFrom && comparing" class="from">{{ condFrom }}</span>
+          <div class="ch">
+            <span>{{ condFrom && comparing ? `出行条件 · ${condFrom}` : '出行条件' }}</span>
+            <button type="button" class="lk sm" @click="editOpen = true">改条件</button>
           </div>
-          <button type="button" class="lk" @click="editOpen = true">改条件</button>
+          <div class="kv">
+            <span><i>日期</i><b>{{ md(c.date) }} {{ weekday(c.date) }}</b></span>
+            <span><i>到会场</i><b>{{ arriveBy }} 前</b></span>
+            <span><i>预算</i><b>{{ yuan(c.budget_fen) }}</b></span>
+          </div>
         </div>
 
         <template v-if="comparing && !disconnected">
@@ -257,7 +274,7 @@ const push = (out) => emit('outcome', out)
             <div class="co red retry"><span>没能取到班次和票价，请稍后重试。</span><button type="button" class="lk sm" @click="refreshOptions(tripId)">重试</button></div>
           </div>
           <div v-else-if="(!entry.options && entry.optLoading) || (entry.options && !optFresh)" class="sec"><van-skeleton :row="3" class="skel" /></div>
-          <TripOptions v-else-if="entry.options" :options="options" :map-available="entry.mapAvailable" :arrive-by="arriveBy" @pick="pickOption" />
+          <TripOptions v-else-if="entry.options" :options="options" :map-available="entry.mapAvailable" :arrive-by="arriveBy" @pick="pickOption" @more="allOpen = true" />
         </template>
 
         <TripIntents v-if="trip.intents?.length" :trip-id="tripId" :intents="trip.intents" :options="optFresh ? options : []" :known="known"
@@ -271,6 +288,8 @@ const push = (out) => emit('outcome', out)
         </div>
       </template>
 
+      <TripAllSheet v-if="trip" v-model:show="allOpen" :title="allTitle" :summary="condSummary" :options="options" :map-available="entry.mapAvailable"
+                    :arrive-by="arriveBy" :mode="tripMode" @pick="pickFromAll" />
       <TripEditSheet v-if="trip" v-model:show="editOpen" :trip-id="tripId" :trip="trip" :offline="disconnected" @saved="onSaved" @conflict="reloadAll" />
       <TripQuoteSheet v-model:show="quoteOpen" :trip-id="tripId" :option="quoteOption" :class-ref="quoteClass" :force-buy="quoteForce"
                       :act="quoteAct" :ticketed-passengers="ticketedPassengers" :trip-version="trip?.version ?? null" :offline="disconnected" @outcome="push" @changed="reloadAll" />

@@ -24,7 +24,9 @@ router = APIRouter(prefix="/api/scene/trips", dependencies=[Depends(require_entr
 Uid = Annotated[int, Depends(current_user_id)]
 Db = Annotated[Session, Depends(get_db)]
 Ref = Annotated[str, Field(min_length=1, max_length=200)]
-Fen = Annotated[StrictInt, Field(ge=0, le=10**9)]
+MAX_BUDGET_FEN = 10**9
+Fen = Annotated[StrictInt, Field(ge=0, le=MAX_BUDGET_FEN)]
+Mode = Literal["rail", "air"]
 
 
 class Trip(Base):
@@ -55,6 +57,7 @@ class Constraints(Body):
     arrive_by: Ref
     budget_fen: Fen
     event_ref: Ref | None = None
+    mode: Mode | None = None
 
 
 class Create(Constraints):
@@ -69,6 +72,7 @@ class Patch(Body):
     arrive_by: Ref | None = None
     budget_fen: Fen | None = None
     event_ref: Ref | None = None
+    mode: Mode | None = None
 
 
     @model_validator(mode="before")
@@ -159,37 +163,50 @@ def _validate_constraints(db, uid, c):
 
 
 def _basic(t):
-    return {"trip_id": t.id, "version": t.version, "trip_version": t.version, "constraints": t.constraints}
+    return {"trip_id": t.id, "version": t.version, "trip_version": t.version,
+            "constraints": {"mode": None, **t.constraints}}
 
 
 @router.post("")
 def create_trip(body: Create, uid: Uid, db: Db):
+    t = _create_trip(body, uid, db)
+    db.commit()
+    return _basic(t)
+
+
+def _create_trip(body, uid, db):
     c = body.model_dump(mode="json", exclude={"request_id"})
     lock_user(db, uid)
     old = db.scalar(select(Trip).where(Trip.user_id == uid, Trip.request_id == body.request_id))
     if old:
-        if old.original_constraints != c:
+        if {"mode": None, **old.original_constraints} != c:
             fail(409, "REQUEST_CONFLICT", "该请求号已经用于另一份行程")
-        return _basic(old)
+        return old
     _validate_constraints(db, uid, c)
     t = Trip(id=_id("trip"), user_id=uid, request_id=body.request_id, original_constraints=c, constraints=c)
     db.add(t)
-    db.commit()
-    return _basic(t)
+    db.flush()
+    return t
 
 
 @router.patch("/{trip_id}")
 def edit_trip(trip_id: str, body: Patch, uid: Uid, db: Db):
+    t = _edit_trip(trip_id, body, uid, db)
+    db.commit()
+    return _basic(t)
+
+
+def _edit_trip(trip_id, body, uid, db):
     t = _trip(db, uid, trip_id)
     if t.version != body.expected_version:
         fail(409, "TRIP_VERSION_CHANGED", "请刷新行程后修改")
-    c = {**t.constraints, **body.model_dump(mode="json", exclude_unset=True, exclude={"expected_version"})}
+    previous = {"mode": None, **t.constraints}
+    c = {**previous, **body.model_dump(mode="json", exclude_unset=True, exclude={"expected_version"})}
     _validate_constraints(db, uid, c)
-    if c != t.constraints:
+    if c != previous:
         t.constraints = c
         t.version += 1
-    db.commit()
-    return _basic(t)
+    return t
 
 
 # 固定夹具同时含可购票、免费意向、订金及状态未知的原单。
@@ -277,19 +294,25 @@ def _change_available(opt):
 
 
 @router.get("/{trip_id}/options")
-def options(trip_id: str, uid: Uid, db: Db, mode: Literal["rail", "air"] | None = None,
+def options(trip_id: str, uid: Uid, db: Db, mode: Mode | None = None,
             ticket_ref: Ref | None = None):
+    data = _options(trip_id, uid, db, mode, ticket_ref)
+    db.commit()
+    return data
+
+
+def _options(trip_id, uid, db, mode=None, ticket_ref=None):
     t = _trip(db, uid, trip_id)
     require_module(db, uid, "travel")
     mapped = connection(db, uid, "map").connected
     ticket = _ticket(t, ticket_ref) if ticket_ref else None
-    constraints = ticket["constraints"] if ticket else t.constraints
-    opts = [o for o in _offers(t, mapped, constraints) if mode is None or o["mode"] == mode]
+    constraints = {"mode": None, **(ticket["constraints"] if ticket else t.constraints)}
+    preference = ticket["mode"] if ticket else constraints["mode"]
+    opts = [o for o in _offers(t, mapped, constraints)
+            if (mode is None or o["mode"] == mode) and (preference is None or o["mode"] == preference)]
     if ticket:
-        opts = [o for o in opts if o["mode"] == ticket["mode"] and o["offer_ref"] != ticket["offer_ref"]
-                and _change_available(o)]
+        opts = [o for o in opts if o["offer_ref"] != ticket["offer_ref"] and _change_available(o)]
     opts.sort(key=lambda o: (o["variant"] != "standard", not o["eligible"], o["depart_at"]))
-    db.commit()
     return {**_basic(t), "constraints": constraints, "map_available": mapped, "options": opts}
 
 

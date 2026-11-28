@@ -4,9 +4,12 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 from app import clock
 from app.core_mock import shops
+from app.db import new_session
+from app.scenes.travel import Trip
 
 from .conftest import confirm_only, say
 from .helpers import balance, ledger_ok
@@ -279,12 +282,172 @@ def test_req07_quick_suggestions_use_real_scene_routes(client):
     assert all(s["label"] and s["presets"] for s in card["missing"])
     data = say(client, "14点前到，380", sid)["cards"][0]["scene_data"]
     assert data["constraints"] == {"from_place": "上海", "destination": "杭州", "date": "2026-11-04",
-                                   "arrive_by": "14:00", "budget_fen": 38000, "event_ref": None}
+                                   "arrive_by": "14:00", "budget_fen": 38000, "event_ref": None, "mode": None}
     assert {i["mode"] for i in data["options"]} == {"rail", "air"}
     same = say(client, "下周三去上海出差，帮我比较高铁和飞机")
     card, = same["cards"]
     assert "不同城市" in card["question"] and "北京、上海" in card["question"]
     assert [s["field"] for s in card["missing"]][0] == "destination"
+    assert same["reply"]["text"] == card["question"]
+    assert card["question"].endswith("请补充目的地，例如去杭州。")
+
+
+def test_rail_ticket_clarifies_each_missing_field(client):
+    _set_module(client, "calendar", False)
+    turn = say(client, "给我买高铁票")
+    sid = turn["session_id"]
+    answers = [("destination", "杭州"), ("date", "明天"), ("arrive_by", "14:00"), ("budget", "380")]
+    for index, (_, answer) in enumerate(answers):
+        card, = turn["cards"]
+        assert card["scene"] == "travel" and card["scene_data"] == {} and card["options"] == []
+        assert [slot["field"] for slot in card["missing"]] == [name for name, _ in answers[index:]]
+        assert all(slot["label"] and slot["presets"] for slot in card["missing"])
+        slot = card["missing"][0]
+        assert turn["reply"]["text"] == card["question"] == f"请补充{slot['label']}，例如{slot['presets'][0]}。"
+        if index == 2:
+            assert card["missing"][0]["label"] == "最晚到达时间"
+        turn = say(client, answer, sid)
+    data = turn["cards"][0]["scene_data"]
+    assert data["constraints"] == {"from_place": "上海", "destination": "杭州", "date": "2026-10-31",
+                                   "arrive_by": "14:00", "budget_fen": 38000, "event_ref": None, "mode": "rail"}
+    assert {option["mode"] for option in data["options"]} == {"rail"}
+
+
+def test_plane_ticket_with_destination_clarifies_only_unknown_fields(client):
+    turn = say(client, "给我买飞机票去北京")
+    card, = turn["cards"]
+    assert card["scene"] == "travel"
+    assert [slot["field"] for slot in card["missing"]] == ["date", "arrive_by", "budget"]
+    card, = say(client, "明天，18点前到，预算1500", turn["session_id"])["cards"]
+    data = card["scene_data"]
+    assert (data["constraints"]["destination"], data["constraints"]["mode"]) == ("北京", "air")
+    assert {option["mode"] for option in data["options"]} == {"air"}
+
+
+@pytest.mark.parametrize(("request_text", "origin", "destination", "modes"), [
+    ("帮我订张明天去广州的机票，下午6点前到，预算1500", "上海", "广州", {"air"}),
+    ("明天从南京坐高铁去北京，下午6点前到，预算1500", "南京", "北京", {"rail"}),
+    ("明天从南京飞去广州，下午6点前到，预算1500", "南京", "广州", {"air"}),
+    ("帮我订张明天去广州的车票，下午6点前到，预算1500", "上海", "广州", {"rail"}),
+    ("明天给我买去南京的火车票，下午6点前到，预算1500", "上海", "南京", {"rail"}),
+    ("帮我订明天去杭州的动车票，下午6点前到，预算1500", "上海", "杭州", {"rail"}),
+    ("帮我订明天去深圳的航班，下午6点前到，预算1500", "上海", "深圳", {"air"}),
+])
+def test_complete_travel_request_shows_matching_services(client, request_text, origin, destination, modes):
+    card, = say(client, request_text)["cards"]
+    assert card["scene"] == "travel" and "missing" not in card
+    data = card["scene_data"]
+    constraints = data["constraints"]
+    assert (constraints["from_place"], constraints["destination"], constraints["arrive_by"]) == (origin, destination, "18:00")
+    assert constraints["date"] == "2026-10-31" and constraints["budget_fen"] == 150000
+    assert constraints["mode"] == (next(iter(modes)) if len(modes) == 1 else None)
+    assert {option["mode"] for option in data["options"]} == modes
+    assert card["options"] and any(o["eligible"] for o in data["options"])
+
+
+@pytest.mark.parametrize("request_text", ["查一下我的机票订单", "查一下买机票的那笔订单"])
+def test_ticket_order_lookup_falls_through_without_creating_a_trip(client, request_text):
+    turn = say(client, "给我买飞机票去北京")
+    for sid in (None, turn["session_id"]):
+        result = say(client, request_text, sid)
+        assert result["reply"]["source"] != "template"
+        assert not any(card.get("scene") == "travel" or card["type"] == "life_order" for card in result["cards"])
+    with new_session() as db:
+        assert db.scalars(select(Trip.id)).all() == []
+
+
+@pytest.mark.parametrize("route", ["北京出发飞往杭州", "北京出发去杭州", "北京出发到杭州", "从北京出发去杭州"])
+def test_ticket_request_uses_explicit_departure_city(client, route):
+    card, = say(client, f"帮我订明天{route}的机票，最晚14:00，预算800元")["cards"]
+    constraints = card["scene_data"]["constraints"]
+    assert (constraints["from_place"], constraints["destination"], constraints["mode"]) == ("北京", "杭州", "air")
+
+
+def test_ticket_request_asks_to_correct_an_unsupported_departure_city(client):
+    turn = say(client, "帮我订明天拉萨出发飞往杭州的机票，最晚14:00，预算800元")
+    card, = turn["cards"]
+    assert [slot["field"] for slot in card["missing"]] == ["from_place"]
+    assert "支持的城市" in card["question"]
+
+
+@pytest.mark.parametrize("request_text", [
+    "帮我买个机票夹", "帮我买机票本", "帮我买飞机票套", "帮我买动车票包", "帮我买高铁票保险",
+    "别订机票", "不要飞机", "不坐高铁",
+])
+def test_unrequested_tickets_do_not_enter_travel(client, request_text):
+    for sid in (None, say(client, "帮我买机票")["session_id"]):
+        assert not any(card.get("scene") == "travel" for card in say(client, request_text, sid)["cards"])
+
+
+def test_flight_update_subscription_uses_existing_subscription_route(client):
+    expected = say(client, "我的订阅")
+    for sid in (None, say(client, "帮我买机票")["session_id"]):
+        result = say(client, "请帮我订阅航班动态", sid)
+        assert result["reply"]["text"] == expected["reply"]["text"]
+        assert result["reply"]["source"] == expected["reply"]["source"]
+        assert [card["type"] for card in result["cards"]] == [card["type"] for card in expected["cards"]]
+
+
+@pytest.mark.parametrize("request_text", [
+    "帮我订明天从北京到杭州的高铁，预算500元，最晚14:00",
+    "帮我买明天从北京到杭州的动车，预算500元，最晚14:00",
+    "帮我订明天从北京到杭州的火车，预算500元，最晚14:00",
+    "买高铁票，别订机票，明天从北京到杭州，预算500元，最晚14:00",
+    "买高铁票，不要飞机，明天从北京到杭州，预算500元，最晚14:00",
+])
+def test_train_booking_uses_only_the_requested_mode(client, request_text):
+    card, = say(client, request_text)["cards"]
+    data = card["scene_data"]
+    assert data["constraints"]["mode"] == "rail"
+    assert {row["mode"] for row in data["options"]} == {"rail"}
+
+
+@pytest.mark.parametrize("verb", ["再买一张", "再订一张", "另买一张", "再来一张"])
+def test_repeat_ticket_request_starts_a_new_draft(client, verb):
+    first = say(client, "帮我买明天上海到杭州的高铁票，最晚14:00，预算800元")
+    original = first["cards"][0]["scene_data"]
+    card, = say(client, f"帮我{verb}明天上海到杭州的机票，最晚14:00，预算800元", first["session_id"])["cards"]
+    new = card["scene_data"]
+    assert new["trip_id"] != original["trip_id"] and new["constraints"]["mode"] == "air"
+    before = _ok(client.get(f"/api/scene/trips/{original['trip_id']}"))
+    assert before["version"] == original["version"] and before["constraints"] == original["constraints"]
+
+
+@pytest.mark.parametrize("departure", ["从上海出发", "上海出发", "出发", "走", "发车", "起飞"])
+def test_departure_time_does_not_fill_arrival_deadline(client, departure):
+    turn = say(client, f"帮我买明天上午8点{departure}去杭州的机票，预算800元")
+    card, = turn["cards"]
+    assert [slot["field"] for slot in card["missing"]] == ["arrive_by"]
+    assert turn["reply"]["text"] == "请补充最晚到达时间，例如14:00。"
+    card, = say(client, "最晚14:00", turn["session_id"])["cards"]
+    assert card["scene_data"]["constraints"]["arrive_by"] == "14:00"
+
+
+def test_arrival_deadline_is_found_after_departure_time(client):
+    card, = say(client, "帮我买明天上午8点从上海出发去杭州的机票，最晚14:00到，预算800元")["cards"]
+    assert card["scene_data"]["constraints"]["arrive_by"] == "14:00"
+
+
+@pytest.mark.parametrize(("request_text", "card_type"), [
+    ("我的心愿罐", "pots"),
+    ("推荐几款理财产品", "wealth_quiz"),
+])
+def test_pending_travel_keeps_bank_queries_in_their_own_routes(client, request_text, card_type):
+    turn = say(client, "给我买飞机票去北京")
+    card, = say(client, request_text, turn["session_id"])["cards"]
+    assert card["type"] == card_type
+
+
+def test_ticket_bill_query_keeps_bill_filter_guidance(client):
+    turn = say(client, "给我买飞机票去北京")
+    card, = say(client, "查一下上个月的出差机票账单", turn["session_id"])["cards"]
+    assert card["type"] == "notice" and "筛选条件" in card["text"]
+
+
+def test_new_ticket_request_after_completed_trip_collects_its_own_fields(client):
+    turn = say(client, "明天去杭州出差，14:00到会场，预算380元")
+    card, = say(client, "给我买飞机票", turn["session_id"])["cards"]
+    assert [slot["field"] for slot in card["missing"]] == ["destination", "date", "arrive_by", "budget"]
 
 
 @pytest.mark.parametrize("reply", ["14点前到，380", "380，下午2点前到"])
@@ -308,13 +471,13 @@ def test_travel_presets_can_fill_one_field_per_turn(client):
         card, = turn["cards"]
         slot = card["missing"][0]
         assert slot["field"] == name and card["scene_data"] == {}
+        assert turn["reply"]["text"] == card["question"] == f"请补充{slot['label']}，例如{slot['presets'][0]}。"
         turn = say(client, slot["presets"][0], sid)
     data = turn["cards"][0]["scene_data"]
     assert data["trip_id"] and data["constraints"]["date"] == "2026-11-04"
 
 
 def test_travel_continues_existing_text_only_clarification(client):
-    from app.db import new_session
     from app.models import ChatSession
 
     sid = say(client, "你好")["session_id"]

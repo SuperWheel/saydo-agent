@@ -71,11 +71,15 @@ test.describe('出差 · 比较铁航（A14 / A03）', () => {
     const { card, calls } = await openTrip(page)
     await expect(card.locator('.card-title')).toContainText('出差 · 上海 → 杭州')
     await expect(card.locator('.card-title')).toContainText('比较中')
-    await expect(card.locator('.cond')).toContainText('12-01 周二 · 14:00 前到会场 · 预算 ¥380')
+    await expect(card.locator('.cond .ch')).toContainText('出行条件')
+    await expect(card.locator('.cond .ch')).toContainText('改条件')
+    await expect(card.locator('.cond .kv > span')).toHaveText(['日期12-01 周二', '到会场14:00 前', '预算¥380'])
     expect(named(calls, 'D13')).toHaveLength(0) // 行程由后端对话建好
     expect(named(calls, 'D17')[0].path).toBe('/api/scene/trips/T-0001')
     const opts = card.getByTestId('trip-option')
     await expect(opts).toHaveCount(2)
+    await expect(card.getByTestId('trip-options').locator('.sec-t b')).toHaveText('高铁和航班')
+    await expect(card.getByTestId('trip-options-more')).toHaveCount(0)
     await expect(card.getByTestId('trip-options')).toContainText('按到会场时间排序')
     await expect(opts.nth(0)).toContainText('G7311')
     await expect(opts.nth(0)).toContainText('预计 ¥350')
@@ -137,7 +141,7 @@ test.describe('出差 · 比较铁航（A14 / A03）', () => {
     await expect(opts).toHaveCount(3)
     expect(named(calls, 'D15').length).toBeGreaterThan(d15)
     await expect(card.locator('.bd.green', { hasText: '14:30 前到' })).toHaveCount(3)
-    await expect(card.locator('.cond')).toContainText('14:30 前到会场')
+    await expect(card.locator('.cond .kv')).toContainText('到会场14:30 前')
     await expect(card.locator('.cond')).toContainText('到会场截止由你改为 14:30')
     await expect(opts.filter({ hasText: 'MU5461' })).toContainText('已售罄 · 可候补')
     await expect(opts.filter({ hasText: 'G7315' })).toContainText('11-29 10:00 开售')
@@ -307,7 +311,8 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     await expect(rows.nth(5).getByRole('button')).toHaveCount(0)
 
     await card.getByRole('button', { name: '6 班 · 展开' }).click()
-    await expect(card.getByTestId('trip-option')).toHaveCount(6)
+    await expect(card.getByTestId('trip-option')).toHaveCount(4) // 卡里最多 4 班，其余在全部行程页
+    await expect(card.getByTestId('trip-options-more')).toHaveText('查看全部 6 个行程')
   })
 
   test('撤回提醒：二次确认后走 D19，提示已撤回并刷新为已撤回', async ({ page }) => {
@@ -1348,5 +1353,173 @@ test.describe('出差 · 复审修复（第五轮）', () => {
         { order_id: 'O-0014', operation: 'trip.balance', parent_order_id: 'O-0007', bank_state: 'paid', amount_fen: 27000, as_of: AS_OF }],
     }), { options })
     expect(t.tickets[0]).toMatchObject({ amount_fen: 32000, fare_fen: 32000 })
+  })
+})
+
+// 行程卡最多 4 班 + 全部行程页：5 班高铁、3 班航班，截止 14:00
+const many = (base, no, dep, door, over = {}) => ({
+  ...base, offer_ref: `of-${no.toLowerCase()}`, service_no: no, depart_at: T(dep), arrive_at: T(door), door_arrival: T(door),
+  eligible: true, on_time: true, reason: '', sale_state: 'available', ...over,
+})
+const LATE = { eligible: false, on_time: false, reason: '预计到会场时间超过截止' }
+const MANY_RAIL = [
+  many(G7311, 'G7301', '07:00', '09:30'),
+  many(G7311, 'G7303', '08:00', '10:30'),
+  many(G7311, 'G7305', '09:00', '11:30', { sale_state: 'sold_out', wait_supported: true }),
+  many(G7311, 'G7307', '10:00', '12:30'),
+  many(G7311, 'G7309', '11:00', '15:30', LATE),
+]
+const MANY_AIR = [
+  many(MU5461, 'MU5101', '08:30', '11:00'),
+  many(MU5461, 'MU5103', '12:30', '15:10', { ...LATE, estimated_total_fen: 30000 }),
+  many(MU5461, 'MU5105', '13:30', '16:00', LATE),
+]
+const rowsNo = (loc) => loc.getByTestId('trip-option').locator('.no')
+
+test.describe('出差 · 行程卡最多 4 班与全部行程页', () => {
+  test('卡里只放排序后的前 4 班，查看全部打开全部行程页；三种排序（总价按预计总价）；点一班关掉本页走选票弹层', async ({ page }) => {
+    const { card } = await openTrip(page, (s) => { s.options = [...MANY_RAIL, ...MANY_AIR] })
+    await expect(rowsNo(card)).toHaveText(['G7301', 'G7303', 'MU5101', 'G7305'])
+    await expect(card.getByTestId('trip-options').locator('.sec-t b')).toHaveText('高铁和航班 · 前 4 班')
+    const more = card.getByTestId('trip-options-more')
+    await expect(more).toHaveText('查看全部 8 个行程')
+    await more.click()
+    const sheet = page.getByTestId('trip-all-sheet')
+    await expect(sheet).toBeVisible()
+    await expect(sheet.locator('.tt')).toHaveText('全部行程 · 上海 → 杭州')
+    await expect(sheet.locator('.cd')).toHaveText('12-01 周二 · 14:00 前到会场 · 预算 ¥380')
+    await expect(sheet.getByRole('radio')).toHaveText(['全部 8', '高铁 5', '航班 3'])
+    await expect(sheet.getByRole('radio', { name: '全部 8' })).toHaveAttribute('aria-checked', 'true')
+    await expect(sheet.getByTestId('trip-all-count')).toHaveText('符合条件 8 班')
+    await expect(rowsNo(sheet)).toHaveText(['G7301', 'G7303', 'MU5101', 'G7305', 'G7307', 'MU5103', 'G7309', 'MU5105'])
+    await sheet.getByRole('button', { name: '到会场最早' }).click()
+    await expect(page.locator('.van-action-sheet__item')).toHaveText(['到会场最早', '总价最低', '出发最早'])
+    await page.getByRole('button', { name: '总价最低' }).click()
+    // 按预计总价（票价加接驳）：MU5103 预计 ¥300 最低；高铁预计 ¥350 在航班预计 ¥365 前面
+    await expect(rowsNo(sheet)).toHaveText(['MU5103', 'G7301', 'G7303', 'G7305', 'G7307', 'G7309', 'MU5101', 'MU5105'])
+    await sheet.getByRole('button', { name: '总价最低' }).click()
+    await page.getByRole('button', { name: '出发最早' }).click()
+    await expect(rowsNo(sheet)).toHaveText(['G7301', 'G7303', 'MU5101', 'G7305', 'G7307', 'G7309', 'MU5103', 'MU5105'])
+    await sheet.getByTestId('trip-option').filter({ hasText: 'G7307' }).click()
+    await expect(sheet).toBeHidden()
+    await expect(page.getByTestId('trip-quote-sheet')).toContainText('G7307')
+  })
+
+  test('行程只要高铁（constraints.mode=rail）：初始选高铁，航班 0 班不能选', async ({ page }) => {
+    const { card } = await openTrip(page, (s) => {
+      s.trip = baseTrip({ constraints: { ...baseTrip().constraints, mode: 'rail' } })
+      s.options = MANY_RAIL
+    })
+    await expect(card.getByTestId('trip-options').locator('.sec-t b')).toHaveText('高铁 · 前 4 班')
+    await card.getByTestId('trip-options-more').click()
+    const sheet = page.getByTestId('trip-all-sheet')
+    await expect(sheet.getByRole('radio', { name: '高铁 5' })).toHaveAttribute('aria-checked', 'true')
+    await expect(sheet.getByRole('radio', { name: '航班 0' })).toBeDisabled()
+    await expect(sheet.getByTestId('trip-all-count')).toHaveText('符合条件 5 班')
+    await sheet.getByRole('button', { name: '返回对话' }).click()
+    await expect(sheet).toBeHidden()
+  })
+
+  test('筛选：按时到会场、有票、上午出发可叠加；上午和下午都选等于都要', async ({ page }) => {
+    const { card } = await openTrip(page, (s) => { s.options = [...MANY_RAIL, ...MANY_AIR] })
+    await card.getByTestId('trip-options-more').click()
+    const sheet = page.getByTestId('trip-all-sheet')
+    const count = sheet.getByTestId('trip-all-count')
+    await sheet.getByRole('button', { name: '按时到会场', exact: true }).click()
+    await expect(sheet.getByRole('button', { name: '按时到会场', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(count).toHaveText('符合条件 5 班')
+    await sheet.getByRole('button', { name: '有票', exact: true }).click()
+    await expect(rowsNo(sheet)).toHaveText(['G7301', 'G7303', 'MU5101', 'G7307'])
+    await sheet.getByRole('button', { name: '按时到会场', exact: true }).click()
+    await sheet.getByRole('button', { name: '下午出发', exact: true }).click()
+    await expect(rowsNo(sheet)).toHaveText(['MU5103', 'MU5105'])
+    await sheet.getByRole('button', { name: '上午出发', exact: true }).click()
+    await expect(count).toHaveText('符合条件 7 班')
+    await sheet.getByRole('radio', { name: '高铁 5' }).click()
+    await expect(count).toHaveText('符合条件 4 班')
+  })
+
+  test('筛选后为空：说明原因，清除筛选后回到当前方式的全部班次', async ({ page }) => {
+    const { card } = await openTrip(page, (s) => { s.options = [...MANY_RAIL, ...MANY_AIR] })
+    await card.getByTestId('trip-options-more').click()
+    const sheet = page.getByTestId('trip-all-sheet')
+    await sheet.getByRole('radio', { name: '航班 3' }).click()
+    await sheet.getByRole('button', { name: '按时到会场', exact: true }).click()
+    await sheet.getByRole('button', { name: '下午出发', exact: true }).click()
+    const empty = sheet.getByTestId('trip-all-empty')
+    await expect(empty).toContainText('没有符合这些条件的行程')
+    await expect(empty).toContainText('下午出发的航班都赶不上 14:00 到会场。')
+    await expect(sheet.getByTestId('trip-option')).toHaveCount(0)
+    await empty.getByRole('button', { name: '清除筛选' }).click()
+    await expect(sheet.getByTestId('trip-all-count')).toHaveText('符合条件 3 班')
+    await expect(sheet.getByRole('button', { name: '下午出发', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  // 审查修复：按时到会场看 on_time（不管预算），有票只认 available，到会场最早不先排可选的
+  const REVIEW = [
+    many(G7311, 'G7301', '07:00', '09:30'),
+    many(MU5461, 'MU5107', '07:30', '09:00', { eligible: false, reason: '预计费用超出预算', estimated_total_fen: 45000 }),
+    many(G7311, 'G7305', '09:00', '11:30', { sale_state: 'not_on_sale', sale_at: T('10:00', '2026-11-29') }),
+    many(G7311, 'G7307', '10:00', '12:30', { sale_state: 'departed', eligible: false, reason: '已出发' }),
+    many(G7311, 'G7309', '11:00', '12:00'),
+    many(MU5461, 'MU5103', '12:30', '15:10', LATE),
+  ]
+
+  test('到会场最早只按到会场时间排；按时到会场保留超预算但能按时到的；有票排除未开售和已出发；取消上午出发后回到全部', async ({ page }) => {
+    const { card } = await openTrip(page, (s) => { s.options = REVIEW })
+    await expect(rowsNo(card)).toHaveText(['G7301', 'G7305', 'G7309', 'MU5107']) // 卡片预览仍先排可选的
+    await card.getByTestId('trip-options-more').click()
+    const sheet = page.getByTestId('trip-all-sheet')
+    await expect(rowsNo(sheet)).toHaveText(['MU5107', 'G7301', 'G7305', 'G7309', 'G7307', 'MU5103'])
+    await sheet.getByRole('button', { name: '按时到会场', exact: true }).click()
+    await expect(rowsNo(sheet)).toHaveText(['MU5107', 'G7301', 'G7305', 'G7309', 'G7307'])
+    await sheet.getByRole('button', { name: '有票', exact: true }).click()
+    await expect(rowsNo(sheet)).toHaveText(['MU5107', 'G7301', 'G7309'])
+    await sheet.getByRole('button', { name: '按时到会场', exact: true }).click()
+    await sheet.getByRole('button', { name: '有票', exact: true }).click()
+    const am = sheet.getByRole('button', { name: '上午出发', exact: true })
+    await am.click()
+    await expect(sheet.getByTestId('trip-all-count')).toHaveText('符合条件 5 班')
+    await am.click()
+    await expect(am).toHaveAttribute('aria-pressed', 'false')
+    await expect(sheet.getByRole('button', { name: '下午出发', exact: true })).toHaveAttribute('aria-pressed', 'false')
+    await expect(sheet.getByTestId('trip-all-count')).toHaveText('符合条件 6 班')
+  })
+
+  test('地图未连接：到会场最早按到站时间排，按时到会场排除没有到会场估计的班次', async ({ page }) => {
+    const bare = ({ door_arrival, on_time, transfer_fen, transfer_minutes, estimated_total_fen, ...o }) => o
+    const opts = [['G7301', '07:00', '11:00'], ['G7303', '08:00', '09:30'], ['G7305', '09:00', '12:00'], ['G7307', '10:00', '12:30'], ['G7309', '11:00', '13:00']]
+      .map(([no, dep, arr]) => bare(many(G7311, no, dep, arr)))
+    const { card } = await openTrip(page, (s) => { s.options = opts; s.mapAvailable = false })
+    await card.getByTestId('trip-options-more').click()
+    const sheet = page.getByTestId('trip-all-sheet')
+    await expect(rowsNo(sheet)).toHaveText(['G7303', 'G7301', 'G7305', 'G7307', 'G7309'])
+    await sheet.getByRole('button', { name: '按时到会场', exact: true }).click()
+    await expect(sheet.getByTestId('trip-all-empty')).toContainText('换个条件试试。')
+  })
+
+  // 消息快照里 mode=rail；行程数据（D17）里的 mode 才是现在的条件
+  const RAIL_SNAP = () => {
+    const c = CLARIFY_CARD()
+    return { ...c, scene_data: { ...c.scene_data, constraints: { ...c.scene_data.constraints, mode: 'rail' } } }
+  }
+  async function openAllWith(page, trip) {
+    const mock = await mockTravel(page, { cards: [RAIL_SNAP()] })
+    mock.state.trip = trip
+    mock.state.options = [...MANY_RAIL, ...MANY_AIR]
+    await say(page, ASK)
+    const card = page.getByTestId('trip-card').last()
+    await card.getByTestId('trip-options-more').click()
+    return page.getByTestId('trip-all-sheet')
+  }
+
+  test('方式分段：行程上 mode 明确为 null 时选全部，不退回消息快照里的 rail', async ({ page }) => {
+    const sheet = await openAllWith(page, baseTrip({ constraints: { ...baseTrip().constraints, mode: null } }))
+    await expect(sheet.getByRole('radio', { name: '全部 8' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  test('方式分段：行程数据里没有 mode 字段时才用消息快照里的 mode', async ({ page }) => {
+    const sheet = await openAllWith(page, baseTrip()) // 旧后端：constraints 里没有 mode
+    await expect(sheet.getByRole('radio', { name: '高铁 5' })).toHaveAttribute('aria-checked', 'true')
   })
 })

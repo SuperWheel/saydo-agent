@@ -105,6 +105,39 @@ def test_constraints_map_and_quote_invalidation(client_travel):
     assert unmapped["base_fen"] == 33800 and "未知" in unmapped["reason"]
 
 
+def test_trip_mode_patch_and_legacy_constraints(client_travel):
+    c = client_travel
+    path = start(c)
+    initial = detail(c, path)
+    body = {**initial["constraints"], "request_id": "draft"}
+    with new_session() as db:
+        trip = db.get(travel.Trip, initial["trip_id"])
+        trip.constraints = {k: v for k, v in trip.constraints.items() if k != "mode"}
+        trip.original_constraints = dict(trip.constraints)
+        db.commit()
+
+    assert c.post("/api/scene/trips", json=body).json()["trip_id"] == initial["trip_id"]
+    assert c.post("/api/scene/trips", json={**body, "mode": "rail"}).status_code == 409
+    same = c.patch(path, json={"expected_version": 1, "mode": None})
+    assert same.status_code == 200 and same.json()["version"] == 1
+    assert detail(c, path)["constraints"]["mode"] is None
+    assert {row["mode"] for row in c.get(path+"/options").json()["options"]} == {"rail", "air"}
+
+    for version, changes, mode in (
+        (1, {"mode": "rail"}, "rail"), (2, {"budget_fen": 42000}, "rail"),
+        (3, {"mode": "air"}, "air"), (4, {"mode": None}, None),
+    ):
+        changed = c.patch(path, json={"expected_version": version, "constraints": changes})
+        assert changed.status_code == 200 and changed.json()["version"] == version + 1
+        result = c.get(path+"/options").json()
+        assert result["constraints"]["mode"] == mode == detail(c, path)["constraints"]["mode"]
+        assert {row["mode"] for row in result["options"]} == ({mode} if mode else {"rail", "air"})
+        if mode:
+            other = "air" if mode == "rail" else "rail"
+            assert inventory(c, path, other) == {}
+    assert c.patch(path, json={"expected_version": 5, "mode": "bus"}).status_code == 422
+
+
 @pytest.mark.parametrize("mode", ["rail", "air"])
 def test_alerts_waitlists_and_clock(client_travel, mode):
     c = client_travel
@@ -400,6 +433,28 @@ def _ledger_rows():
         rows = db.scalars(select(Transaction).where(Transaction.channel == "agent", Transaction.category == "交通出行")
                           .order_by(Transaction.id))
         return [(r.direction,r.amount_fen) for r in rows]
+
+
+def test_chat_booking_starts_new_trip_after_ticket_is_issued(client):
+    from .conftest import say
+
+    turn = say(client, "帮我买明天上海到杭州的高铁票，最晚14:00，预算380元")
+    sid = turn["session_id"]
+    original = turn["cards"][0]["scene_data"]
+    path = f"/api/scene/trips/{original['trip_id']}"
+    passenger = _bank_grant(client, path)
+    item = inventory(client, path, "rail")["standard"]
+    _authorize(client, sid, quote(client, path, item, **passenger).json())
+    issued = detail(client, path)
+    assert [ticket["state"] for ticket in issued["tickets"]] == ["issued"]
+
+    card, = say(client, "帮我买明天上海到杭州的机票，最晚14:00，预算800元", sid)["cards"]
+    new = card["scene_data"]
+    assert new["trip_id"] != original["trip_id"] and new["constraints"]["mode"] == "air"
+    assert new["constraints"]["budget_fen"] == 80000
+    after = detail(client, path)
+    assert after["version"] == issued["version"] and after["constraints"] == issued["constraints"]
+    assert after["tickets"] == issued["tickets"]
 
 
 @pytest.mark.parametrize("mode", ["rail","air"])

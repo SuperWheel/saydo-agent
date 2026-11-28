@@ -294,13 +294,15 @@ def _history(db: Session, session_id: str) -> list[dict]:
     return messages
 
 
-def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolResult:
+def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False, travel_allowed: bool = False) -> ToolResult:
     spec = by_llm_name(tc.function.name)
     try:
         if spec is None:
             raise GatewayError(f"未知工具 {tc.function.name}")
         if public_only and spec.name != "kb.search":
             raise GatewayError("本轮只请求公开说明。请依据公开资料回答，无需读取个人数据或发起办理。")
+        if spec.domain == "travel" and not travel_allowed:
+            raise GatewayError("本轮没有开放出行工具。")
         args = json.loads(tc.function.arguments or "{}")
         if not isinstance(args, dict):
             raise GatewayError("参数必须是对象")
@@ -396,10 +398,14 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     public_query = public_guidance_query(text)
     wealth_context = _wealth_card_context(ctx)
     history = [] if public_query else _history(db, ctx.session.id)
-    messages = [{"role": "system", "content": system_prompt(user.name, now())}, *history,
-                {"role": "user", "content": mask_pii(text)}]  # 手机号、卡号不出域：工具再从用户原话里还原
     tools = (llm_tool_specs({"knowledge"}) if public_query
-             else llm_tool_specs(_tool_domains(text, messages, wealth_context=wealth_context), extra=ALWAYS_TOOLS))
+             else llm_tool_specs(_tool_domains(text, history, wealth_context=wealth_context), extra=ALWAYS_TOOLS))
+    travel_tool = "travel_plan_trip"
+    if ctx.injection_flag or not scene_chat.suggests_travel(text):
+        tools = [t for t in tools if t["function"]["name"] != travel_tool]
+    travel_allowed = any(t["function"]["name"] == travel_tool for t in tools)
+    messages = [{"role": "system", "content": system_prompt(user.name, now(), include_travel=travel_allowed)}, *history,
+                {"role": "user", "content": mask_pii(text)}]  # 手机号、卡号不出域：工具再从用户原话里还原
     datas: list[dict] = []
     final = ""
     if public_query or _kb_first(text, wealth_context=wealth_context):
@@ -440,7 +446,7 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
         messages.append(assistant)
         reference_guidance = None
         for tc in reply.tool_calls:
-            result = _run_tool_call(ctx, tc, public_only=bool(public_query))
+            result = _run_tool_call(ctx, tc, public_only=bool(public_query), travel_allowed=travel_allowed)
             if result.data.get("status") == "need_wealth_reference":
                 reference_guidance = result.data["message"]
             if result.card and not _same_kb_card(ctx.cards, result.card):
@@ -559,7 +565,8 @@ def _brief(ctx: ToolContext, text: str) -> str:
 
 NO_PROMISE = "理财产品都有风险，本金和收益都不作保证。可以先做风险测评，再看适合你的产品。"
 # 候选商品卡也结束这一轮：等用户自己挑，不让模型接着替用户下单
-ENDS_TURN = {"confirm", "clarify", "notice", "shop_options", "card_bind", "payment_agreement", "mandate", "payment_overview", "contacts", "pot_detail", "pots"}
+ENDS_TURN = {"confirm", "clarify", "notice", "mcp_gap", "shop_options", "card_bind", "payment_agreement", "mandate",
+             "payment_overview", "contacts", "pot_detail", "pots"}
 # 查余额、转人工任何时候都可能用到；知识问答（WS9）也是：「锁卡和挂失有什么区别」按规则会归到卡片域，但问的是规则
 ALWAYS_TOOLS = ("account.balance", "handoff.request", "kb.search")
 _INTENT_DOMAIN = {"balance": "account", "transfer": "transfer", "aa": "transfer", "aa_status": "transfer",
@@ -569,8 +576,8 @@ _CLAUSE = re.compile(r"[，,。.？?！!；;\n]|再|另外|然后|顺便")
 
 
 def _tool_domains(text: str, messages: list[dict], *, wealth_context: bool = False) -> set[str] | None:
-    """这句话涉及的业务域，加上历史里出现过的工具所在的域（「再给我妹转 800」这类接着说的话、
-    以及重放的历史工具调用都要有对应的工具定义）。整句或任何一段规则认不出来就返回 None：发全部工具。"""
+    """选本轮匹配的业务域及历史工具域。出行域只由本轮原话触发。
+    整句或任一分句没有匹配的域时返回 None，由主循环筛选完整清单。"""
     domains: set[str] = set()
     for part in (text, *_CLAUSE.split(text)):
         if not (part := part.strip()):
@@ -578,11 +585,13 @@ def _tool_domains(text: str, messages: list[dict], *, wealth_context: bool = Fal
         intent = rule_intent(part, wealth_context=wealth_context).intent
         domain = "bill" if intent.startswith("bill_") else _INTENT_DOMAIN.get(intent)
         if domain is None:
-            return None
+            if not scene_chat.suggests_travel(part):
+                return None
+            domain = "travel"
         domains.add(domain)
     for m in messages:
         for call in m.get("tool_calls") or []:
-            if spec := by_llm_name(call["function"]["name"]):
+            if (spec := by_llm_name(call["function"]["name"])) and spec.domain != "travel":
                 domains.add(spec.domain)
     return domains
 
@@ -741,7 +750,7 @@ def _template_reply(cards: list[dict]) -> str:
             return c["question"]
         case "notice" if c.get("breaker"):
             return "安全保护已开启，原因、恢复方式和申诉渠道见下方提示卡。"  # 提示卡全文 100 多字，气泡里不重复
-        case "notice":
+        case "notice" | "mcp_gap":
             return c["text"]
     return c.get("reply") or "好的。"  # 展示类卡片自带按模板渲染的一句话
 

@@ -1,12 +1,15 @@
 /* 行程卡与三个弹层共用的样式（REQ-0007 设计稿 travel.css 的写法，颜色、字号、圆角改用 theme.css 变量）。
    全部挂在 .trip-ui 下面，不影响其他卡片；弹层 teleport 到 body，弹层根节点也带 .trip-ui。 */
 
-/* 条件框 */
-.trip-ui .cond { background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px var(--space-3); display: flex; align-items: flex-start; gap: var(--space-2); }
-.trip-ui .cond .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.trip-ui .cond .main { font-size: var(--fs-body); line-height: 21px; font-variant-numeric: tabular-nums; }
-.trip-ui .cond .main b { font-weight: 600; }
-.trip-ui .cond .from { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+/* 条件框：标题行 + 三格（日期 / 到会场 / 预算） */
+.trip-ui .cond { background: var(--surface-2); border-radius: var(--radius-sm); padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.trip-ui .cond .ch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.trip-ui .cond .ch > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 三格按内容宽度排，两端贴齐、中间平分空隙；上面一条细线和标题行隔开 */
+.trip-ui .cond .kv { display: flex; justify-content: space-between; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.trip-ui .cond .kv > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.trip-ui .cond .kv i { font-style: normal; font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.trip-ui .cond .kv b { font-size: var(--fs-title); line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 文字按钮 */
 .trip-ui .lk { flex: none; font: inherit; font-size: var(--fs-body); line-height: 21px; color: var(--brand); background: none; border: 0; padding: 0; cursor: pointer; }
