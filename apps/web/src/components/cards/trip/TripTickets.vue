@@ -1,7 +1,7 @@
 <script setup>
 // 已购车票（D17 tickets[]）：银行事实和出票状态分两行；退票后「退款申请」和「银行到账」也分两行，受理不等于到账。
 // 银行已扣但票号没回时只给「查看原单」，不出现重新购买。
-import { computed, inject, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { BANK_STATES, TICKET_STATES, pick } from '../../../scenes/travelLabels'
 import { hm, md, yuan } from '../../../scenes/travelCheckout'
 import TripOrderSheet from './TripOrderSheet.vue'
@@ -13,7 +13,6 @@ const props = defineProps({
   offline: { type: Boolean, default: false }, // 出行未连接：车票只读，只留查看原单
 })
 const emit = defineEmits(['aftersale', 'changed'])
-const scene = inject('scene', null)
 const orderId = ref('')
 
 const stateOf = (t) => pick(TICKET_STATES, t.provider_state)
@@ -34,9 +33,9 @@ function arrival(t) {
   if (t.bank_state === 'refunded') return { text: `${BANK_STATES.refunded.arrival} ${yuan(t.refund_fen)}`, tone: 'green' }
   return { text: BANK_STATES.refund_pending.arrival, tone: 'yellow' }
 }
+// 和 TripIntents 一样用行程自己的原单弹层：读到出票结果后要重读行程（@read），公共订单详情没有这一步
 function openOrder(id) {
-  if (scene?.openOrder) scene.openOrder(id) // 5 号包合并后用公共订单详情
-  else orderId.value = id
+  orderId.value = id
 }
 </script>
 

@@ -1,6 +1,6 @@
 <script setup>
-// 查看原单（H12）的只读小弹层：银行状态、出票状态、数据时间。5 号包订单详情合并后，
-// TripTickets 会优先调 inject('scene').openOrder，这个弹层只在没有公共订单详情时使用。
+// 查看原单（H12）的只读小弹层：银行状态、出票状态、数据时间。TripTickets、TripIntents 都用它，
+// 读到出票结果后发 read，让行程卡重读（公共订单详情没有这一步）。
 import { ref, watch } from 'vue'
 import { order } from '../../../scenes/travelApi'
 import { BANK_STATES, TICKET_STATES, pick } from '../../../scenes/travelLabels'
