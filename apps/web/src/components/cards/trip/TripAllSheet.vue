@@ -119,7 +119,8 @@ const close = () => emit('update:show', false)
 
 <style scoped>
 .trip-all { background: var(--bg); }
-.pg { flex: none; background: var(--surface); box-shadow: 0 1px 0 var(--line); position: relative; z-index: 1; }
+/* 全屏页要让出手机状态栏，和 App 顶栏、理财对比页同样用 safe-area-inset-top */
+.pg { flex: none; padding-top: env(safe-area-inset-top); background: var(--surface); box-shadow: 0 1px 0 var(--line); position: relative; z-index: 1; }
 .bar { height: 48px; display: flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); }
 .bk { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border: 0; background: none; padding: 0; color: var(--ink); cursor: pointer; }
 .tt { min-width: 0; font-size: var(--fs-sheet); line-height: 24px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
