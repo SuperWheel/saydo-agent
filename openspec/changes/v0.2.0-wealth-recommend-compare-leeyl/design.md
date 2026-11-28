@@ -125,6 +125,18 @@
 - `fit.ok` 为 `null` 表示测评无效，此时 `text` 为「完成风险测评后可知」；为 `false` 时 `text` 为「超出你的风险承受能力，不能购买」。
 - `rows` 与对话卡的 `rows` 同源，末行追加「适合人群」。
 
+### `GET /wealth/products`
+
+给「添加产品」弹层用，需要登录，返回全部产品，筛选在前端做：
+
+```json
+{"profile": {"level": "C4 成长型", "level_num": 4, "valid": true, "expires_on": "2027-11-20"},
+ "items": [{"code": "WM01", "name": "言行活钱宝（虚构）", "short": "活钱宝", "aliases": ["活钱宝"], "kind": "现金管理类",
+            "risk_level": 1, "risk": "R1 低风险", "term_days": 0, "term": "随时赎回",
+            "min_purchase_fen": 100, "min_purchase": "1.00", "yield_label": "7日年化", "yield": "1.60%",
+            "on_sale": true, "fit": {"ok": true, "text": "在你的承受范围内"}}]}
+```
+
 ### 对话对比卡 `wealth_compare` 新增字段
 
 在原有 `products / rows / conclusion / profile / reply / disclaimer / source / as_of` 之外，新增：
