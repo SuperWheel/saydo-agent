@@ -22,6 +22,10 @@ def mask_phone(phone: str) -> str:
     return f"{phone[:3]}****{phone[-4:]}"
 
 
+def replace_phone_numbers(text: str, replacement: str) -> str:
+    return _PHONE.sub(replacement, text)
+
+
 def is_phone_hint(hint: str) -> bool:
     return bool(_PHONE.search(hint) or _MASKED_PHONE.search(hint))
 

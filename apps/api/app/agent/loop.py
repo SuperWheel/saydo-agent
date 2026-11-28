@@ -40,6 +40,7 @@ from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
 from ..tools.wealth import accepts_recommendation, budget_followup, budget_from_card, buy_from_card, recommend, submit_quiz
 from . import confidentiality, pending_transfer, planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
+from . import transfer_warning
 from .llm import LLMError, LLMReply, get_llm
 from .prompts import NO_BYPASS, help_text, system_prompt
 
@@ -124,6 +125,8 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         text_out, source = _edit_quoted_text(ctx, guard.text, *edit)
     elif not public_query and requests_credit_line_change(guard.text):
         text_out, source = "信用卡授信额度调整须由发卡行审批。请通过发卡行官方 App 或客服申请。本助手可查询现有额度、设置单笔或单日交易限额。", "rule"
+    elif not public_query and not guard.suspicious and (warning := transfer_warning.handle(ctx, guard.text)):
+        text_out, source = _apply(ctx, warning), "rule"
     elif recovery := pending_transfer.handle(ctx, guard.text):
         text_out, source, on_workflow = _apply(ctx, recovery), "rule", True
     elif accepts_recommendation(ctx, guard.text):
