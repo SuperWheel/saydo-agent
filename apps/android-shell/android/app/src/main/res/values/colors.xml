@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动页底色：设计系统 bg，与网页 manifest background_color 一致 -->
+    <color name="splash_background">#F2F4F7</color>
+</resources>

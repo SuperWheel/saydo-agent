@@ -25,6 +25,7 @@ from ..clock import now
 from ..core_mock import wealth as wm
 from ..core_mock.ledger import LedgerError, post
 from ..models import Account, PendingAction, RiskProfile, Transaction, WealthHolding, WealthProduct
+from ..security import ownership
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amounts_in, card_amount_text, ordinal_index, strip_ordinal
 from ..nlu.when import parse_date
@@ -315,7 +316,7 @@ def _assess_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     policy_context=_assess_context, description="保存风险测评结果。只能由工具网关凭执行令牌调用。",
 )
 def assess_save(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    profile = db.scalars(select(RiskProfile).where(RiskProfile.idempotency_key == idempotency_key)).first()
+    profile = ownership.replay(db, RiskProfile, idempotency_key, user_id)
     if profile is None:  # 幂等：同一个动作只保存一次
         score, level, _ = wm.score_answers(args["answers"])  # 不信参数里的分数，重新算
         if (score, level) != (args["score"], args["level"]):
@@ -771,7 +772,7 @@ def _subscribe_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext
 )
 def subscribe(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
     p = db.get(WealthProduct, args["product_code"])
-    h = db.scalars(select(WealthHolding).where(WealthHolding.idempotency_key == idempotency_key)).first()
+    h = ownership.replay(db, WealthHolding, idempotency_key, user_id)
     if h is None:  # 幂等：同一个动作只扣一次款、只记一笔持仓
         if p is None or p.status != "on_sale":
             raise LedgerError("该产品暂停销售")
@@ -794,7 +795,7 @@ def subscribe(db: Session, args: dict, *, idempotency_key: str, user_id: int) ->
                           matures_on=(at + timedelta(days=p.term_days)).date() if p.term_days else None)
         db.add(h)
         db.flush()
-    txn = db.scalars(select(Transaction).where(Transaction.idempotency_key == idempotency_key)).one()
+    txn = ownership.replay(db, Transaction, idempotency_key, user_id)
     rows = [["确认份额", f"{Decimal(h.units_c) / 100:,.2f} 份"], ["确认净值", f"{nav(p, h.purchased_at.date()):.4f}"]]
     if h.matures_on:
         rows.append(["到期日", f"{h.matures_on:%Y-%m-%d}"])
@@ -946,7 +947,7 @@ def _redeem_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
 )
 def redeem(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
     p = db.get(WealthProduct, args["product_code"])
-    txn = db.scalars(select(Transaction).where(Transaction.idempotency_key == idempotency_key)).first()
+    txn = ownership.replay(db, Transaction, idempotency_key, user_id)
     if txn is None:  # 幂等：同一个动作只入账一次
         acct = db.get(Account, args["account_id"])
         if p is None or acct is None or acct.user_id != user_id or acct.kind != "debit":

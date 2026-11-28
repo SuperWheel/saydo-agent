@@ -4,7 +4,7 @@ from ..auth.tokens import TokenError, compute_digest, verify_execution_token
 from ..core_mock.ledger import LedgerError
 from ..flags import kill_switch_on
 from ..models import PendingAction
-from ..security import breaker
+from ..security import breaker, ownership
 from . import REGISTRY, ToolContext, ToolResult, ToolSpec
 
 _SCALAR = (str, int, float, bool, type(None))
@@ -35,7 +35,11 @@ def run_read_tool(spec: ToolSpec, ctx: ToolContext, args: dict) -> ToolResult:
     ctx.db.commit()  # 先提交本轮已写的内容：工具里的慢调用（如隔离模型）不占着写锁
     try:
         with ctx.db.begin_nested():  # 工具内部出错时回滚它写了一半的东西；工具里不能再 commit
+            ownership.check_references(ctx.db, ctx.user_id, args)
             result = spec.fn(ctx, **args)
+    except ownership.OwnershipError as e:
+        ownership.record_denied(ctx.db, ctx.user_id, e.model, e.record_id, trace_id=ctx.trace_id)
+        raise GatewayError(str(e)) from e
     except GatewayError:
         raise
     except Exception as e:
@@ -68,7 +72,11 @@ def execute_write(action: PendingAction, token: str, db) -> dict:
     action.token_jti = None  # 用过即作废
     try:
         with db.begin_nested():  # 下游异常时回滚本次写入，不留半笔账
+            ownership.check_references(db, action.user_id, action.args)
             result = spec.fn(db, action.args, idempotency_key=action.id, user_id=action.user_id)
+    except ownership.OwnershipError as e:
+        ownership.record_denied(db, action.user_id, e.model, e.record_id, trace_id=action.trace_id)
+        raise GatewayError(str(e)) from e
     except LedgerError as e:
         raise GatewayError(str(e)) from e
     except Exception as e:

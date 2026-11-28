@@ -717,8 +717,13 @@ def test_redemption_refuses_lot_owner_change(client):
         db.add(other)
         db.flush()
         lot.user_id = other.id
+        lot_id, units = lot.id, lot.units_c
         db.commit()
-    assert confirm(client, card).json()["status"] == "invalidated"
+    response = confirm(client, card)
+    assert response.status_code == 404 and response.json()["detail"] == "记录不存在"
+    with new_session() as db:
+        assert db.get(PendingAction, card["action_id"]).status == "invalidated"
+        assert db.get(WealthHolding, lot_id).units_c == units
     assert balance(client) == BALANCE
 
 

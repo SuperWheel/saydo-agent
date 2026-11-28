@@ -18,6 +18,7 @@ from ..config import get_settings
 from ..core_mock import phone_directory
 from ..core_mock.ledger import LedgerError, post
 from ..models import AABill, AAShare, Account, Card, ChatMessage, Contact, PendingAction, Transaction
+from ..security import ownership
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amount_from_user, fraud, narrow_payees, resolve_payee
 from ..nlu.transfer import ME_WORDS, is_phone_hint, mask_phone, resolve_phone, split_names
@@ -328,9 +329,11 @@ def transfer_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     moves_money=True, policy_context=transfer_context, description="执行转账。只能由工具网关凭执行令牌调用。",
 )
 def transfer_create(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    acct = db.get(Account, args["from_account_id"])
-    existing = db.scalars(select(Transaction).where(Transaction.idempotency_key == idempotency_key)).first()
+    acct = ownership.require_link(db, Account, args["from_account_id"], user_id)
+    existing = ownership.replay(db, Transaction, idempotency_key, user_id)
     if existing:  # 幂等：同一个动作只会记一笔账
+        if existing.account_id != acct.id:
+            raise LedgerError("转出账户校验失败")
         return _transfer_result(existing, acct)
     if args.get("contact_id") is not None:
         contact = db.get(Contact, args["contact_id"])
@@ -489,6 +492,8 @@ def propose_aa(ctx: ToolContext, total_text: str, participants: str, include_me:
 def aa_create(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
     bill_id = "AA" + idempotency_key.removeprefix("A")
     bill = db.get(AABill, bill_id)
+    if bill is not None and bill.user_id != user_id:
+        raise ownership.OwnershipError(AABill, bill_id)
     if bill is None:  # 幂等：同一个动作只建一张收款单
         bill = AABill(id=bill_id, user_id=user_id, title=args["title"], total_fen=args["total_fen"],
                       remainder_rule=args["remainder_rule"], status="sent", created_at=now())
@@ -549,10 +554,12 @@ def aa_status(ctx: ToolContext, title: str | None = None) -> ToolResult:
 
 def aa_mark_paid(db: Session, *, user_id: int, share_id: int) -> dict:
     """模拟参与人付款（演示用）：对方银行入账一笔，份额改为已付清；其他人都付清时整单改为已付清。"""
-    share = db.get(AAShare, share_id)
-    bill = db.get(AABill, share.bill_id) if share else None
-    if bill is None or bill.user_id != user_id or share.is_initiator:
+    share = ownership.owned(db, AAShare, share_id, user_id)
+    if share is None or share.is_initiator:
+        ownership.record_denied(db, user_id, AAShare, share_id)
+        db.commit()
         raise LookupError("收款记录不存在")
+    bill = db.get(AABill, share.bill_id)
     if share.status == "sent":
         post(db, account=_debit_account(db, user_id), direction="in", amount_fen=share.amount_fen,
              counterparty=share.name, contra_code="CLEARING:INTERBANK", category="AA收款", memo=f"{bill.title} AA",

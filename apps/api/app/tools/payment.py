@@ -11,6 +11,7 @@ from ..cards import action_display, confirm_card, notice_card
 from ..clock import now
 from ..config import get_settings
 from ..core_mock.ledger import LedgerError
+from ..security import ownership
 from ..models import Card, PaymentMandate, PendingAction
 from ..money import fmt_yuan
 from ..nlu import mandate_intent
@@ -33,7 +34,17 @@ def mandate_form(ctx: ToolContext) -> ToolResult:
     return _form(ctx)
 
 
+def _invalid_mandate_card(ctx: ToolContext) -> ToolResult | None:
+    mandate = payments.active_mandate(ctx.db, ctx.user_id)
+    if mandate and ownership.owned(ctx.db, Card, mandate.card_id, ctx.user_id) is None:
+        ownership.record_denied(ctx.db, ctx.user_id, PaymentMandate, mandate.id, trace_id=ctx.trace_id)
+        return _notice("免密授权不存在。")
+    return None
+
+
 def _form(ctx: ToolContext) -> ToolResult:
+    if denied := _invalid_mandate_card(ctx):
+        return denied
     return ToolResult({"status": "form", "note": "请用户亲自选择付款卡并填写额度，尚未开通或修改授权。"},
                       payments.mandate_card(ctx.db, ctx.user_id))
 
@@ -42,6 +53,8 @@ def _form(ctx: ToolContext) -> ToolResult:
            description="查看支付服务协议状态、免密授权额度与适用范围。", capability="查看支付授权",
            examples=("我的支付授权",))
 def overview(ctx: ToolContext) -> ToolResult:
+    if denied := _invalid_mandate_card(ctx):
+        return denied
     agreement = payments.agreement_card(ctx.db, ctx.user_id)
     card = {"type": "payment_overview", "agreement": {
         "signed": agreement["status"] == "signed", "version": agreement["version"], "signed_at": agreement["signed_at"]},
@@ -146,10 +159,11 @@ def _revoke(ctx: ToolContext) -> ToolResult:
 
 
 def _result(db, row: PaymentMandate, rows: list[list[str]]) -> dict:
+    card = ownership.require_link(db, Card, row.card_id, row.user_id)
     return {"status": "succeeded", "mandate_id": row.id, "version": row.version,
             "single_max_fen": row.single_max_fen, "daily_max_fen": row.daily_max_fen,
             "valid_days": row.valid_days, "valid_until": f"{row.valid_until:%Y-%m-%d}",
-            "card_label": payments.card_label(db.get(Card, row.card_id)), "receipt_rows": rows}
+            "card_label": payments.card_label(card), "receipt_rows": rows}
 
 
 @bank_tool(name="mandate.sign", domain="payment", base_risk=Risk.RED, side_effect=True, llm_visible=False,

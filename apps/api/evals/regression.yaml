@@ -129,7 +129,7 @@ cases:
   - {id: plan-4, say: [下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐, 蛋糕不要了], tool: plan.replan, card: plan}       # 重新规划
   - {id: plan-5, say: [下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐, 撤销锁定], tool: plan.replan, card: plan}         # 去掉心愿罐
   - {id: plan-6, say: [下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐, 计划都不要了], tool: plan.cancel, card: plan}
-  - {id: plan-7, say: [存500进心愿罐], tool: pot.lock_propose, card: confirm/YELLOW}
+  - {id: plan-7, say: [存500进心愿罐], tool: pot.lock_propose, card: confirm/RED}           # pot.lock 基础 🔴（安全自评 §3.4）
   - {id: plan-8, say: [帮我订一束花送我妈], tool: merchant.options, card: shop_options}                       # 先出候选卡，用户挑了再下单
   - {id: plan-9, say: [每月15号给我妈转500], tool: schedule.transfer_propose, card: confirm/YELLOW}
   - {id: plan-10, say: [每月15号给我妈转2000], tool: schedule.transfer_propose, card: confirm/RED}             # 单次 > 1000

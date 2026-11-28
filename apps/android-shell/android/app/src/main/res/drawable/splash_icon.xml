@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动页图标（design.md 第 8 节：中间 App 图标 96×96，logo 红底版圆角方形，圆角 22.5%）。
+     Android 12+ 把无底色的启动页图标整张拉伸到 288dp 显示，再裁成直径 192dp 的圆（Android 16 模拟器实测）。
+     所以 logo 占画布的 1/3（视口 3072，1024 的 logo 平移 1024），显示出来正好 96dp，
+     对角线 136dp，不会被圆形遮罩裁到四角。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="3072"
+    android:viewportHeight="3072">
+    <group android:translateX="1024" android:translateY="1024">
+        <path
+            android:fillColor="#C8102E"
+            android:pathData="M230,0 H794 A230,230 0 0 1 1024,230 V794 A230,230 0 0 1 794,1024 H230 A230,230 0 0 1 0,794 V230 A230,230 0 0 1 230,0 Z" />
+        <group>
+            <path android:fillColor="#FFFFFF" android:pathData="M352,255 H672 A160,160 0 0 1 832,415 V540 A160,160 0 0 1 672,700 H366 L270,768 Q252,780 246,760 L268,662 A160,160 0 0 1 192,540 V415 A160,160 0 0 1 352,255 Z" />
+            <group>
+                <clip-path android:pathData="M352,255 H672 A160,160 0 0 1 832,415 V540 A160,160 0 0 1 672,700 H366 L270,768 Q252,780 246,760 L268,662 A160,160 0 0 1 192,540 V415 A160,160 0 0 1 352,255 Z" />
+                <path android:fillColor="#E9EBEF" android:pathData="M150,640 C420,650 700,580 860,400 V820 H150 Z" />
+            </group>
+            <path
+                android:pathData="M384,470 L482,572 L676,368"
+                android:strokeColor="#C8102E"
+                android:strokeWidth="88"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round" />
+        </group>
+    </group>
+</vector>

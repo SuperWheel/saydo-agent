@@ -15,6 +15,7 @@ from ..core_mock import shops
 from ..models import Account, AuthChallenge, PendingAction, TaskPlan
 from ..money import fmt_yuan
 from ..policy import Risk
+from ..security import ownership
 from ..tools import bank_tool
 from ..tools import automation as auto
 
@@ -62,11 +63,17 @@ def _verified(db, action):
     return bool(challenge and challenge.factors_passed == proof["factors"])
 
 
+def _signature_action(db, plan, action_id):
+    action = ownership.owned(db, PendingAction, action_id, plan.user_id) if db and action_id else None
+    if (action and action.tool == "plan.sign" and action.session_id == plan.session_id
+            and action.args.get("plan_id") == plan.id):
+        return action
+    return None
+
+
 def signed(db, plan, step):
-    aid = step.get("signature_id")
-    a = db.get(PendingAction, aid) if aid else None
-    return bool(a and a.user_id == plan.user_id and a.session_id == plan.session_id
-                and a.status == "succeeded" and _verified(db, a)
+    a = _signature_action(db, plan, step.get("signature_id"))
+    return bool(a and a.status == "succeeded" and _verified(db, a)
                 and scope(db, plan, step) in a.args["orders"])
 
 
@@ -79,8 +86,7 @@ def ensure(ctx, plan):
         return None
     actions.expire_stale(db, plan.user_id)
     args = {"plan_id": plan.id, "orders": scopes}
-    old_id = orders[0].get("signature_id")
-    old = db.get(PendingAction, old_id) if old_id else None
+    old = _signature_action(db, plan, orders[0].get("signature_id"))
     if old and old.status in actions.ACTIVE:
         if old.args == args:
             return confirm_card(old)
@@ -109,8 +115,7 @@ def ensure(ctx, plan):
 def pending_card(plan):
     db = object_session(plan)
     for s in _orders(plan):
-        aid = s.get("signature_id")
-        a = db.get(PendingAction, aid) if db and aid else None
+        a = _signature_action(db, plan, s.get("signature_id"))
         if a and a.status == "pending" and now() < a.expires_at:
             return confirm_card(a)
     return None
@@ -149,10 +154,10 @@ def pay(db, plan, step, action):
 @bank_tool(name="plan.sign", domain="automation", base_risk=Risk.YELLOW, side_effect=True, llm_visible=False,
            description="在银行确认并验证后，签署一份有明确范围的购物计划。")
 def sign(db, args, *, idempotency_key, user_id):
-    action = db.get(PendingAction, idempotency_key)
-    plan = db.get(TaskPlan, args["plan_id"])
-    if (not plan or plan.user_id != user_id or plan.status not in ("draft", "running", "waiting")
-            or action is None or action.session_id != plan.session_id or not _verified(db, action)):
+    plan = ownership.owned(db, TaskPlan, args["plan_id"], user_id)
+    action = _signature_action(db, plan, idempotency_key) if plan else None
+    if (not plan or plan.status not in ("draft", "running", "waiting")
+            or action is None or not _verified(db, action)):
         raise LedgerError("计划已结束或未完成本次签约核身")
     nodes = [s for s in _orders(plan) if s.get("signature_id") == action.id]
     if (not nodes or [scope(db, plan, s) for s in nodes] != args["orders"]

@@ -15,14 +15,17 @@
 import random
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import insert, select
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
+from .. import models
 from ..clock import now
 from ..config import get_settings
 from ..flags import get_flag, set_flag
-from ..models import Account, Contact, LedgerEntry, PaymentConsent, Transaction, User
-from .ledger import LedgerError, post
+from ..models import (Account, Card, Contact, DebitAgreement, LedgerEntry, PaymentConsent, RiskProfile, Transaction,
+                      User, WealthHolding, WealthProduct)
+from . import wealth as wm
+from .ledger import LedgerError
 
 TARGET_BALANCE_FEN = 2_865_032  # 建库当天余额 28,650.32 元
 CALENDAR_START = date(2026, 1, 1)
@@ -127,8 +130,8 @@ def calendar(until: date, mom: Contact) -> list[dict]:
     return out
 
 
-def _mom(db: Session) -> Contact:
-    return db.scalar(select(Contact).where(Contact.user_id == 1, Contact.account_no == CONTACTS[0][1]))
+def _mom(db: Session, user_id: int = 1) -> Contact | None:
+    return db.scalar(select(Contact).where(Contact.user_id == user_id, Contact.account_no == CONTACTS[0][1]))
 
 
 def historical_calendar(until: date) -> list[dict]:
@@ -184,14 +187,18 @@ def historical_calendar(until: date) -> list[dict]:
     return sorted(out, key=lambda e: e["at"])
 
 
-def _seed_posts(db: Session, account: Account, events: list[dict]) -> None:
-    """只用于空库建种子：批量写交易及双分录，逐笔校验金额和余额，免去每笔 flush。"""
+def _seed_posts(db: Session, account: Account, events: list[dict], *, skip_unfunded: bool = False) -> int:
+    """批量写交易及双分录。跨日补账时跳过余额不足的支出。"""
     rows, entries = [], []
     balance = account.balance_fen
-    for txn_id, e in enumerate(events, 1):
+    last_id = db.scalar(select(func.max(Transaction.id))) or 0
+    for e in events:
         amount, at = e["amount_fen"], e["at"]
+        if skip_unfunded and e["direction"] == "out" and balance < amount:
+            continue
         if amount <= 0 or (e["direction"] == "out" and balance < amount):
             raise LedgerError("种子金额或余额不合法")
+        txn_id = last_id + len(rows) + 1
         balance += _signed(e)
         rows.append({"contact_id": None, "merchant": None, "mcc": None, "memo": None, "channel": "app",
                      "id": txn_id, "txn_no": f"T{at:%Y%m%d%H%M%S}S{txn_id:08d}", "account_id": account.id,
@@ -200,22 +207,36 @@ def _seed_posts(db: Session, account: Account, events: list[dict]) -> None:
         dr, cr = (dep, contra) if e["direction"] == "out" else (contra, dep)
         entries.extend([{"txn_id": txn_id, "account_code": dr, "dr_fen": amount, "cr_fen": 0},
                         {"txn_id": txn_id, "account_code": cr, "dr_fen": 0, "cr_fen": amount}])
+    if not rows:
+        return 0
     db.execute(insert(Transaction).execution_options(render_nulls=True), rows)
     db.execute(insert(LedgerEntry), entries)
     account.balance_fen = balance
+    return len(rows)
 
 
 def seed(db: Session) -> None:
     if db.scalar(select(User.id).limit(1)) is not None:
         return
-    today = now()
-
+    seed_global(db)
     db.add(User(id=1, name="李明", phone_masked="138****6688"))
     db.flush()
-    acct = Account(user_id=1, kind="debit", name="Ⅰ类借记卡", card_tail="6688", balance_fen=0)
+    seed_user(db, 1)
+    set_flag(db, CALENDAR_FLAG, {"date": get_flag(db, calendar_flag(1))["date"]})
+    db.commit()
+
+
+def calendar_flag(user_id: int) -> str:
+    return f"calendar:{user_id}"
+
+
+def seed_user(db: Session, user_id: int) -> None:
+    """为已建的用户生成演示数据，由调用方统一提交事务。"""
+    today = now()
+    acct = Account(user_id=user_id, kind="debit", name="Ⅰ类借记卡", card_tail="6688", balance_fen=0)
     db.add(acct)
     contacts = [
-        Contact(user_id=1, name=n, account_no=no, bank=b, aliases=a, relation=r, note=note)
+        Contact(user_id=user_id, name=n, account_no=no, bank=b, aliases=a, relation=r, note=note)
         for n, no, b, a, r, note, _ in CONTACTS
     ]
     db.add_all(contacts)
@@ -227,7 +248,7 @@ def seed(db: Session) -> None:
     from ..payments import AGREEMENT_VERSION
 
     presigned = get_settings().payment_agreement_presigned
-    db.add(PaymentConsent(user_id=1, agreement_version=AGREEMENT_VERSION if presigned else None,
+    db.add(PaymentConsent(user_id=user_id, agreement_version=AGREEMENT_VERSION if presigned else None,
                           agreement_signed_at=today if presigned else None))
     db.flush()
     mom, sister, zw_colleague, zw_classmate, wife, _landlord = contacts
@@ -281,54 +302,80 @@ def seed(db: Session) -> None:
                        direction="out", amount_fen=historical_opening + running, counterparty="历史留存资金",
                        contra_code="EQUITY:HISTORY", category="期初", channel="system")]
     _seed_posts(db, acct, posts)
-    set_flag(db, CALENDAR_FLAG, {"date": today.date().isoformat(), "seeded": today.date().isoformat()})
-    db.commit()
     _seed_cards(db, acct)
-    _seed_wealth(db)
-    _seed_agreements(db, acct)
+    _seed_wealth(db, user_id, today)
+    _seed_agreements(db, acct, today)
+    day = today.date().isoformat()
+    set_flag(db, calendar_flag(user_id), {"date": day, "seeded": day})
+    db.flush()
+
+
+def reset_user(db: Session, user_id: int) -> None:
+    """按外键从子表到父表清理本人业务数据，保留用户、IM 绑定与审计链。"""
+    accounts = select(Account.id).where(Account.user_id == user_id)
+    txns = select(Transaction.id).where(Transaction.account_id.in_(accounts))
+    sessions = select(models.ChatSession.id).where(models.ChatSession.user_id == user_id)
+    actions = select(models.PendingAction.id).where(models.PendingAction.user_id == user_id)
+    bills = select(models.AABill.id).where(models.AABill.user_id == user_id)
+
+    db.execute(delete(LedgerEntry).where(LedgerEntry.txn_id.in_(txns)))
+    db.execute(delete(Transaction).where(Transaction.account_id.in_(accounts)))
+    db.execute(delete(models.AAShare).where(models.AAShare.bill_id.in_(bills)))
+    db.execute(delete(models.AuthChallenge).where(models.AuthChallenge.action_id.in_(actions)))
+    db.execute(delete(models.ChatMessage).where(models.ChatMessage.session_id.in_(sessions)))
+    # 绑定继续有效，下次 IM 消息会新建对话。
+    db.execute(update(models.ImBinding).where(models.ImBinding.user_id == user_id).values(session_id=None))
+    for table in (models.CardReveal, models.PaymentMandate, models.ScheduledTransfer, models.MerchantOrder,
+                  models.TaskPlan, models.WishPot, DebitAgreement, Card, WealthHolding, RiskProfile,
+                  PaymentConsent, models.LimitCounter, models.BreakerTrip, models.SecurityEvent, models.ImHandoff,
+                  models.PendingAction, models.AABill, models.ChatSession, Contact, Account):
+        db.execute(delete(table).where(table.user_id == user_id))
+    seed_user(db, user_id)
 
 
 def catch_up(db: Session) -> int:
-    """把上次生成之后、今天之前的日历流水补进来（时间快进、隔天再打开时调用），返回补了几笔。
+    """跨日时按各用户的进度补账，返回所有用户本次新增的流水笔数。"""
+    today = now().date()
+    day = today.isoformat()
+    if get_flag(db, CALENDAR_FLAG).get("date") == day:
+        return 0
 
-    只往前补：快进回退不会删掉已经入账的流水（要回到当前时间就重置演示数据）。
-    用户把钱花光时，补不进去的那笔消费跳过，不让演示报错。
-    """
-    flag = get_flag(db, CALENDAR_FLAG)
-    through, today = flag.get("date"), now().date()
-    if not through or date.fromisoformat(through) >= today:
-        return 0
-    acct = db.scalar(select(Account).where(Account.user_id == 1, Account.kind == "debit").order_by(Account.id))
-    mom = _mom(db)
-    if acct is None or mom is None:
-        return 0
-    bank_agreements: dict[str, list[DebitAgreement]] = {}
-    for agreement in db.scalars(select(DebitAgreement).where(
-            DebitAgreement.user_id == acct.user_id, DebitAgreement.account_id == acct.id)):
-        bank_agreements.setdefault(agreement.merchant, []).append(agreement)
-    start, n = date.fromisoformat(through), 0
-    for e in calendar(today, mom):
-        if e["at"].date() < start:
+    count = 0
+    for user_id in db.scalars(select(User.id)):
+        key = calendar_flag(user_id)
+        flag = get_flag(db, key)
+        through = flag.get("date")
+        if not through or through >= day:
             continue
-        at = e.pop("at")
-        if e.get("channel") == "auto":
-            signed = [a for a in bank_agreements.get(e["merchant"], []) if a.signed_at <= at]
-            if signed and all(a.status == "stopped" and (a.stopped_at is None or a.stopped_at <= at)
-                              for a in signed):
+        acct = db.scalar(select(Account).where(Account.user_id == user_id, Account.kind == "debit").order_by(Account.id))
+        mom = _mom(db, user_id)
+        if acct is None or mom is None:
+            continue
+        start = date.fromisoformat(through)
+        agreements: dict[str, list[DebitAgreement]] = {}
+        for agreement in db.scalars(select(DebitAgreement).where(
+                DebitAgreement.user_id == user_id, DebitAgreement.account_id == acct.id)):
+            agreements.setdefault(agreement.merchant, []).append(agreement)
+        events = []
+        for event in calendar(today, mom):
+            at = event["at"]
+            if at.date() < start:
                 continue
-        try:
-            post(db, account=acct, at=at, **e)
-            n += 1
-        except LedgerError:
-            continue
-    set_flag(db, CALENDAR_FLAG, {**flag, "date": today.isoformat()})
+            if event.get("channel") == "auto":
+                signed = [a for a in agreements.get(event["merchant"], []) if a.signed_at <= at]
+                if signed and all(a.status == "stopped" and (a.stopped_at is None or a.stopped_at <= at)
+                                  for a in signed):
+                    continue
+            events.append(event)
+        count += _seed_posts(db, acct, events, skip_unfunded=True)
+        set_flag(db, key, {**flag, "date": day})
+    set_flag(db, CALENDAR_FLAG, {"date": day})
     db.commit()
-    return n
+    return count
 
 
 # ---------- 卡片（WS3）：借记卡尾号与账户一致，另有一张信用卡 ----------
 # 演示用：借记卡境外交易关闭（「开通境外交易」演示放宽 🔴）；信用卡境外开通（「关闭境外交易」演示收紧 🟡）
-from ..models import Card  # noqa: E402  共享文件只在末尾追加
 
 CARDS = [
     # kind, name, card_no, limits, credit_limit_fen, available_fen
@@ -341,16 +388,15 @@ CARDS = [
 
 
 def _seed_cards(db: Session, acct: Account) -> None:
-    db.add_all(Card(user_id=1, kind=kind, name=name, card_no=no, limits=limits, credit_limit_fen=credit,
-                    available_fen=available, account_id=acct.id if kind == "debit" else None)
-               for kind, name, no, limits, credit, available in CARDS)
-    db.commit()
+    for kind, name, no, limits, credit, available in CARDS:
+        middle = int(no[6:-4]) + acct.user_id - 1
+        card_no = f"{no[:6]}{middle:06d}{no[-4:]}"
+        db.add(Card(user_id=acct.user_id, kind=kind, name=name, card_no=card_no, limits=limits,
+                    credit_limit_fen=credit, available_fen=available, account_id=acct.id if kind == "debit" else None))
 
 
 # ---------- 理财（WS5）：7 款虚构产品覆盖 R1–R5；一条已过期的 C4 测评；3 笔持仓 ----------
 # 演示用：测评已过期，推荐 / 申购前先引导重新测评；持仓里的均衡配置混合（R4）买入不满 30 天且净值回落，赎回会上浮 🔴
-from ..core_mock import wealth as wm  # noqa: E402  共享文件只在末尾追加
-from ..models import RiskProfile, WealthHolding, WealthProduct  # noqa: E402
 
 WEALTH_HOLDINGS = [  # 产品、买入金额（分）、几天前买入
     ("WM01", 6_000_000, 120),
@@ -359,34 +405,38 @@ WEALTH_HOLDINGS = [  # 产品、买入金额（分）、几天前买入
 ]
 
 
-def _seed_wealth(db: Session) -> None:
-    today = now()
-    inception = (today - timedelta(days=wm.INCEPTION_DAYS_AGO)).date()
-    products = {}
+def seed_global(db: Session) -> None:
+    """补齐全局理财产品，已存在的产品保留原成立日与参数。"""
+    inception = (now() - timedelta(days=wm.INCEPTION_DAYS_AGO)).date()
+    existing = set(db.scalars(select(WealthProduct.code)))
     for (code, name, kind, risk, term, settle, min_fen, bench, sub_fee, red_fee, red_days, model, aliases,
          intro) in wm.PRODUCTS:
-        products[code] = WealthProduct(
+        if code in existing:
+            continue
+        db.add(WealthProduct(
             code=code, name=name, kind=kind, risk_level=risk, term_days=term, settle_days=settle,
             min_purchase_fen=min_fen, benchmark_low_bp=bench and bench[0], benchmark_high_bp=bench and bench[1],
             sub_fee_bp=sub_fee, redeem_fee_bp=red_fee, redeem_fee_days=red_days, nav_model=model,
-            inception_on=inception, aliases=list(aliases), intro=intro)
-    db.add_all(products.values())
+            inception_on=inception, aliases=list(aliases), intro=intro))
     db.flush()  # 持仓外键指向产品，先落产品
+
+
+def _seed_wealth(db: Session, user_id: int, today: datetime) -> None:
+    products = {p.code: p for p in db.scalars(select(WealthProduct))}
     assessed = today - timedelta(days=400)
-    db.add(RiskProfile(user_id=1, level=4, score=79, version=wm.QUIZ_VERSION, assessed_at=assessed,
+    db.add(RiskProfile(user_id=user_id, level=4, score=79, version=wm.QUIZ_VERSION, assessed_at=assessed,
                        expires_at=assessed + timedelta(days=wm.PROFILE_VALID_DAYS),
                        answers={"q1": "b", "q2": "c", "q3": "d", "q4": "c", "q5": "d"}))
     for code, amount, days_ago in WEALTH_HOLDINGS:
         p, at = products[code], today - timedelta(days=days_ago)
         fee = wm.bp_of(amount, p.sub_fee_bp)
         db.add(WealthHolding(
-            user_id=1, product_code=code, principal_fen=amount, purchased_at=at,
-            units_c=wm.units_for(amount - fee, wm.nav_at(p.nav_model, inception, at.date())),
+            user_id=user_id, product_code=code, principal_fen=amount, purchased_at=at,
+            units_c=wm.units_for(amount - fee, wm.nav_at(p.nav_model, p.inception_on, at.date())),
             matures_on=(at + timedelta(days=p.term_days)).date() if p.term_days else None))
 
 
 # ---------- 代扣 / 免密支付协议（WS6）：6 个订阅里 5 个在本行签了协议；QQ音乐走第三方支付平台，本行没有协议 ----------
-from ..models import DebitAgreement  # noqa: E402  共享文件只在末尾追加
 
 AGREEMENTS = [  # 登记商户、协议号、类型
     ("爱奇艺VIP会员", "MP20250103001", "nopwd"),
@@ -397,8 +447,7 @@ AGREEMENTS = [  # 登记商户、协议号、类型
 ]
 
 
-def _seed_agreements(db: Session, acct: Account) -> None:
-    signed = now() - timedelta(days=200)
-    db.add_all(DebitAgreement(user_id=1, account_id=acct.id, merchant=m, agreement_no=no, kind=kind, signed_at=signed)
+def _seed_agreements(db: Session, acct: Account, today: datetime) -> None:
+    signed = today - timedelta(days=200)
+    db.add_all(DebitAgreement(user_id=acct.user_id, account_id=acct.id, merchant=m, agreement_no=no, kind=kind, signed_at=signed)
                for m, no, kind in AGREEMENTS)
-    db.commit()
