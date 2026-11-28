@@ -3,6 +3,23 @@
 # Caddy 自动签发和续期证书，并将 HTTP 跳转到 HTTPS。
 # 日志段配置滚动与脱敏，响应段配置安全头与压缩，路由段依次拦截开发入口、转发后端、提供 SPA。
 
+# 运行时日志（含后端不可用时的错误日志，systemd 下进入 journald）与访问日志按同一规则脱敏：
+# 删除全部请求头与响应头（Cookie、X-Admin-Password），一次性令牌路径段与整段查询串
+# （公众号回调的 signature、timestamp、nonce、msg_signature、openid，以及 /?r= 转交码）记为 REDACTED。
+{
+	log default {
+		output stderr
+		format filter {
+			wrap console
+			fields {
+				request>headers delete
+				resp_headers delete
+				request>uri regexp "(?i)(^/l/|^/api/link/)[^/?]+|([?]).*$" "${1}${2}REDACTED"
+			}
+		}
+	}
+}
+
 saydo.leeyl.de {
 	log {
 		output file /var/log/caddy/saydo.log {
@@ -14,7 +31,7 @@ saydo.leeyl.de {
 			fields {
 				request>headers delete
 				resp_headers delete
-				request>uri regexp "(?i)^(/l/|/api/link/)[^/?]+" "${1}REDACTED"
+				request>uri regexp "(?i)(^/l/|^/api/link/)[^/?]+|([?]).*$" "${1}${2}REDACTED"
 			}
 		}
 	}

@@ -9,7 +9,7 @@
 | `deploy/install.sh` | 安装依赖、构建、校验配置和启用服务 | `/opt/saydo/deploy/install.sh` |
 | `deploy/README.md` | 安装、验证和运维说明 | `/opt/saydo/deploy/README.md` |
 | `deploy/Caddyfile` | HTTPS、反向代理、静态资源和访问日志配置 | `/etc/caddy/Caddyfile` |
-| `deploy/saydo-api.service` | systemd 服务定义，直接执行 `apps/api/.venv/bin/uvicorn app.main:app` | `/etc/systemd/system/saydo-api.service` |
+| `deploy/saydo-api.service` | systemd 服务定义，直接执行 `/var/lib/saydo-build/venv/bin/uvicorn app.main:app` | `/etc/systemd/system/saydo-api.service` |
 | `deploy/saydo.env.example` | 首次安装的环境变量样例 | 首次复制到 `/etc/saydo/saydo.env` |
 
 ## 2. 部署前准备
@@ -26,9 +26,10 @@ dig +short saydo.leeyl.de
 | --- | --- |
 | 模型密钥 | 按 `LLM_PROVIDER` 填写 `DEEPSEEK_API_KEY` 或 `ZHIPUAI_API_KEY`，也可用 `LLM_API_KEY`。 |
 | 企业微信机器人 | `WECOM_BOT_ID`、`WECOM_BOT_SECRET` 来自企业微信智能机器人的 API 长连接配置。 |
-| 微信公众号 | `WECHAT_MP_TOKEN`、`WECHAT_MP_APPID`、`WECHAT_MP_AES_KEY` 分别对应 Token、AppID、EncodingAESKey。明文模式下 `WECHAT_MP_AES_KEY` 留空。初次验收网页时使用 `WECHAT_MP_ENABLED=false`，联调时启用并将公众号服务器地址设为 `https://saydo.leeyl.de/wx/callback`。 |
+| 微信公众号 | `WECHAT_MP_TOKEN`、`WECHAT_MP_APPID`、`WECHAT_MP_AES_KEY` 分别对应 Token、AppID、EncodingAESKey。公网必须使用安全模式：公众号后台「消息加解密方式」选「安全模式」，三项都要填，EncodingAESKey 是后台生成的 43 位字符串，只填在服务器的 `/etc/saydo/saydo.env`，不写进仓库、文档或聊天记录。`WECHAT_MP_ENABLED=true` 而三项不全时，安装脚本拒绝继续。初次验收网页时使用 `WECHAT_MP_ENABLED=false`，联调时启用并将公众号服务器地址设为 `https://saydo.leeyl.de/wx/callback`。 |
 | 运营后台口令 | `ADMIN_PASSWORD` 使用独立口令。 |
-| 应用签名密钥 | `APP_SECRET` 在服务器用 `openssl rand -hex 32` 生成并填入。 |
+| 应用签名密钥 | `APP_SECRET` 由安装脚本用 `openssl rand -hex 32` 生成并写入环境文件，不显示。它同时是手机号哈希的 HMAC 密钥，设定后不要更换，否则已有手机号会被当成新账号。 |
+| 会话签名密钥 | `SESSION_SECRET` 同样由安装脚本生成，只放在服务器环境文件里，至少 32 位且不能与 `APP_SECRET` 相同。从备份恢复数据库后轮换它，见第 8 节。 |
 
 ## 3. 首次安装
 
@@ -54,13 +55,15 @@ sudo rsync -a --exclude='.env*' --exclude='/data/' --exclude='node_modules' --ex
   "$HOME/saydo-upload/" /opt/saydo/
 ```
 
-运行安装脚本。默认使用 Debian 13 的 Node.js 20.19 构建前端，并以系统用户 `saydo` 安装后端依赖。新建的 `saydo` 用户使用 `/var/lib/saydo` 作为家目录。首次运行复制环境文件样例后退出。填写凭据后再次运行，配置校验通过时启动服务。 [Debian 13 的 Node.js 软件包](https://packages.debian.org/trixie/nodejs) · [Vite 8 的 Node.js 要求](https://vite.dev/blog/announcing-vite8#node-js-support)
+运行安装脚本。默认使用 Debian 13 的 Node.js 20.19 构建前端。首次运行复制环境文件样例，为 `APP_SECRET` 和 `SESSION_SECRET` 生成随机值后退出。填写 `ADMIN_PASSWORD` 与各项凭据后再次运行，配置校验通过时启动服务。 [Debian 13 的 Node.js 软件包](https://packages.debian.org/trixie/nodejs) · [Vite 8 的 Node.js 要求](https://vite.dev/blog/announcing-vite8#node-js-support)
 
 ```bash
 sudo bash /opt/saydo/deploy/install.sh
 sudoedit /etc/saydo/saydo.env
 sudo bash /opt/saydo/deploy/install.sh
 ```
+
+脚本按下面的划分设置权限。发布目录 `/opt/saydo`（代码、`deploy/`、`apps/web/dist`）归 `root`，其他用户没有写权限，所以服务用户改不了 root 之后会执行的 `deploy/install.sh` 和单元模板。系统用户 `saydo` 运行后端，只拥有数据目录 `/opt/saydo/data`。系统用户 `saydo-build` 只在安装时使用，拥有 `/var/lib/saydo-build`：后端虚拟环境 `venv/`、uv 和 npm 缓存、前端构建副本 `web/`；后端运行用户只能读这个虚拟环境，不能改。前端在构建副本里执行 `npm ci && npm run build`，脚本先结束 `saydo-build` 的残留进程，再由 root 把 `dist/` 复制回发布目录，复制时跳过符号链接。
 
 `/etc/saydo` 归 `root:root`，权限 `0700`。`/etc/saydo/saydo.env` 归 `root:root`，权限 `0600`，由 systemd 以 root 身份通过 `EnvironmentFile` 读取，服务用户 `saydo` 读不到这个文件。权限不符时安装脚本拒绝继续。安装脚本保留已有文件。每项使用单行 `KEY=VALUE`，值可以加单引号或双引号，注释另起一行。
 
@@ -72,12 +75,25 @@ sudo bash /opt/saydo/deploy/install.sh
 
 ## 4. 更新发布
 
-用 Git 部署时，以 `saydo` 身份拉取当前发布分支。用 rsync 部署时，沿用第 3 节的上传步骤和排除规则。上传预构建前端时同步对应版本的 `dist/`，并继续传入 `SKIP_WEB_BUILD=1`。
+发布目录归 root，更新也以 root 执行；服务用户 `saydo` 没有写权限，不参与更新。用 Git 部署时，先看清要拉取的提交再更新。用 rsync 部署时，沿用第 3 节的上传步骤和排除规则。上传预构建前端时同步对应版本的 `dist/`，并继续传入 `SKIP_WEB_BUILD=1`。
 
 ```bash
-sudo -u saydo git -C /opt/saydo pull --ff-only
+sudo git -C /opt/saydo fetch
+```
+
+```bash
+sudo git -C /opt/saydo log --oneline HEAD..@{u}
+```
+
+```bash
+sudo git -C /opt/saydo pull --ff-only
+```
+
+```bash
 sudo bash /opt/saydo/deploy/install.sh
 ```
+
+从旧版本（发布目录归 `saydo`、虚拟环境在 `apps/api/.venv`）升级时，脚本会把发布目录收回给 root，服务改用 `/var/lib/saydo-build/venv`。旧的 `apps/api/.venv` 与 `apps/web/node_modules` 不再使用，确认新服务正常后可以删除。
 
 脚本会同步锁定的依赖、更新前端产物，并重启 `saydo-api`、重载 Caddy。只修改了环境变量时，执行 `sudo systemctl restart saydo-api` 即可。
 
@@ -112,7 +128,7 @@ sudo journalctl -u caddy
 sudo tail -f /var/log/caddy/saydo.log
 ```
 
-Caddy 访问日志删除请求头和响应头，Cookie 随请求头删除，`/l/` 和 `/api/link/` 路径中的一次性令牌已打码。uvicorn 访问日志已关闭，后端应用日志仍由 journald 收集。
+Caddy 的访问日志和运行时日志（后端不可用时的错误日志，进入 journald）使用同一套过滤：删除请求头和响应头，Cookie 与 `X-Admin-Password` 随请求头删除；`/l/` 和 `/api/link/` 路径中的一次性令牌记为 `REDACTED`；整段查询串记为 `?REDACTED`，公众号回调的 `signature`、`timestamp`、`nonce`、`msg_signature`、`openid` 和 `/?r=` 转交码都不落盘。uvicorn 访问日志已关闭，后端应用日志仍由 journald 收集。
 
 ## 8. SQLite 备份与恢复
 
@@ -146,6 +162,16 @@ sudo systemctl stop saydo-api &&
   sudo systemctl start saydo-api
 ```
 
+从备份恢复数据库后，在环境文件里把 SESSION_SECRET 换成新的随机值并重启服务，使所有旧登录会话失效；不要改 APP_SECRET，它也用于手机号哈希，改了以后已有手机号会被当成新账号。下面的命令写入新值，不在屏幕上显示。
+
+```bash
+sudo sed -i "s|^SESSION_SECRET=.*|SESSION_SECRET=$(openssl rand -hex 32)|" /etc/saydo/saydo.env
+```
+
+```bash
+sudo systemctl restart saydo-api
+```
+
 恢复后重新检查 `/api/health` 和账号数据。若使用自定义数据库文件名，备份和恢复命令均使用实际文件名。
 
 ## 9. 回退
@@ -153,7 +179,7 @@ sudo systemctl stop saydo-api &&
 - **停用公众号入口。** 在公众号后台关闭服务器配置。
 - **切回单用户。** 编辑 `/etc/saydo/saydo.env`，将 `AUTH_MODE` 改为 `demo`，执行 `sudo systemctl restart saydo-api`。再次运行安装脚本前需将 `AUTH_MODE` 恢复为 `session`。
 - **下线公网。** 执行 `sudo systemctl stop caddy`，或删除 `saydo` 的 DNS 记录。DNS 变更受缓存有效期影响，停止 Caddy 则立即停止对外服务。
-- **回退代码。** 先备份 SQLite，再执行 `sudo -u saydo git -C /opt/saydo checkout '<旧提交>'`，选择含兼容部署文件的旧发布提交，随后重跑 `sudo bash /opt/saydo/deploy/install.sh`。
+- **回退代码。** 先备份 SQLite，再执行 `sudo git -C /opt/saydo checkout '<旧提交>'`，选择含兼容部署文件的旧发布提交，随后重跑 `sudo bash /opt/saydo/deploy/install.sh`。
 
 ## 10. 单 worker 与配置边界
 
