@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from openai.types.chat import ChatCompletionMessageToolCall
 from sqlalchemy import select
@@ -95,6 +95,12 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         db.flush()
     ctx = ToolContext(db=db, user_id=user_id, session=session, trace_id=trace_id,
                       user_texts=_recent_user_texts(db, session.id), channel=channel, injection_flag=guard.suspicious)
+
+    if not selection and (session.state or {}).get("wealth_pick_pending"):
+        intent = rule_intent(guard.text)
+        if (intent.intent == "wealth" and intent.slots["op"] in ("subscribe", "compare")
+                and wealth.find_products(db, guard.text)):
+            session.state = {k: v for k, v in session.state.items() if k != "wealth_pick_pending"}
 
     on_workflow = False
     if selection:
@@ -221,20 +227,16 @@ def _run_tool_call(ctx: ToolContext, tc) -> ToolResult:
             original = ctx.user_texts[0]
             op = "compare" if spec.name == "wealth.compare" else "subscribe"
             product_key = "products_text" if op == "compare" else "product_text"
-            pending = (ctx.session.state or {}).get("wealth_pick_pending") or {}
+            state = ctx.session.state or {}
+            question = state.get("pending_question") or {}
             if isinstance(args.get(product_key), str):
-                if ordinal_index(original) is not None:
+                if ordinal_index(original) is not None or wealth.find_products(ctx.db, original):
                     args[product_key] = original
-                    if op == "subscribe" and isinstance(args.get("amount_text"), (str, int, float, type(None))):
-                        fen = parse_amount(str(args.get("amount_text") or ""))
-                        if fen is None or not wealth._amount_from_user(ctx.db, fen, [original]):
-                            args["amount_text"] = wealth.amount_text_in(ctx.db, original)
-                elif pending.get("op") == op and not wealth.find_products(ctx.db, original):
-                    args[product_key] = pending["user_text"]
-                    if op == "subscribe" and isinstance(args.get("amount_text"), (str, int, float, type(None))):
-                        args["amount_text"] = pending.get("amount_text")
-                    # 重发的卡也要保留最初的金额证据，不能把「继续」当成申购原话。
-                    ctx = replace(ctx, user_texts=[pending["user_text"]])
+                elif op == "subscribe" and question.get("kind") == "wealth" and question.get("op") == op:
+                    args[product_key] = question["code"]
+                elif not question and (state.get("wealth_pick_pending") or {}).get("op") == op:
+                    # 工具按服务端暂存和原有效期处理「继续」，模型不能替用户点选。
+                    args[product_key] = original
         result = run_read_tool(spec, ctx, args)
     except (GatewayError, json.JSONDecodeError, TypeError) as e:
         result = ToolResult({"status": "error", "message": str(e)})

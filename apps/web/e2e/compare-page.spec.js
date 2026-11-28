@@ -1,7 +1,7 @@
 // REQ-0004 对比页：网址驱动的打开 / 刷新 / 返回、出错态移除无效代码、打开时聊天区 inert，以及「添加对比产品」弹层的搜索无结果和选满 4 款。
 // 理财的两个接口（/wealth/compare、/wealth/products）用契约样例拦截，其余走真实后端。
 import { expect, test } from './helpers'
-import { mockWealth } from './fixtures/compare-mock.js'
+import { mockWealth, productsFx } from './fixtures/compare-mock.js'
 
 const comparePage = (page) => page.locator('.compare-layer')
 const compareParam = (page) => new URL(page.url()).searchParams.get('compare')
@@ -49,6 +49,43 @@ test.describe('REQ-0004 对比页', () => {
     await expect(comparePage(page)).toHaveCount(0)
     expect(hasCompare(page)).toBe(false)
     await expect(page.getByText('你好，我是言行')).toBeVisible()
+  })
+
+  test('网址含小写 wm01：弹层标为已选，移除后更新网址', async ({ page }) => {
+    const calls = await mockWealth(page)
+    await page.goto('/?compare=wm01,WM05,WM06')
+    const sheet = await openPicker(page)
+    await expect(sheet.getByRole('checkbox', { name: /活钱宝/ })).toBeChecked()
+    await sheet.getByRole('button', { name: '关闭' }).click()
+
+    const overview = comparePage(page).getByRole('region', { name: '对比概览' })
+    await overview.getByRole('button', { name: /移除.*活钱宝/ }).click()
+    await expect.poll(() => compareParam(page)).toBe('WM05,WM06')
+    await expect.poll(() => calls.compare.at(-1)?.join(',')).toBe('WM05,WM06')
+    await expect(overview.getByText('活钱宝', { exact: true })).toHaveCount(0)
+  })
+
+  test('添加产品：「只看我能买的」排除停售，关闭筛选后仍可加入对比', async ({ page }) => {
+    await mockWealth(page)
+    const products = structuredClone(productsFx.ok)
+    products.items.find((p) => p.code === 'WM02').on_sale = false
+    await page.route(/\/api\/wealth\/products(\?.*)?$/, (route) => route.fulfill({ json: products }))
+    await page.goto('/?compare=WM01,WM05')
+    const sheet = await openPicker(page)
+    const offSale = sheet.getByRole('checkbox', { name: /稳盈30天/ })
+    const mine = sheet.getByRole('button', { name: '只看我能买的' })
+    await expect(offSale).toBeVisible()
+
+    await mine.click()
+    await expect(offSale).toHaveCount(0)
+    await expect(sheet.getByRole('checkbox', { name: /科技成长股票/ })).toHaveCount(0)
+    await expect(sheet.getByRole('checkbox', { name: /活钱宝/ })).toBeVisible()
+
+    await mine.click()
+    await offSale.click()
+    await expect(offSale).toBeChecked()
+    await sheet.getByRole('button', { name: '完成' }).click()
+    await expect.poll(() => compareParam(page)).toBe('WM01,WM05,WM02')
   })
 
   test('添加产品：搜索「黄金」无结果，清空后恢复列表', async ({ page }) => {

@@ -27,7 +27,7 @@ from ..core_mock import wealth as wm
 from ..core_mock.ledger import LedgerError, post
 from ..models import Account, ChatSession, PendingAction, RiskProfile, Transaction, WealthHolding, WealthProduct
 from ..money import fmt_yuan, parse_amount
-from ..nlu import amounts_in, card_amount_text, ordinal_mentions, strip_ordinal
+from ..nlu import amounts_in, card_amount_text, ordinal_mentions, rule_intent, strip_ordinal
 from ..policy import PolicyContext, Risk, load_rules
 from . import ToolContext, ToolResult, bank_tool
 
@@ -90,6 +90,47 @@ def _clean(db: Session, text: str) -> str:
 
 def amount_text_in(db: Session, text: str) -> str | None:
     return card_amount_text(_clean(db, text))
+
+
+_SUBSCRIBE_VERB = re.compile(r"申购|认购|购买|买入?|投资(?!者)|投(?!资|诉)")
+_CLAUSE_BREAK = re.compile(r"[，,。；;!?！？\n]")
+_ALTERNATIVE = re.compile(r"或|还是|改成|改为|换成")
+
+
+def _subscription_amount_in(db: Session, text: str) -> str | None:
+    """只取申购动词所带的金额、紧邻的金额补语，或追问/卡片上的单独金额。"""
+    clean = _clean(db, text)
+    # 保留千分位的数值，避免把两个金额分句拼成一个数字。
+    clean = re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d)", lambda m: m[0].replace(",", ""), clean)
+    clauses = _CLAUSE_BREAK.split(clean)
+    purchases = [(i, verb) for i, clause in enumerate(clauses) for verb in _SUBSCRIBE_VERB.finditer(clause)]
+    if not purchases:
+        candidates = [part.strip() for part in clauses if part.strip()]
+    else:
+        if len(purchases) != 1:
+            return None
+        i, verb = purchases[0]
+        before, after = clauses[i][:verb.start()].strip(), clauses[i][verb.end():].strip()
+        # 「用5000元买活钱宝」和「买活钱宝，5000元」都明确指定了金额。
+        before = re.split(r"用|拿出?|花|把", before)[-1].removesuffix("来").removesuffix("去").strip()
+        candidates = [before] if parse_amount(before) is not None else []
+        if after:
+            candidates.append(after.removesuffix("的").strip())
+        for clause in clauses[i + 1:]:
+            value = clause.strip()
+            if not value:
+                continue
+            if _ALTERNATIVE.match(value):
+                return None
+            if parse_amount(value) is None:
+                break
+            candidates.append(value)
+
+    if len(candidates) != 1:
+        return None
+    candidate = candidates[0]
+    # 产品名可能原本隔开了两个数，去掉名字后也不能把它们合成新金额。
+    return candidate if parse_amount(candidate) in amounts_in(candidate) else None
 
 
 def _amount_from_user(db: Session, fen: int, texts: list[str]) -> bool:
@@ -336,19 +377,16 @@ def resume_after_assess(db: Session, action: PendingAction) -> list[dict]:
     if not resume or resume.get("action_id") != action.id:
         return []
     _pop_resume(session)
-    try:
-        age = now() - datetime.fromisoformat(resume["at"])
-    except (KeyError, TypeError, ValueError):
-        return []
-    if not timedelta(0) <= age <= timedelta(minutes=30):
+    if not _within_wealth_timeout(resume):
         return []
     product = db.get(WealthProduct, resume["code"])
     if product is None:
         return []
     ctx = ToolContext(db=db, user_id=action.user_id, session=session, trace_id=action.trace_id,
                       user_texts=[resume["user_text"]], channel="app")
-    # 历史暂存也可能是整数，统一交给 subscribe_flow 在解析前规范化。
-    result = subscribe_flow(ctx, product.name, resume.get("amount_text"), pick_confirmed=True)
+    # 旧会话可能暂存了工资等其他金额，按原申购分句重新核对。
+    amount_text = _subscription_amount_in(db, resume["user_text"])
+    result = subscribe_flow(ctx, product.name, amount_text, pick_confirmed=True)
     audit.record(db, action.trace_id, "wealth_subscribe_resumed",
                  {"action_id": action.id, "product": product.code, "status": result.data.get("status")}, action.session_id)
     if result.card:
@@ -390,6 +428,7 @@ def assess_save(db: Session, args: dict, *, idempotency_key: str, user_id: int) 
 
 # ---------- F-WM-02 推荐 ----------
 
+_NEGATED_STEADY = re.compile(r"(?:不要|别|不想|不用)(?:太过?|那么|这么|过于|特别|很)?(?:保守|偏稳|稳妥|稳一点|稳|低风险)")
 _STEADY_PREFERENCE = re.compile(r"稳一点|稳妥|保守|不想亏|不能亏|怕亏|低风险|风险低一点|偏稳")
 _STEADY_RISK_LIMIT = 2
 _RECOMMEND_PURPOSE = re.compile(r"应急|买房|学费|养老|旅游")
@@ -464,7 +503,7 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
     horizon = horizon_days(horizon_text)
     latest_text = ctx.user_texts[0] if ctx.user_texts else ""
     preference_text = f"{latest_text}\n{horizon_text or ''}"
-    prefers_steady = bool(_STEADY_PREFERENCE.search(preference_text))
+    prefers_steady = bool(_STEADY_PREFERENCE.search(_NEGATED_STEADY.sub("", latest_text)))
     risk_limit = min(profile.level, _STEADY_RISK_LIMIT) if prefers_steady else profile.level
     purpose_match = _RECOMMEND_PURPOSE.search(preference_text)
     purpose = purpose_match.group() if purpose_match else ""
@@ -629,18 +668,22 @@ def _compare_conclusion(ps: list[WealthProduct]) -> str:
 def compare(ctx: ToolContext, products_text: str) -> ToolResult:
     if (r := _pick_confirm(ctx, products_text, "compare")) is not None:  # 序号指代先出产品确认卡（REQ-0004 决定 7）
         return r
+    matches = find_products(ctx.db, products_text)
+    return _compare_products(ctx, matches[:4], len(matches))
+
+
+def _compare_products(ctx: ToolContext, matches: list[WealthProduct], requested_count: int) -> ToolResult:
     db = ctx.db
-    matches = find_products(db, products_text)
     if len(matches) < 2:
         names = "、".join(p.name for p in _products(db))
         return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。",
                            "products": names})
-    data = compare_data(db, ctx.user_id, matches[:4], include_trend=True)
+    data = compare_data(db, ctx.user_id, matches, include_trend=True)
     views = data["products"]
     names = [v["name"] for v in views]
     reply = f"已对比{'、'.join(names)}，各项指标见对比卡。没有绝对的好坏，取决于这笔钱多久要用、能承受多大波动。"
-    if len(matches) > 4:
-        reply = f"你提到了 {len(matches)} 款，只对比了前 4 款。" + reply
+    if requested_count > 4:
+        reply = f"你提到了 {requested_count} 款，只对比了前 4 款。" + reply
     card_keys = ("codes", "rows", "audience", "conclusion", "profile", "trend", "disclaimer", "source", "as_of")
     card = scrub({**{key: data[key] for key in card_keys}, "type": "wealth_compare", "products": names,
                   "short": [v["short"] for v in views], "reply": reply})
@@ -717,11 +760,39 @@ def _picked_by_ordinal(ctx: ToolContext, i: int) -> WealthProduct | ToolResult:
     return product
 
 
+def _within_wealth_timeout(pending: dict) -> bool:
+    try:
+        return timedelta(0) <= now() - datetime.fromisoformat(pending["at"]) <= timedelta(minutes=30)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _expired_pick() -> ToolResult:
+    return ToolResult({"status": "expired"}, notice_card("这个选项已经失效，请重新说一下要做什么。", "warning"))
+
+
 def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None = None) -> ToolResult | None:
     """序号指代产品（「第一个和第二个哪个好」「买第一个，1万」）：按最近一张推荐卡解析，暂存后返回产品确认卡。
     没说序号、申购时已经点名了产品、对比凑不够两款时返回 None，照原流程处理。"""
+    state = ctx.session.state or {}
+    pending = state.get("wealth_pick_pending")
+    named = _named_mentions(ctx.db, text)
     ordinals = ordinal_mentions(text)
-    if not ordinals or (op == "subscribe" and find_products(ctx.db, text)):
+    user_text = ctx.user_texts[0] if ctx.user_texts else ""
+    at = now().isoformat()
+    replay = (pending and pending.get("op") == op and not named and not ordinals
+              and not state.get("pending_question") and rule_intent(text).intent == "unknown")
+    if pending:
+        ctx.session.state = {k: v for k, v in state.items() if k != "wealth_pick_pending"}
+    if replay:
+        if not _within_wealth_timeout(pending):
+            return _expired_pick()
+        at, user_text = pending["at"], pending["user_text"]
+        ordinals = ordinal_mentions(user_text)
+        named = _named_mentions(ctx.db, user_text)
+        if op == "subscribe":
+            amount_text = _subscription_amount_in(ctx.db, user_text)
+    if not ordinals or (op == "subscribe" and named):
         return None
     mentions = []
     for pos, label, index in ordinals if op == "compare" else ordinals[:1]:
@@ -730,21 +801,26 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
             return product
         mentions.append((pos, product, f"{label}是{product.name}"))
     if op == "compare":
-        mentions.extend((pos, p, p.name) for pos, p in _named_mentions(ctx.db, text))
+        mentions.extend((pos, p, p.name) for pos, p in named)
 
     picks = {}
     for _, p, label in sorted(mentions, key=lambda m: m[0]):
         picks.setdefault(p.code, (p, label))
-        if len(picks) == 4:
-            break
+
     if op == "compare" and len(picks) < 2:
         return None
 
-    codes = list(picks)
-    views = [_product_view(p) for p, _ in picks.values()]
+    requested_count = len(picks)
+    selected = list(picks.values())[:4]
+    codes = [p.code for p, _ in selected]
+    if replay and pending["codes"] != codes:
+        return _expired_pick()
+    views = [_product_view(p) for p, _ in selected]
     names = [view["name"] for view in views]
     question = "你说的是这几款吗？" if op == "compare" else "你要买的是这款吗？"
-    question += "，".join(label for _, label in picks.values()) + "。"
+    question += "，".join(label for _, label in selected) + "。"
+    if requested_count > 4:
+        question += f"你提到了 {requested_count} 款，本次只对比前 4 款。"
     label = "是这几款，开始对比" if op == "compare" else f"是这款，买{names[0]}"
     if amount_text and (amount := parse_amount(amount_text)) is not None:
         label += f" {fmt_yuan(amount)} 元"
@@ -755,8 +831,8 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
         {"label": "不是，我重新说", "selection": {"type": "wealth_pick_confirm", "op": "cancel", "pid": pid}},
     ])
     ctx.session.state = {**(ctx.session.state or {}), "wealth_pick_pending": {
-        "op": op, "codes": codes, "amount_text": amount_text, "user_text": ctx.user_texts[0] if ctx.user_texts else "",
-        "at": now().isoformat(), "pid": pid,
+        "op": op, "codes": codes, "amount_text": amount_text, "user_text": user_text,
+        "at": at, "pid": pid, "requested_count": requested_count,
     }}
     return ToolResult({"status": "need_pick_confirm", "products": names,
                        "note": "产品确认卡已展示，等用户在卡上确认，不要自己继续对比或申购"}, scrub(card))
@@ -799,8 +875,12 @@ def subscribe_flow(ctx: ToolContext, product_text: str, amount_text: str | int |
     """申购提议的主体。pick_confirmed=True：产品已经由用户在产品确认卡上确认，或是测评后系统接回，不再出产品确认卡。"""
     db = ctx.db
     amount_text = str(amount_text).strip() if amount_text not in (None, "") else None
-    if not pick_confirmed and (r := _pick_confirm(ctx, product_text, "subscribe", amount_text)) is not None:
-        return r
+    user_text = ctx.user_texts[0] if ctx.user_texts else ""
+    bound_amount = _subscription_amount_in(db, user_text)
+    if not pick_confirmed:
+        r = _pick_confirm(ctx, product_text, "subscribe", bound_amount)
+        if r is not None:
+            return r
     picked = _pick_product(ctx, product_text)
     if isinstance(picked, ToolResult):
         return picked
@@ -808,9 +888,10 @@ def subscribe_flow(ctx: ToolContext, product_text: str, amount_text: str | int |
     profile = latest_profile(db, ctx.user_id)
     if not _valid(profile):
         quiz = _quiz(ctx, suitability_problem(p, profile))
-        user_text = ctx.user_texts[0] if ctx.user_texts else ""
+        if not bound_amount or parse_amount(amount_text or "") != parse_amount(bound_amount):
+            amount_text = bound_amount
         ctx.session.state = {**ctx.session.state, "wealth_resume": {
-            "code": p.code, "amount_text": amount_text or amount_text_in(db, user_text), "user_text": user_text,
+            "code": p.code, "amount_text": amount_text, "user_text": user_text,
             "qid": ctx.session.state["risk_quiz"], "at": now().isoformat(),
         }}
         return quiz
@@ -824,7 +905,7 @@ def subscribe_flow(ctx: ToolContext, product_text: str, amount_text: str | int |
         return ToolResult({"status": "need_amount", "product": p.name,
                            "ask": f"买多少？{p.name}起购 {fmt_yuan(p.min_purchase_fen)} 元。"})
     _set_question(ctx, None)
-    if not _amount_from_user(db, amount, ctx.user_texts[:1] if pick_confirmed else ctx.user_texts):
+    if amount != parse_amount(bound_amount or ""):
         return ToolResult({"status": "amount_not_from_user", "message": "金额必须来自用户原话，请向用户确认金额"},
                           notice_card("请再说一下要买多少。", "warning"))
     acct = _debit(db, ctx.user_id)
@@ -1070,7 +1151,7 @@ def rule_turn(ctx: ToolContext, intent, text: str) -> str | None:
             case "holdings":
                 r = holdings(ctx)
             case "subscribe":
-                r = propose_subscribe(ctx, text, amount_text_in(db, text))
+                r = propose_subscribe(ctx, text, _subscription_amount_in(db, text))
             case "redeem":
                 r = propose_redeem(ctx, text, amount_text_in(db, text), redeem_all=bool(_ALL.search(text)))
             case _:
@@ -1107,24 +1188,23 @@ def pick_confirm_turn(ctx: ToolContext, selection: dict) -> str:
     ctx.db.refresh(ctx.session, ["state"], with_for_update=True)
     state = dict(ctx.session.state or {})
     pending = state.get("wealth_pick_pending")
-    expired = notice_card("这个选项已经失效，请重新说一下要做什么。", "warning")
     if not pending or not pending.get("pid") or selection.get("pid") != pending["pid"]:
-        return _rule_text(ctx, ToolResult({}, expired))
+        return _rule_text(ctx, _expired_pick())
     del state["wealth_pick_pending"]
     ctx.session.state = state
-    if now() - datetime.fromisoformat(pending["at"]) > timedelta(minutes=30):
-        return _rule_text(ctx, ToolResult({}, expired))
+    if not _within_wealth_timeout(pending):
+        return _rule_text(ctx, _expired_pick())
     op = selection.get("op")
     if op == "cancel":
         msg = "好的，请直接说产品名，比如「活钱宝和稳盈30天哪个好」或「买稳盈30天 1万」。"
         return _rule_text(ctx, ToolResult({}, notice_card(msg)))
     if op != pending["op"] or selection.get("codes") != pending["codes"]:
-        return _rule_text(ctx, ToolResult({}, expired))
+        return _rule_text(ctx, _expired_pick())
     products = [ctx.db.get(WealthProduct, code) for code in pending["codes"]]
     if any(p is None for p in products):
-        return _rule_text(ctx, ToolResult({}, expired))
+        return _rule_text(ctx, _expired_pick())
     if op == "compare":
-        return _rule_text(ctx, compare(ctx, "、".join(p.name for p in products)))
+        return _rule_text(ctx, _compare_products(ctx, products, pending.get("requested_count", len(products))))
     ctx.user_texts = [pending["user_text"], *ctx.user_texts]
     return _rule_text(ctx, subscribe_flow(ctx, products[0].name, pending["amount_text"], pick_confirmed=True))
 
@@ -1137,8 +1217,7 @@ def buy_from_card(ctx: ToolContext, selection: dict) -> str:
         ctx.cards.append(notice_card("没有找到这款产品，请重新打开推荐列表。", "warning"))
         return "没有找到这款产品，请重新打开推荐列表。"
     amount_text = str(selection.get("amount_text") or "").strip()[:20] or None
-    if amount_text:
-        ctx.user_texts = [amount_text, *ctx.user_texts]
+    ctx.user_texts = [amount_text] if amount_text else []
     return _rule_text(ctx, propose_subscribe(ctx, p.name, amount_text))
 
 

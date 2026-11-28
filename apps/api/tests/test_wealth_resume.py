@@ -6,7 +6,7 @@ from sqlalchemy import select
 from app import clock
 from app.config import get_settings
 from app.db import new_session
-from app.models import ChatSession, PendingAction
+from app.models import ChatSession, LimitCounter, PendingAction
 
 from .conftest import confirm, say, text, tool
 from .helpers import events, pass_auth
@@ -172,3 +172,47 @@ def test_abandoning_old_assessment_preserves_new_unsubmitted_resume(client, stat
     purchase, = save(client, sid, new_qid)
     assert purchase["type"] == "confirm" and purchase["fields"]["product"] == "WM01"
     assert purchase["amount"] == "20,000.00"
+
+
+@pytest.mark.parametrize("phrase,expected", [
+    ("工资1万，买活钱宝5000元", "5,000.00"),
+    ("工资1万，买活钱宝", None),
+    ("买活钱宝5000元或8000元", None),
+    ("买活钱宝，工资1万", None),
+    ("买一万活钱宝5000元", None),
+    ("工资1万，拿5,000.50元买活钱宝", "5,000.50"),
+])
+def test_resume_only_uses_purchase_clause_amount(client, phrase, expected):
+    sid, qid = quiz(client, phrase)
+    assert subscriptions(sid) == []
+    card, = save(client, sid, qid)
+    if expected:
+        assert card["type"] == "confirm" and card["amount"] == expected
+        assert card["fields"]["product"] == "WM01"
+    else:
+        assert card["type"] == "notice" and card["text"].startswith("买多少？")
+        assert subscriptions(sid) == []
+        with new_session() as db:
+            assert not any(db.scalars(select(LimitCounter.reserved_fen)))
+
+
+def test_resume_rechecks_model_and_historical_amount_against_purchase_clause(llm_client, fake):
+    fake(tool("wealth_subscribe_propose", product_text="活钱宝", amount_text="1万"), text(""))
+    sid, qid = quiz(llm_client, "工资1万，买活钱宝5000元")
+    assert resume_state(sid)["amount_text"] == "5000元"
+    with new_session() as db:
+        session = db.get(ChatSession, sid)
+        legacy = {**session.state["wealth_resume"], "amount_text": "1万"}
+        session.state = {**session.state, "wealth_resume": legacy}
+        db.commit()
+    card, = save(llm_client, sid, qid)
+    assert card["type"] == "confirm" and card["amount"] == "5,000.00"
+
+
+def test_empty_buy_card_cannot_reuse_previous_message_amount(client):
+    sid, _ = quiz(client, "买稳盈30天1万")
+    result = say(client, "", sid, selection={"type": "wealth_buy", "code": "WM01"})
+    qid = only(result)["qid"]
+    card, = save(client, sid, qid)
+    assert card["type"] == "notice" and card["text"].startswith("买多少？")
+    assert subscriptions(sid) == []

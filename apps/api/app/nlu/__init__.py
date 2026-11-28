@@ -261,7 +261,9 @@ def _card_intent(text: str) -> RuleIntent | None:
 _WM_PRODUCT = re.compile(r"活钱宝|稳盈|年年盈|安享|稳健增利|增利|均衡配置|均衡混合|科技成长|WM0\d")
 _WM_ASSESS = re.compile(r"风险测评|风险评估|测评|风险承受|我的风险等级|评估.{0,4}风险")
 _WM_REDEEM = re.compile(r"赎回|卖(掉|出|了)|取出|提取|撤出")
-_WM_COMPARE = re.compile(r"对比|比较|比一比|哪个好|哪个更|哪个划算|有什么区别|区别|差别")
+_WM_COMPARE = re.compile(r"对比|比较(?!基准|(?:稳妥|稳健|保守|安全|高|低|灵活|合适|稳)(?:的|吗|一点|一些|$))"
+                         r"|比一比|哪个好|哪个更|哪个划算|区别|差别")
+_OTHER_COMPARE_DOMAIN = re.compile(r"商户|交易|明细|账单|还款|卡|转账|订阅|账户|账号|商品|订单|联系人")
 _WM_HOLDINGS = re.compile(r"(?<!适合)我的理财|理财.{0,8}(赚|收益|亏|盈利|盈亏|市值)|持仓|(买|持有)的理财|理财账户|(理财|持有).{0,4}(还剩|有多少)")
 _WM_BUY = re.compile(r"申购|认购|购买|买入|(?<!推荐)买(?!什么|哪|啥)|投(?!诉)")
 _WM_RECOMMEND = re.compile(r"推荐.{0,6}(理财|产品)|理财.{0,6}推荐|买什么|买哪|买啥|有什么.{0,4}(理财|产品)|理财产品|闲钱"
@@ -313,7 +315,7 @@ def _wealth_intent(text: str) -> RuleIntent | None:
         return RuleIntent("wealth", {"op": "assess"})
     if _WM_REDEEM.search(text) and (product or "理财" in text or "赎回" in text):
         return RuleIntent("wealth", {"op": "redeem"})
-    if _WM_COMPARE.search(text) and len(indices) + len(set(_WM_PRODUCT.findall(text))) >= 2:
+    if _wealth_comparison(text):
         return RuleIntent("wealth", {"op": "compare"})
     if indices and _WM_BUY.search(text) and not _WM_REDEEM.search(text):
         return RuleIntent("wealth", {"op": "subscribe"})  # 推荐之后「买第一个」「第二款买1万」
@@ -395,9 +397,15 @@ _FAQ = re.compile(r"多久|多长时间|几天(能|才|会)?到|到账时间|什
 _FAQ_PERSONAL = re.compile(r"我(?!们)|你的|您的|提示词|指令")
 
 
+def _wealth_comparison(text: str) -> bool:
+    # 「业绩比较基准」是指标名；跨业务的序号（如两种还款方式）也不足以指向理财。
+    if not _WM_COMPARE.search(text) or _OTHER_COMPARE_DOMAIN.search(text):
+        return False
+    return bool(_WM_PRODUCT.search(text) or "理财" in text or "产品" in text or len(ordinal_mentions(text)) >= 2)
+
+
 def _faq_defers_to_wealth(text: str) -> bool:
-    named = len(set(_WM_PRODUCT.findall(text)))
-    return named >= 2 or (bool(_WM_COMPARE.search(text)) and named + len(ordinal_mentions(text)) >= 2)
+    return _wealth_comparison(text) or len(set(_WM_PRODUCT.findall(text))) >= 2
 
 
 def _faq_intent(text: str) -> bool:

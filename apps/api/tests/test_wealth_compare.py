@@ -182,7 +182,7 @@ def test_five_products_keep_first_four_mentions(client):
 
 
 def test_compare_asks_for_distinct_products(client):
-    # 规则入口需要两个产品词，别名和代码同时出现可进入对比，再由 find_products 归为一款。
+    # 别名和代码指向同一款，仍要追问另一款。
     result = say(client, "帮我对比一下活钱宝和 WM01")
     assert not result["cards"]
     assert "要对比哪两款产品" in result["reply"]["text"]
@@ -304,3 +304,33 @@ def test_compare_without_products_asks_via_model(llm_client, fake):
     fake(tool("wealth_compare", products_text="理财产品"), text("要对比哪两款产品？"))
     r = say(llm_client, "帮我对比一下")
     assert not any(c["type"] == "wealth_compare" for c in r["cards"])
+
+
+@pytest.mark.parametrize("phrase", ["帮我对比一下理财产品", "帮我比较活钱宝", "理财产品哪个好", "理财产品有什么区别"])
+def test_explicit_wealth_compare_asks_for_products_without_assessment(client, phrase):
+    result = say(client, phrase)
+    assert result["cards"] == [] and "要对比哪两款产品" in result["reply"]["text"]
+
+
+@pytest.mark.parametrize("preference", ["不要太保守", "别那么保守", "不想偏稳", "不用太稳妥"])
+def test_negated_steady_preference_preserves_assessed_limit(client, preference):
+    set_profile(4)
+    card = recommend_card(say(client, "推荐理财，" + preference))
+    assert "偏稳" not in card["condition"]
+    assert 2 < max(item["risk_n"] for item in card["items"]) <= 4
+    assert all("你希望偏稳" not in item["reason"] for item in card["filtered"])
+
+
+def test_explicit_empty_comparison_supersedes_unconfirmed_pick(client):
+    set_profile(4)
+    sid = say(client, "推荐理财")["session_id"]
+    old = only(say(client, "第一个和第二个哪个好", sid))["options"][0]["selection"]
+    result = say(client, "帮我对比一下理财产品", sid)
+    assert result["cards"] == [] and "要对比哪两款产品" in result["reply"]["text"]
+    assert "失效" in only(say(client, "", sid, selection=old))["text"]
+
+
+def test_comparative_adverb_in_recommendation_keeps_recommend_intent(client):
+    set_profile(4)
+    assert only(say(client, "推荐比较稳妥的理财产品"))["type"] == "wealth_recommend"
+    assert only(say(client, "比较稳健增利和活钱宝"))["codes"] == ["WM05", "WM01"]

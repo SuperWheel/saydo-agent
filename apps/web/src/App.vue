@@ -74,11 +74,15 @@ async function onEntered() {
 // 对比页（REQ-0004，设计规范 §6）：只通过网址驱动。?compare=WM01,WM05 打开，?compare= 打开空对比页，没有参数就关闭。
 // 对话卡、推荐卡、快捷语都是 pushState 改网址后派发 popstate，这里统一监听；刷新后按网址恢复。
 // compareCodes：null = 对比页关闭，数组 = 打开（空数组 = 空对比页）
+function normalizeCompareCodes(codes) {
+  const normalized = codes.map((c) => c.trim().toUpperCase()).filter(Boolean)
+  return [...new Set(normalized)].slice(0, 4)
+}
+
 function readCompare() {
   const sp = new URLSearchParams(location.search)
   if (!sp.has('compare')) return null
-  const codes = (sp.get('compare') || '').split(',').map((c) => c.trim()).filter(Boolean)
-  return [...new Set(codes)].slice(0, 4)
+  return normalizeCompareCodes(sp.get('compare').split(','))
 }
 const compareCodes = ref(readCompare())
 let comparePushed = false // 本次会话里由 pushState 打开的：返回时用 history.back()；刷新或直接打开的网址用 replaceState 去掉参数
@@ -119,7 +123,7 @@ function onPopState() {
 function compareUrl(codes) {
   const u = new URL(location.href)
   if (codes === null) u.searchParams.delete('compare')
-  else u.searchParams.set('compare', codes.join(','))
+  else u.searchParams.set('compare', normalizeCompareCodes(codes).join(','))
   return u
 }
 
@@ -130,7 +134,7 @@ function openCompare(codes = []) {
 
 function onCompareCodes(codes) {
   history.replaceState(history.state, '', compareUrl(codes))
-  setCompare([...codes])
+  setCompare(readCompare())
 }
 
 function closeCompare() {

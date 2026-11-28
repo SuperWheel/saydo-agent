@@ -8,8 +8,8 @@ from app.db import new_session
 from app.models import ChatSession, PendingAction
 from app.nlu import ordinal_indices, rule_intent
 
-from .conftest import say, tool
-from .test_wealth import assess, only, recommend_items, strings
+from .conftest import say, text, tool
+from .test_wealth import assess, only, recommend_items, set_profile, strings
 
 
 @pytest.fixture
@@ -296,3 +296,99 @@ def test_pick_confirmed_subscribe_resumes_after_assessment(client, recommended):
     purchase, = out["extra_cards"]
     assert purchase["type"] == "confirm" and purchase["amount"] == "10,000.00"
     assert purchase["fields"]["product"] == items[0]["code"]
+
+
+def test_named_purchase_amount_answer_supersedes_old_pick(llm_client, fake):
+    sid = assess(llm_client)
+    items = recommend_items(llm_client, sid)
+    fake(tool("wealth_subscribe_propose", product_text=items[0]["name"], amount_text="1万"))
+    old = only(say(llm_client, "买第一个，1万", sid))["options"][0]["selection"]
+    fake(tool("wealth_subscribe_propose", product_text="活钱宝"), text("买多少？"))
+    assert "买多少" in say(llm_client, "买活钱宝", sid)["reply"]["text"]
+    fake(tool("wealth_subscribe_propose", product_text="活钱宝", amount_text="2万"))
+    proposal = only(say(llm_client, "2万", sid))
+    assert proposal["type"] == "confirm" and proposal["fields"]["product"] == "WM01"
+    assert proposal["amount"] == "20,000.00"
+    assert_expired(say(llm_client, "", sid, selection=old))
+
+
+def test_named_compare_invalidates_old_purchase_pick(client, recommended):
+    sid, _ = recommended
+    old = only(say(client, "买第一个，1万", sid))["options"][0]["selection"]
+    assert only(say(client, "活钱宝和稳盈30天哪个好", sid))["type"] == "wealth_compare"
+    assert_expired(say(client, "", sid, selection=old))
+    assert proposal_count() == 0
+
+
+@pytest.mark.parametrize("minutes", [29, 31])
+def test_continue_uses_original_pick_deadline(llm_client, fake, minutes):
+    sid = assess(llm_client)
+    items = recommend_items(llm_client, sid)
+    call = tool("wealth_subscribe_propose", product_text=items[0]["name"], amount_text="1万")
+    fake(call)
+    old = only(say(llm_client, "买第一个，1万", sid))["options"][0]["selection"]
+    travel(timedelta(minutes=minutes))
+    fake(call)
+    replay = say(llm_client, "继续", sid)
+    if minutes == 29:
+        current = only(replay)["options"][0]["selection"]
+        assert old["pid"] != current["pid"]
+        travel(timedelta(minutes=2))
+        assert_expired(say(llm_client, "", sid, selection=current))
+    else:
+        assert_expired(replay)
+    with new_session() as db:
+        assert "wealth_pick_pending" not in db.get(ChatSession, sid).state
+    assert proposal_count() == 0
+
+
+@pytest.mark.parametrize("phrase,expected", [
+    ("比较第一个和第二个商户的交易明细", "bill_query"),
+    ("第一种和第二种还款方式有什么区别", "faq"),
+    ("第一种和第二种转账方式有什么区别", "faq"),
+    ("比较第一个和第二个账单", "bill_query"),
+    ("比较第一个和第二个订阅", "sub"),
+    ("第一种和第二种银行卡有什么区别", "faq"),
+])
+def test_other_domain_comparisons_match_main(phrase, expected):
+    # 来自 main (2884f3b) 的 rule_intent 实际输出。
+    assert rule_intent(phrase).intent == expected
+
+
+def test_mixed_comparison_carries_distinct_count_through_confirmation(client):
+    set_profile(4)
+    sid = say(client, "推荐理财")["session_id"]
+    pick = only(say(client, "第一个和WM01、WM02、WM03、WM04、WM01对比一下", sid))
+    selected = pick["options"][0]["selection"]
+    assert selected["codes"] == ["WM06", "WM01", "WM02", "WM03"]
+    assert "5 款" in pick["question"] and "前 4 款" in pick["question"]
+    result = say(client, "", sid, selection=selected)
+    card = only(result)
+    assert card["codes"] == selected["codes"]
+    assert "提到了 5 款，只对比了前 4 款" in card["reply"] == result["reply"]["text"]
+
+
+def test_amount_question_wins_when_legacy_session_also_has_pick(llm_client, fake):
+    sid = assess(llm_client)
+    items = recommend_items(llm_client, sid)
+    fake(tool("wealth_subscribe_propose", product_text=items[0]["name"], amount_text="1万"))
+    only(say(llm_client, "买第一个，1万", sid))
+    with new_session() as db:
+        session = db.get(ChatSession, sid)
+        session.state = {**session.state, "pending_question": {"kind": "wealth", "op": "subscribe", "code": "WM01"}}
+        db.commit()
+    fake(tool("wealth_subscribe_propose", product_text=items[0]["name"], amount_text="2万"))
+    card = only(say(llm_client, "2万", sid))
+    assert card["type"] == "confirm" and card["fields"]["product"] == "WM01"
+    assert card["amount"] == "20,000.00"
+
+
+def test_named_request_invalidates_pick_before_model_reply(llm_client, fake):
+    sid = assess(llm_client)
+    items = recommend_items(llm_client, sid)
+    fake(tool("wealth_subscribe_propose", product_text=items[0]["name"], amount_text="1万"))
+    old = only(say(llm_client, "买第一个，1万", sid))["options"][0]["selection"]
+    fake(text("买多少？"))
+    assert say(llm_client, "买活钱宝", sid)["reply"]["text"] == "买多少？"
+    assert_expired(say(llm_client, "", sid, selection=old))
+    assert proposal_count() == 0

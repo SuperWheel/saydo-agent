@@ -2,7 +2,7 @@
 // 添加对比产品（设计规范 §6.4、§9「选择列表无结果」）：底部弹层，高 90%。
 // 头部固定（标题、关闭、搜索、筛选条），列表单独滚动，底栏固定「已选 N 款 + 完成」。
 // 打开时把 selected 复制成本地已选；点「完成」才把结果交回（原有顺序不变，新选的按点选先后追加），关闭按钮不提交。
-// 产品列表取自 GET /wealth/products，搜索和筛选都在前端做；「只看我能买的」只看后端给的 fit.ok。
+// 产品列表取自 GET /wealth/products；「只看我能买的」按在售状态和风险匹配结果筛选。
 import { computed, nextTick, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../api'
@@ -76,7 +76,7 @@ function matches(p, t) {
 
 const list = computed(() => items.value.filter((p) => {
   if (query.value && !matches(p, query.value)) return false
-  if (mine.value && p.fit?.ok !== true) return false
+  if (mine.value && (p.on_sale !== true || p.fit?.ok !== true)) return false
   return KEYS.every((k) => !picked.value[k].length || picked.value[k].some((v) => FILTERS.value[k].test(p, v)))
 }))
 
