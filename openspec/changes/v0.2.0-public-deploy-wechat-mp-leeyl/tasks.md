@@ -74,9 +74,20 @@
   - 证据（审查修复）：Caddy 全局运行时日志与访问日志同一过滤；停掉假后端触发 502 实测 → 两路日志都无请求头，`/l/`、`/api/link/` 令牌与整段查询串（公众号签名参数、openid、`/?r=`）记为 REDACTED，敏感值命中 0 次；`caddy validate` → Valid configuration
   - 证据（审查修复）：样例新增 `SESSION_SECRET`，install.sh 对空值或占位符生成随机值且不显示；实测 → 首次复制生成两项、缺失时补写、已有真实值不变、与 `APP_SECRET` 相同被拒、输出不含密钥值；README 恢复步骤改为轮换 `SESSION_SECRET`
   - 证据：`systemd-analyze verify deploy/saydo-api.service` → 未执行（macOS 无 systemd，本机也没有 Docker），服务文件在 5.3 部署时由服务器验证
-- [ ] 5.2 配置 `saydo.leeyl.de` 解析到新加坡华为云，Caddy 签发证书，HTTP 跳转 HTTPS；只开放 22、80、443（未执行：需要用户授权登录服务器部署）
-- [ ] 5.3 部署后端与前端构建产物，外网 `curl` 验证首页 200、`/dev/seed` 404、`/admin` 未带口令 401（未执行：需要用户授权登录服务器部署）
-- [ ] 5.4 杀进程与重启服务器各验证一次自动恢复，企业微信「查余额」仍能回复；记录一轮模型对话的实测耗时（未执行：需要用户授权登录服务器部署）
+- [x] 5.2 配置 `saydo.leeyl.de` 解析到新加坡华为云，Caddy 签发证书，HTTP 跳转 HTTPS；只开放 22、80、443
+  - 证据（2026-11-28）：Cloudflare 新增 A 记录 `saydo` → 111.91.21.250，仅 DNS（不走代理），DoH 查询返回该地址
+  - 证据：华为云 Flexus L 实例安全组 `sg-default-smb` 入方向新增「允许 IPv4 TCP 80,443 源 0.0.0.0/0」；新增后公网入方向共两条：TCP 22 与 TCP 80,443，IPv6 全部拒绝，其余两条只允许同安全组内互通
+  - 证据：放行前服务器 tcpdump 在 80 端口收不到任何包；放行后 `systemctl restart caddy`，日志 06:26:03 UTC `certificate obtained successfully`，签发方 Let's Encrypt
+  - 证据：外网 `curl -v` → `CN=saydo.leeyl.de`，签发方 `Let's Encrypt YE1`，有效期 2026-11-28 至 2027-02-26，`SSL certificate verify ok`；`http://saydo.leeyl.de/` → 308，跳转到 `https://saydo.leeyl.de/`
+- [x] 5.3 部署后端与前端构建产物，外网 `curl` 验证首页 200、`/dev/seed` 404、`/admin` 未带口令 401
+  - 证据（2026-11-28）：以提交 0846cf6 同步到服务器 `/opt/saydo`，执行 `SKIP_WEB_BUILD=1 bash /opt/saydo/deploy/install.sh`；`saydo-api`、`caddy` 均为 active 且开机自启
+  - 证据（部署中修复）：首次启动报 `No module named 'httpx'`（`knowledge/rerank.py` 运行时依赖未声明），在 `apps/api/pyproject.toml` 与 `uv.lock` 补 `httpx>=0.27`（提交 0846cf6）后重装，健康检查正常
+  - 证据：外网 `https://saydo.leeyl.de/` → 200；`/api/health` → `ok: true`、`admin_protected: true`、`demo_mode: true`、`entry_face_required: true`，`llm.ready: false`（服务器尚未填 `DEEPSEEK_API_KEY`）
+  - 证据：外网 `POST /dev/seed` → 404；`/admin/audit` 未带口令 → 401；裸路径 `/admin` → 404（与 deploy/README §5 一致，受保护的是 `/admin/*` 子路由）；`/wx/callback` → 404（公众号未启用）；`/l/abc` → 200 `text/html`（SPA 回退）
+  - 说明：外网请求从本机发出，本机开着系统代理（TUN 假 IP 198.18.0.27），请求经代理出口到达服务器，仍属于外网访问
+- [ ] 5.4 杀进程与重启服务器各验证一次自动恢复，企业微信「查余额」仍能回复；记录一轮模型对话的实测耗时
+  - 证据（2026-11-28）：`kill -9` 主进程 226058 → 4 秒后 `ActiveState=active`、`SubState=running`、新 PID 226914、`NRestarts=1`；外网 `/api/health` 仍为 `ok: true`
+  - 未执行：重启服务器（会同时中断服务器上的 vpn-xray、vpn-cloudflared，待用户同意）；企业微信「查余额」与模型对话耗时需用户先在服务器环境文件填入企业微信凭据和 `DEEPSEEK_API_KEY`
 
 ## 6. PWA 与安卓套壳 〔前端｜3h｜前置 5〕
 - [x] 6.1 网页补 manifest、图标、standalone 显示与安全区样式
