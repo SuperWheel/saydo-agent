@@ -53,14 +53,17 @@ class ImReply:
 HANDOFF_TTL_S = 30 * 60  # 旧转交码的有效期
 
 
-def handoff_link(db: Session, *, user_id: int | None, text: str, channel: str) -> str:
-    token = links.issue(db, purpose="handoff", channel=channel, user_id=user_id, payload={"text": text[:500]})
+def handoff_link(db: Session, *, user_id: int | None, text: str, channel: str, external_id: str | None = None) -> str:
+    """链接记下 IM 账号：打开时核对它仍绑定在同一个用户上，改绑后旧链接作废。"""
+    token = links.issue(db, purpose="handoff", channel=channel, external_id=external_id, user_id=user_id,
+                        payload={"text": text[:500]})
     return links.url(token)
 
 
-def _handoff_reply(db: Session, user_id: int | None, text: str, channel: str, trace_id: str | None = None) -> ImReply:
+def _handoff_reply(db: Session, user_id: int | None, text: str, channel: str, trace_id: str | None = None,
+                   external_id: str | None = None) -> ImReply:
     """文字引导与公众号卡片共用同一个办理链接。"""
-    link = handoff_link(db, user_id=user_id, text=text, channel=channel)
+    link = handoff_link(db, user_id=user_id, text=text, channel=channel, external_id=external_id)
     guide = f"这项操作需要在言行 App 内确认。点开链接（10 分钟内有效，只能打开一次），这句话会自动带进言行 App，核对后点发送：{link}"
     return ImReply(guide, downgraded=True, trace_id=trace_id, link=link)
 
@@ -126,7 +129,7 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
         trace_id = secrets.token_hex(8)
         audit.record(db, trace_id, "channel_downgraded", {"channel": channel, "stage": "intent",
                                                           "text": mask_pii(text)}, b.session_id)
-        reply = _handoff_reply(db, b.user_id, text, channel, trace_id)
+        reply = _handoff_reply(db, b.user_id, text, channel, trace_id, external_id)
         db.commit()
         return reply
 
@@ -145,7 +148,7 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
         audit.record(db, result.trace_id, "channel_downgraded", {
             "channel": channel, "stage": "reply", "cards": other_cards, "cancelled": [a.id for a in actions],
         }, result.session_id)
-        reply = _handoff_reply(db, b.user_id, text, channel, result.trace_id)
+        reply = _handoff_reply(db, b.user_id, text, channel, result.trace_id, external_id)
         db.commit()
         return reply
     db.commit()

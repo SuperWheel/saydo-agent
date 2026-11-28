@@ -187,3 +187,65 @@ def test_mp_requires_explicit_binding_while_wecom_auto_binds(client):
         assert not reply.unbound and "元" in reply.text
         binding = db.scalars(select(ImBinding)).one()
         assert (binding.channel, binding.external_id, binding.user_id) == ("wecom", "staff", 1)
+
+
+def test_rebind_revokes_old_account_links(client):
+    """微信号从账号 1 改绑到 2：1 名下没用掉的办理、结果链接全部作废，不能再兑换。"""
+    with new_session() as db:
+        db.add(ImBinding(channel="wechat_mp", external_id="o_move", user_id=1))
+        db.add(ImBinding(channel="wechat_mp", external_id="o_other", user_id=1))
+        db.add(User(id=2, name="新用户", phone_masked="139****0002"))
+        reply = im_turn(db, channel="wechat_mp", external_id="o_move", text="给我妈转500", auto_bind=False)
+        db.commit()
+    handoff = reply.link.rsplit("/l/", 1)[1]
+    result = issue("result", external_id="o_move", user_id=1, payload={"text": "账号 1 的余额"})
+    other = issue("handoff", external_id="o_other", user_id=1, payload={"text": "别的微信号"})
+    token = issue("bind", external_id="o_move")
+    client.app.dependency_overrides[current_user_id] = lambda: 2
+    try:
+        assert client.post(f"/api/link/{token}/bind").status_code == 200
+    finally:
+        client.app.dependency_overrides.pop(current_user_id)
+    for t in (handoff, result):
+        assert client.get(f"/api/link/{t}").json()["status"] == "used"
+        assert_gone(client.post(f"/api/link/{t}/open"))
+    assert client.post(f"/api/link/{other}/open").status_code == 200  # 别的微信号的链接不受影响
+
+
+def test_open_checks_current_binding(client):
+    """签发后绑定被改掉（不经过绑定链接）：兑换时核对绑定，不一致就拒绝且不登录任何账号。"""
+    with new_session() as db:
+        db.add(ImBinding(channel="wechat_mp", external_id="o_check", user_id=1))
+        db.add(User(id=2, name="新用户", phone_masked="139****0002"))
+        db.commit()
+    token = issue("handoff", external_id="o_check", user_id=1, payload={"text": "给我妈转500"})
+    with new_session() as db:
+        db.scalars(select(ImBinding).where(ImBinding.external_id == "o_check")).one().user_id = 2
+        db.commit()
+    assert_gone(client.post(f"/api/link/{token}/open"))
+    with new_session() as db:
+        assert links.find(db, token).used_at is None
+
+
+@pytest.mark.parametrize("headers", [{"Origin": "https://evil.example"}, {"Origin": "null"},
+                                     {"Origin": "", "Referer": "https://evil.example/form"}, {"Origin": ""}])
+def test_cross_site_post_is_rejected_without_consuming(client, headers):
+    """别的网站用表单提交兑换链接：拒绝，不写会话、不消耗链接、不改绑定。"""
+    handoff = issue("handoff", user_id=1, payload={"text": "给我妈转500"})
+    bind_token = issue("bind", external_id="o_csrf")
+    for path in (f"/api/link/{handoff}/open", f"/api/link/{bind_token}/bind"):
+        r = client.post(path, headers=headers)
+        assert r.status_code == 403 and "set-cookie" not in r.headers
+    assert client.get(f"/api/link/{handoff}").json()["status"] == "ok"
+    with new_session() as db:
+        assert db.scalar(select(ImBinding).where(ImBinding.external_id == "o_csrf")) is None
+
+
+def test_same_site_referer_and_h5_origin_are_accepted(client, monkeypatch):
+    monkeypatch.setenv("APP_H5_URL", "https://saydo.example")
+    from app.config import get_settings
+    get_settings.cache_clear()
+    a = issue("handoff", user_id=1, payload={"text": "一"})
+    b = issue("handoff", user_id=1, payload={"text": "二"})
+    assert client.post(f"/api/link/{a}/open", headers={"Origin": "", "Referer": "http://testserver/l/x"}).status_code == 200
+    assert client.post(f"/api/link/{b}/open", headers={"Origin": "https://saydo.example"}).status_code == 200

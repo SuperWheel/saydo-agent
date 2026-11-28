@@ -402,3 +402,36 @@ def test_security_mode_checks_both_signatures_and_encrypts_reply(mp, monkeypatch
     response = _post(mp, body, params)
     assert "余额" not in response.text
     assert "元" in _text(response, crypto)
+
+
+def test_session_mode_rejects_plaintext_callbacks(mp, monkeypatch):
+    """公网会话模式下明文签名不覆盖消息体，可被伪造：没配 AES 密钥时回调一律 404，配了才接受（只收密文）。"""
+    from app.config import Settings
+    # 账号分支给 Settings 加上 auth_mode 字段后走环境变量；字段还没有时用类属性模拟
+    monkeypatch.setenv("AUTH_MODE", "session")
+    monkeypatch.setattr(Settings, "auth_mode", "session", raising=False)
+    get_settings.cache_clear()
+    monkeypatch.setattr(wechat_mp, "im_turn", _unexpected)
+    assert mp.get(CALLBACK, params=_query(echostr="e")).status_code == 404
+    assert _post(mp, _message()).status_code == 404
+    key = base64.b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    monkeypatch.setenv("WECHAT_MP_AES_KEY", key)
+    get_settings.cache_clear()
+    assert mp.get(CALLBACK, params=_query(echostr="e")).text == "e"
+    assert _post(mp, _message()).status_code == 400  # 明文报文没有 Encrypt，不进对话链路
+    params = _query()
+    body = _encrypted(_message("event"), MsgCrypt(TOKEN, key, APPID), params)
+    assert _post(mp, body, params).status_code == 200
+
+
+def test_late_reply_does_not_touch_database(mp, monkeypatch):
+    """第 3 次回调的兜底卡片只读内存：模型占着写锁时也能按时回复；令牌写库之前打开显示「生成中」。"""
+    message = wechat_mp._Message(OPENID, subscribe=False)
+    monkeypatch.setattr(wechat_mp, "new_session", _unexpected)
+    monkeypatch.setattr(wechat_mp.links, "issue", _unexpected)
+    reply = message.late_reply()
+    token = _token({"Url": reply.article["url"]})
+    assert mp.get(f"/api/link/{token}").json() == {"purpose": "result", "status": "pending", "needs_login": False}
+    assert mp.post(f"/api/link/{token}/open").status_code == 409
+    welcome = wechat_mp._Message(OPENID, subscribe=True).late_reply()
+    assert welcome.article is None and "发送任意一条消息" in welcome.text

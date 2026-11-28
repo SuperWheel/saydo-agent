@@ -146,8 +146,13 @@ class Settings(BaseSettings):
     wechat_mp_aes_key: str = ""
 
     @property
+    def wechat_mp_plaintext_blocked(self) -> bool:
+        """公网（AUTH_MODE=session）不接受明文回调：明文签名不覆盖消息体，拿到一条新鲜的签名就能伪造发送者和内容。"""
+        return getattr(self, "auth_mode", "demo") == "session" and not self.wechat_mp_aes_key.strip()
+
+    @property
     def wechat_mp_ready(self) -> bool:
-        return self.wechat_mp_enabled and bool(
+        return self.wechat_mp_enabled and not self.wechat_mp_plaintext_blocked and bool(
             self.wechat_mp_token.strip() and (not self.wechat_mp_aes_key or self.wechat_mp_appid.strip())
         )
 
