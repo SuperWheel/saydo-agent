@@ -1,0 +1,164 @@
+# 「言行 SayDo」公网部署说明
+
+## 1. 概览
+
+`saydo.leeyl.de` 部署在新加坡华为云的一台 Debian 13 服务器上。Caddy 在 80/443 端口提供自动 HTTPS 和 HTTP 跳转，将 `/api`、`/admin`、`/wx` 下的接口反向代理至 `127.0.0.1:8000` 的单 worker uvicorn，对 `/dev/*` 直接返回 404，其余路径从 `apps/web/dist` 提供静态资源，并为 `/l/<token>` 等前端路由回退到 `index.html`。企业微信机器人在后端进程内维护长连接。
+
+| 仓库文件 | 用途 | 服务器位置 |
+| --- | --- | --- |
+| `deploy/install.sh` | 安装依赖、构建、校验配置和启用服务 | `/opt/saydo/deploy/install.sh` |
+| `deploy/README.md` | 安装、验证和运维说明 | `/opt/saydo/deploy/README.md` |
+| `deploy/Caddyfile` | HTTPS、反向代理、静态资源和访问日志配置 | `/etc/caddy/Caddyfile` |
+| `deploy/saydo-api.service` | systemd 服务定义，直接执行 `apps/api/.venv/bin/uvicorn app.main:app` | `/etc/systemd/system/saydo-api.service` |
+| `deploy/saydo.env.example` | 首次安装的环境变量样例 | 首次复制到 `/etc/saydo/saydo.env` |
+
+## 2. 部署前准备
+
+在 `leeyl.de` 的 DNS 配置中增加 A 记录 `saydo`，指向 `<服务器公网IP>`。从自己的电脑运行下列命令，预期解析结果为该公网 IP。
+
+```bash
+dig +short saydo.leeyl.de
+```
+
+华为云安全组入方向仅开放 TCP `22`、`80`、`443`。80 用于证书签发和 HTTP 跳转，8000 留在服务器本机。后端启动后，在服务器运行 `sudo ss -ltnp`，确认 8000 仅监听 `127.0.0.1:8000`。
+
+| 配置 | 变量与填写方式 |
+| --- | --- |
+| 模型密钥 | 按 `LLM_PROVIDER` 填写 `DEEPSEEK_API_KEY` 或 `ZHIPUAI_API_KEY`，也可用 `LLM_API_KEY`。 |
+| 企业微信机器人 | `WECOM_BOT_ID`、`WECOM_BOT_SECRET` 来自企业微信智能机器人的 API 长连接配置。 |
+| 微信公众号 | `WECHAT_MP_TOKEN`、`WECHAT_MP_APPID`、`WECHAT_MP_AES_KEY` 分别对应 Token、AppID、EncodingAESKey。明文模式下 `WECHAT_MP_AES_KEY` 留空。初次验收网页时使用 `WECHAT_MP_ENABLED=false`，联调时启用并将公众号服务器地址设为 `https://saydo.leeyl.de/wx/callback`。 |
+| 运营后台口令 | `ADMIN_PASSWORD` 使用独立口令。 |
+| 应用签名密钥 | `APP_SECRET` 在服务器用 `openssl rand -hex 32` 生成并填入。 |
+
+## 3. 首次安装
+
+服务器使用包含公网会话、`DEV_ROUTES` 开关、公众号回调和 `deploy/` 配置的同一版代码。直接克隆时，执行以下命令将仓库放到 `/opt/saydo`，然后切换到对应的发布分支。
+
+```bash
+sudo git clone https://github.com/SuperWheel/saydo-agent.git /opt/saydo
+```
+
+从本机上传时，在本机仓库根目录执行 `rsync`。排除规则跳过 `.env*`、`node_modules`、`.venv` 及整个 `data/` 目录，涵盖 `data/*.db` 和 SQLite 的附属文件。
+
+```bash
+rsync -a --exclude='.git' --exclude='.env*' --exclude='/data/' \
+  --exclude='node_modules' --exclude='.venv' --exclude='/apps/web/dist/' \
+  ./ '<部署用户>@<服务器主机名>:~/saydo-upload/'
+```
+
+在服务器上把上传内容复制到部署目录。
+
+```bash
+sudo install -d -m 0755 /opt/saydo
+sudo rsync -a --exclude='.env*' --exclude='/data/' --exclude='node_modules' --exclude='.venv' \
+  "$HOME/saydo-upload/" /opt/saydo/
+```
+
+运行安装脚本。默认使用 Debian 13 的 Node.js 20.19 构建前端，并以系统用户 `saydo` 安装后端依赖。新建的 `saydo` 用户使用 `/var/lib/saydo` 作为家目录。首次运行复制环境文件样例后退出。填写凭据后再次运行，配置校验通过时启动服务。 [Debian 13 的 Node.js 软件包](https://packages.debian.org/trixie/nodejs) · [Vite 8 的 Node.js 要求](https://vite.dev/blog/announcing-vite8#node-js-support)
+
+```bash
+sudo bash /opt/saydo/deploy/install.sh
+sudoedit /etc/saydo/saydo.env
+sudo bash /opt/saydo/deploy/install.sh
+```
+
+`/etc/saydo` 归 `root:root`，权限 `0700`。`/etc/saydo/saydo.env` 归 `root:root`，权限 `0600`，由 systemd 以 root 身份通过 `EnvironmentFile` 读取，服务用户 `saydo` 读不到这个文件。权限不符时安装脚本拒绝继续。安装脚本保留已有文件。每项使用单行 `KEY=VALUE`，值可以加单引号或双引号，注释另起一行。
+
+公网配置使用 `AUTH_MODE=session`、`DEV_ROUTES=false`、`DEMO_MODE=true` 和 `APP_H5_URL=https://saydo.leeyl.de`。使用 `DATABASE_URL=sqlite:////opt/saydo/data/saydo.db` 与第 8 节的备份路径保持一致。设置 `DATABASE_URL` 时使用无查询参数的 SQLite 绝对路径，数据库文件位于部署目录的 `data/` 内。数据目录归 `saydo:saydo`，权限 `0750`。
+
+在本机构建时，先在 `apps/web` 运行 `npm ci && npm run build`，再用 `rsync` 将整个 `dist/` 上传到 `~/saydo-upload/apps/web/dist/`，随后执行上面的服务器复制命令。两次安装均使用 `sudo env SKIP_WEB_BUILD=1 bash /opt/saydo/deploy/install.sh`，脚本会检查 `apps/web/dist/index.html`。
+
+自定义安装根目录时，使用 `sudo env SAYDO_ROOT=<部署目录> bash <部署目录>/deploy/install.sh`。每次运行均传入同一绝对路径，路径由字母、数字、点、下划线、连字符和斜杠组成。部署目录应位于 `ProtectHome` 保护的家目录之外，上级目录可由 `caddy` 用户遍历。脚本会替换安装后的 Caddyfile 和 unit 中的 `/opt/saydo` 路径。环境文件中的数据库路径需对应调整，环境文件仍在 `/etc/saydo/saydo.env`。
+
+## 4. 更新发布
+
+用 Git 部署时，以 `saydo` 身份拉取当前发布分支。用 rsync 部署时，沿用第 3 节的上传步骤和排除规则。上传预构建前端时同步对应版本的 `dist/`，并继续传入 `SKIP_WEB_BUILD=1`。
+
+```bash
+sudo -u saydo git -C /opt/saydo pull --ff-only
+sudo bash /opt/saydo/deploy/install.sh
+```
+
+脚本会同步锁定的依赖、更新前端产物，并重启 `saydo-api`、重载 Caddy。只修改了环境变量时，执行 `sudo systemctl restart saydo-api` 即可。
+
+## 5. 外网验证
+
+服务启动后，在自己的电脑上执行以下命令。
+
+| 命令 | 预期结果 |
+| --- | --- |
+| `curl -sI https://saydo.leeyl.de/` | HTTP 200，浏览器打开进入登录页。 |
+| `curl -sI http://saydo.leeyl.de/` | HTTP 301 或 308，`Location` 为 `https://saydo.leeyl.de/`。 |
+| `curl -s https://saydo.leeyl.de/api/health` | 返回 JSON，`ok` 和 `admin_protected` 为 `true`。 |
+| `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://saydo.leeyl.de/dev/seed` | 404，演示数据保持原状。 |
+| `curl -s -o /dev/null -w '%{http_code}\n' https://saydo.leeyl.de/admin/audit` | 401。`/admin/audit` 是受口令保护的路由，裸路径 `/admin` 返回 404。 |
+| `curl -s -o /dev/null -w '%{http_code}\n' https://saydo.leeyl.de/wx/callback` | `WECHAT_MP_ENABLED=false` 时返回 404。 |
+| `curl -sI https://saydo.leeyl.de/l/abc` | 200，由 SPA 首页回退响应。 |
+| `curl -v https://saydo.leeyl.de/ -o /dev/null` | TLS 校验通过，证书覆盖 `saydo.leeyl.de` 且在有效期内。 |
+
+用两个手机号分别登录，确认模拟验证码可以回显且账号数据各自隔离。公众号启用后，用微信公众平台测试号验证签名、关注、绑定和只读回复，再配置正式公众号并复测。
+
+## 6. 自动恢复验证
+
+在服务器上用 `systemctl show -p MainPID saydo-api` 记录正在运行的进程 PID，确认其大于 0。将命令中的 `<PID>` 替换为该值，执行 `sudo kill -9 <PID>`。3 秒后执行 `systemctl status saydo-api`，服务就绪时状态为 `active (running)`，`Main PID` 已变更。在自己的电脑上再次请求 `/api/health`，预期 `ok` 为 `true`。
+
+执行 `sudo reboot`。服务器重启后，在不登录服务器的情况下从外网请求首页与 `/api/health`，预期首页返回 200 且健康检查正常。已经配置并绑定的企业微信用户发送「查余额」，预期仍能收到回复。
+
+## 7. 查看日志
+
+```bash
+sudo journalctl -u saydo-api -f
+sudo journalctl -u caddy
+sudo tail -f /var/log/caddy/saydo.log
+```
+
+Caddy 访问日志删除请求头和响应头，Cookie 随请求头删除，`/l/` 和 `/api/link/` 路径中的一次性令牌已打码。uvicorn 访问日志已关闭，后端应用日志仍由 journald 收集。
+
+## 8. SQLite 备份与恢复
+
+SQLite 的 `.backup` 在后端运行时也可使用。备份文件保存在数据目录下。
+
+```bash
+sudo -u saydo sqlite3 /opt/saydo/data/saydo.db ".backup '/opt/saydo/data/backup-$(date +%F).db'"
+```
+
+从自己的电脑取回备份前，在服务器上将备份暂存到登录用户的家目录，文件权限设为 `0600`。`<备份日期>` 使用备份文件名里的日期。
+
+```bash
+sudo install -m 0600 -o "$(id -un)" -g "$(id -gn)" \
+  '/opt/saydo/data/backup-<备份日期>.db' "$HOME/saydo-backup.db"
+```
+
+在自己的电脑上执行以下命令。确认下载成功后可清理服务器家目录中的暂存文件。
+
+```bash
+scp '<部署用户>@<服务器主机名>:~/saydo-backup.db' ./saydo-backup.db
+```
+
+恢复时，先保留当前数据库的备份，再用 `sqlite3` 对待恢复文件执行 `PRAGMA quick_check;` 并确认返回 `ok`。替换 `<备份日期>` 后执行以下命令，依次停服务、准备替换文件、清理旧数据库的 WAL 和 SHM、替换数据文件并启动服务。
+
+```bash
+sudo systemctl stop saydo-api &&
+  sudo install -m 0640 -o saydo -g saydo \
+    '/opt/saydo/data/backup-<备份日期>.db' /opt/saydo/data/saydo.db.restore &&
+  sudo rm -f /opt/saydo/data/saydo.db-wal /opt/saydo/data/saydo.db-shm &&
+  sudo mv -f /opt/saydo/data/saydo.db.restore /opt/saydo/data/saydo.db &&
+  sudo systemctl start saydo-api
+```
+
+恢复后重新检查 `/api/health` 和账号数据。若使用自定义数据库文件名，备份和恢复命令均使用实际文件名。
+
+## 9. 回退
+
+- **停用公众号入口。** 在公众号后台关闭服务器配置。
+- **切回单用户。** 编辑 `/etc/saydo/saydo.env`，将 `AUTH_MODE` 改为 `demo`，执行 `sudo systemctl restart saydo-api`。再次运行安装脚本前需将 `AUTH_MODE` 恢复为 `session`。
+- **下线公网。** 执行 `sudo systemctl stop caddy`，或删除 `saydo` 的 DNS 记录。DNS 变更受缓存有效期影响，停止 Caddy 则立即停止对外服务。
+- **回退代码。** 先备份 SQLite，再执行 `sudo -u saydo git -C /opt/saydo checkout '<旧提交>'`，选择含兼容部署文件的旧发布提交，随后重跑 `sudo bash /opt/saydo/deploy/install.sh`。
+
+## 10. 单 worker 与配置边界
+
+公众号根据 `MsgId` 去重，微信重试时等待同一个处理结果，结果占位表保存在该进程内存中。多个 worker 会使微信的重试落到另一个进程，导致同一条消息被处理两次，或因找不到原进程的记录而等不到结果。企业微信机器人也只维持一条长连接。uvicorn 固定使用 `--workers 1`，部署保持一个后端实例。
+
+后台「模型配置」等页面尝试写入仓库的 `.env`，公网后端的只读文件系统会拒绝写入。凭据通过编辑 `/etc/saydo/saydo.env` 修改，保存后重启 `saydo-api`。
+
+公网的 `DEMO_MODE=true` 用于模拟验证码回显。`DEV_ROUTES=false` 关闭后端开发路由，Caddy 在反向代理前对 `/dev/*` 返回 404。

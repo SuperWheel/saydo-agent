@@ -1,0 +1,63 @@
+# 言行 SayDo 公网站点，部署到 /etc/caddy/Caddyfile。
+# 生效前运行 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+# Caddy 自动签发和续期证书，并将 HTTP 跳转到 HTTPS。
+# 日志段配置滚动与脱敏，响应段配置安全头与压缩，路由段依次拦截开发入口、转发后端、提供 SPA。
+
+saydo.leeyl.de {
+	log {
+		output file /var/log/caddy/saydo.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				resp_headers delete
+				request>uri regexp "(?i)^(/l/|/api/link/)[^/?]+" "${1}REDACTED"
+			}
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	encode zstd gzip
+
+	@dev path /dev /dev/*
+	@backend path /api/* /admin /admin/* /wx /wx/*
+	@assets path /assets/*
+	@index path / /index.html
+
+	route {
+		handle @dev {
+			respond 404
+		}
+
+		handle @backend {
+			request_body {
+				max_size 2MB
+			}
+			reverse_proxy 127.0.0.1:8000 {
+				# 给约 13 秒的公众号回调和最长约 60 秒的模型调用留出余量。
+				transport http {
+					response_header_timeout 120s
+				}
+			}
+		}
+
+		handle {
+			root * /opt/saydo/apps/web/dist
+			# 改写后再匹配缓存头，缺失的资源回退到首页时也会重新验证缓存。
+			route {
+				try_files {path} /index.html
+				header @assets Cache-Control "public, max-age=31536000, immutable"
+				header @index Cache-Control "no-cache"
+				file_server
+			}
+		}
+	}
+}
