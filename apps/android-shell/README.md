@@ -11,6 +11,13 @@
 - 图标是言行 logo 红底版（白色对话气泡 + 红色对勾），源文件是网页的 `apps/web/public/icons/icon.svg`。自适应图标前景 `drawable/ic_launcher_foreground.xml` 和启动页图标 `drawable/splash_icon.xml` 是由这份 SVG 改写的矢量图；Android 7（API 24–25）用的 `mipmap-*/ic_launcher*.png` 由 SVG 渲染后缩放生成。底部徽标 `drawable-xxxhdpi/splash_badge.png` 用苹方字体渲染。改 logo 时这几处要一起更新。
 - 状态栏与手势栏：`SystemBars` 用深色图标；安全区交给网页的 `env(safe-area-inset-*)`（WebView 140 以上），更早的 WebView 由 Capacitor 给页面四周留出系统栏的边距。
 
+## 下载
+
+- 飞书下载页：[言行安卓 App 下载](https://lcnk1jsaxw70.feishu.cn/docx/HqJ2dx4UUoINqMxuHKVcSoznnje)，含二维码和安装步骤，不用登录飞书。二维码（本目录 `download-qr.png`）指向飞书云空间里的安装包 [saydo-android-0.2.0.apk](https://lcnk1jsaxw70.feishu.cn/file/B4EubLyT8oHim7xpAP6c4IwWnUh)。
+- GitHub Release：[android-v0.2.0](https://github.com/SuperWheel/saydo-agent/releases/tag/android-v0.2.0)，资产 `saydo-android-0.2.0.apk`。
+- 当前版本 0.2.0（versionCode 1），来自 main 提交 `990eb86` 的 GitHub Actions 构建（运行 46129700643），SHA-256 `cd8a16e2f1b1622383581c17c3193af11c07622b79f3ce6f3d75ee302af2aacd`。
+- App 只是加载线上网页的框架，网页更新不用重新发布 App。
+
 ## 本地构建
 
 需要 Node 22 以上、JDK 21 和 Android SDK（设置 `JAVA_HOME`、`ANDROID_HOME`）。SDK 至少要 `platform-tools`、`platforms;android-36`、`build-tools;36.0.0`。
@@ -36,3 +43,13 @@ APK 用 debug 证书签名，没有上架应用商店。安装时手机会提示
 
 - 改了 `capacitor.config.json` 后要重新 `npx cap sync android`，配置会复制到 `android/app/src/main/assets/`（该目录不进仓库）。
 - `node_modules/`、`android/build/`、`android/app/build/`、`.gradle/`、`local.properties`、`*.apk` 都不进仓库，见本目录和 `android/` 下的 `.gitignore`。
+
+## 重新发布
+
+只有 App 本身改动（图标、启动页、`capacitor.config.json`、原生代码）时才需要重新发布：
+
+1. 改 `android/app/build.gradle` 的 `versionCode`（加 1）和 `versionName`，推到 main，等 `android-apk` 工作流构建成功，下载 Artifacts 里的 APK。
+2. 在 GitHub 建 Release：标签 `android-v<版本>`，上传改名后的 `saydo-android-<版本>.apk`，正文写来源提交和 SHA-256。
+3. 用 `lark-cli drive +upload --file-token B4EubLyT8oHim7xpAP6c4IwWnUh` 覆盖飞书里的安装包，链接和二维码保持不变；再改飞书下载页上的版本号、GitHub 链接和 SHA-256。
+4. 同步改本节「下载」和仓库根 README 的版本信息。
+

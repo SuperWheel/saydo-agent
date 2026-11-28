@@ -56,7 +56,7 @@ const unchanged = computed(() => !!cur.value && cardId.value === cur.value.card_
 const singleBad = computed(() => single.value <= 0 || single.value > capSingle.value || single.value > daily.value)
 const dailyBad = computed(() => daily.value <= 0 || daily.value > capDaily.value)
 
-// 开通、调高任一额度、换卡、延长有效期（新到期日晚于原到期日）要人脸 + 短信；只调低 / 缩短只需确认
+// 开通、调高任一额度、换卡、延长有效期（新到期日晚于原到期日）要人脸 + 短信；只调低 / 缩短走黄色验证
 const strong = computed(() => !cur.value || cardId.value !== cur.value.card_id
   || single.value * 100 > cur.value.single_max_fen || daily.value * 100 > cur.value.daily_max_fen
   || (daysChanged.value && newUntil.value > (cur.value.valid_until || '')))
@@ -191,7 +191,7 @@ const dismiss = () => pick({ type: 'mandate_offer', action: 'dismiss' }, '暂不
     <template v-else>
       <div v-if="problem" class="problem" :class="{ soft: unchanged }" data-testid="mandate-problem">{{ problem }}</div>
       <div v-else class="verify-hint">
-        <IconText :text="strong ? '🔴 提交后需人脸 + 短信验证' : '🟡 只调低额度或缩短有效期，提交后点确认即可'" />
+        <IconText :text="strong ? '🔴 提交后需人脸 + 短信验证' : '🟡 只调低额度或缩短有效期，确认后扫脸或输入支付密码'" />
       </div>
       <div class="btns">
         <van-button size="small" data-testid="mandate-cancel" @click="cancel">取消</van-button>

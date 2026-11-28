@@ -43,3 +43,13 @@ export async function say(page, text) {
 }
 
 export const cards = (page, id) => page.getByTestId(id)
+
+// 完成本笔黄色确认和模拟人脸验证。定位本次新签发的挑战，避免操作历史卡。
+export async function confirmYellow(page, card) {
+  await expect(card).toContainText('🟡')
+  const challenges = cards(page, 'auth-card')
+  const previous = await challenges.count()
+  await card.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(challenges).toHaveCount(previous + 1)
+  await challenges.nth(previous).getByRole('button', { name: '模拟人脸识别' }).click()
+}

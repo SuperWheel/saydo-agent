@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from .. import audit, payments
 from ..auth import actions
+from ..auth.tokens import compute_digest
 from ..cards import action_display, confirm_card, notice_card
 from ..clock import now
 from ..config import get_settings
@@ -122,7 +123,7 @@ def submit_setup(ctx: ToolContext, selection: dict) -> ToolResult:
                              rows=[["付款卡", payments.card_label(card)],
                                    ["单笔额度", fmt_yuan(args["single_max_fen"]) + " 元"],
                                    ["每日额度", fmt_yuan(args["daily_max_fen"]) + " 元"],
-                                   ["有效期", f"{valid_days}天（至 {datetime.fromisoformat(args['valid_until']):%Y-%m-%d}）"], ["规则", "免验证不免确认，新收款人与风险交易仍需强验证"]])
+                                   ["有效期", f"{valid_days}天（至 {datetime.fromisoformat(args['valid_until']):%Y-%m-%d}）"], ["规则", "符合授权条件时逐笔确认，再扫脸或输入支付密码；新收款人与风险交易仍需强验证"]])
     return actions.propose_action(ctx, tool=f"mandate.{operation}", args=args, display=display)
 
 
@@ -214,9 +215,11 @@ def agreement_selection(ctx: ToolContext, selection: dict) -> ToolResult:
     if selection.get("action_id"):
         if not isinstance(selection["action_id"], str):
             return _notice("动作不存在或已失效。")
-        action = ctx.db.get(PendingAction, selection["action_id"])
-        if (action is None or action.user_id != ctx.user_id or action.session_id != ctx.session.id
-                or action.status != "pending" or not actions.REGISTRY[action.tool].needs_payment_agreement):
+        action = ctx.db.scalar(select(PendingAction).where(
+            PendingAction.id == selection["action_id"], PendingAction.user_id == ctx.user_id,
+            PendingAction.session_id == ctx.session.id,
+        ).with_for_update())
+        if action is None or action.status != "pending" or not actions.REGISTRY[action.tool].needs_payment_agreement:
             return _notice("动作不存在或已失效，请重新发起。")
     if operation == "decline":
         if action:
@@ -228,12 +231,18 @@ def agreement_selection(ctx: ToolContext, selection: dict) -> ToolResult:
         return ToolResult({"status": "cancelled"}, notice_card(message))
     if operation != "sign" or selection.get("version") != payments.AGREEMENT_VERSION:
         return _notice("协议版本或操作无效，请重新查看支付服务协议。")
-    row = payments.consent(ctx.db, ctx.user_id)
-    row.agreement_version, row.agreement_signed_at, row.agreement_revoked_at = payments.AGREEMENT_VERSION, now(), None
-    audit.record(ctx.db, ctx.trace_id, "payment_agreement_signed",
-                 {"version": row.agreement_version, "action_id": action.id if action else None}, ctx.session.id)
+    newly_signed = not payments.agreement_valid(ctx.db, ctx.user_id)
+    if newly_signed:
+        row = payments.consent(ctx.db, ctx.user_id)
+        row.agreement_version, row.agreement_signed_at, row.agreement_revoked_at = payments.AGREEMENT_VERSION, now(), None
+        audit.record(ctx.db, ctx.trace_id, "payment_agreement_signed",
+                     {"version": row.agreement_version, "action_id": action.id if action else None}, ctx.session.id)
     if action:
-        action.expires_at = now() + timedelta(seconds=get_settings().action_ttl_s)
+        if compute_digest(action.tool, action.args, action.user_id, action.nonce) != action.digest:
+            bad = actions._invalidate(ctx.db, action, "确认内容与原动作不一致")
+            return ToolResult({"status": bad.status}, bad.card)
+        if newly_signed:
+            action.expires_at = max(action.expires_at, now() + timedelta(seconds=get_settings().action_ttl_s))
         if bad := actions._revalidate(ctx.db, action):
             return ToolResult({"status": bad.status}, bad.card)
         return ToolResult({"status": "pending_confirmation"}, confirm_card(action))

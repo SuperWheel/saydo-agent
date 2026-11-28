@@ -25,7 +25,7 @@ from ..config import get_settings
 from ..clock import now
 from ..models import ChatSession, ImBinding, ImHandoff, PendingAction, User
 from ..nlu import rule_intent
-from ..security import mask_pii
+from ..security import mask_pii, password_service
 
 MAX_REPLY = 200  # IM 回复字数上限：结论加几行要点，明细回 App 看
 MORE = "完整明细请在言行 App 查看。"
@@ -34,7 +34,7 @@ TEXT_ONLY = "目前只支持文字消息，可以问我余额、账单、卡片�
 
 # IM 里能展示的卡片：都是只读查询的结果。确认卡、验证卡、回执、计划卡、收款人选择、理财推荐 / 问卷、候选商品等一律不展示
 READ_CARDS = {"balance", "bill_report", "bill_txns", "bill_categories", "bill_anomalies", "bill_analysis", "card_list",
-              "sub_overview", "sub_upcoming", "wealth_holdings", "knowledge", "notice"}
+              "wealth_holdings", "knowledge", "notice"}
 _CLAUSE = re.compile(r"[，,。.？?！!；;\n]|再|另外|然后|顺便")
 # App 里的回复会说「详情见卡片」，IM 里没有卡片，这些话去掉：括号里的整个去掉，其余去掉所在的那一小句
 _SEE_CARD_PAREN = re.compile(r"（[^（）]*见(下方)?(卡片|提示卡)[^（）]*）")
@@ -64,7 +64,7 @@ def _handoff_reply(db: Session, user_id: int | None, text: str, channel: str, tr
                    external_id: str | None = None) -> ImReply:
     """文字引导与公众号卡片共用同一个办理链接。"""
     link = handoff_link(db, user_id=user_id, text=text, channel=channel, external_id=external_id)
-    guide = f"这项操作需要在言行 App 内确认。点开链接（10 分钟内有效，只能打开一次），这句话会自动带进言行 App，核对后点发送：{link}"
+    guide = f"这项操作需在言行银行网页确认和核身。点开链接（10 分钟内有效，只能打开一次），核对带入的请求后再点发送：{link}"
     return ImReply(guide, downgraded=True, trace_id=trace_id, link=link)
 
 
@@ -73,7 +73,7 @@ def app_guide(db: Session | None = None, user_id: int | None = None, text: str =
     if db is not None and text:
         return _handoff_reply(db, user_id, text, channel).text
     url = netinfo.phone_url(get_settings().app_h5_url.rstrip("/"))
-    return f"这项操作需要在言行 App 内确认，请打开言行 App 办理：{url}"
+    return f"这项操作需在言行银行网页确认和核身，请打开网页办理：{url}"
 
 
 def take_handoff(db: Session, code: str, user_id: int) -> str | None:
@@ -94,7 +94,7 @@ def wants_write(text: str) -> bool:
         it = rule_intent(part.strip())
         op = it.slots.get("op")
         if (it.intent in ("transfer", "aa") or it.intent == "card" and op != "list"
-                or it.intent == "wealth" and op != "holdings" or it.intent == "sub" and op == "cancel"):
+                or it.intent == "wealth" and op != "holdings" or it.intent == "sub"):
             return True
     return False
 
@@ -125,7 +125,16 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
     if not text:
         db.commit()
         return ImReply(TEXT_ONLY)
+    session = db.get(ChatSession, b.session_id) if b.session_id else None
+    after_guidance = session is not None and (session.state or {}).get("password_channel_guidance")
+    if password_service.needs_secure_channel(text) or after_guidance and password_service.is_code_reply(text):
+        result = handle_turn(db, user_id=b.user_id, session_id=b.session_id, text=text, channel=channel)
+        b.session_id = result.session_id
+        db.commit()
+        return ImReply(result.text, downgraded=True, trace_id=result.trace_id)
     if wants_write(text):
+        if after_guidance:
+            session.state = {k: v for k, v in session.state.items() if k != "password_channel_guidance"}
         trace_id = secrets.token_hex(8)
         audit.record(db, trace_id, "channel_downgraded", {"channel": channel, "stage": "intent",
                                                           "text": mask_pii(text)}, b.session_id)
@@ -136,7 +145,7 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
     result = handle_turn(db, user_id=b.user_id, session_id=b.session_id, text=text, channel=channel)
     b.session_id = result.session_id
     actions = db.scalars(select(PendingAction).where(PendingAction.trace_id == result.trace_id)).all()
-    other_cards = [c["type"] for c in result.cards if c["type"] not in READ_CARDS]
+    other_cards = [c["type"] for c in result.cards if c["type"] not in READ_CARDS or c.get("requires_app")]
     session = db.get(ChatSession, result.session_id)
     asking = (session.state or {}).get("pending_question")  # 追问都是写操作的（「要转多少钱？」「锁哪张卡？」）
     if actions or other_cards or asking:
@@ -171,8 +180,6 @@ def _card_lines(c: dict) -> list[str]:
             return [f"{i['time']} {i['name']} {i['amount']} 元：{i['reason']}" for i in c["items"][:3]]
         case "bill_report":
             return list(c.get("insights") or [])[:2]
-        case "sub_overview" | "sub_upcoming":
-            return [f"{i['name']} {i['amount']} 元/{i['cycle']}，下次 {i['next']}" for i in c["items"][:3]]
         case "wealth_holdings":
             return [f"{i['name']}：市值 {i['value']} 元，累计收益 {i['income']} 元" for i in c["items"][:3]]
         case "notice":
@@ -196,6 +203,8 @@ def _clip(line: str, limit: int) -> str:
 
 def render(text: str, cards: list[dict], limit: int = MAX_REPLY) -> str:
     """回复文字在前，卡片要点每行一条（文字里已经说过的不重复），总长不超过 limit，放不下的提示回 App 看。"""
+    if any(c["type"].startswith("sub_") for c in cards):
+        return app_guide()
     head = _no_card(text or "")
     lines = [head] if head else []
     for ln in (_no_card(ln) for c in cards for ln in _card_lines(c)):

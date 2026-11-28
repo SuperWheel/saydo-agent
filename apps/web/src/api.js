@@ -125,6 +125,9 @@ export const api = {
   entryFace: () => post('/api/auth/entry-face', { value: 'face-ok:entry' }), // 模拟活体检测通过
   billTxns: (params) => get(`/api/bill/txns?${new URLSearchParams(params)}`),
   wealthProduct: (code) => get(`/api/wealth/products/${encodeURIComponent(code)}`),
+  // 对比页（REQ-0004）：2–4 款产品的对比数据与每日净值；产品列表给「添加对比产品」弹层用，筛选在前端做
+  wealthCompare: (codes) => get(`/api/wealth/compare?codes=${codes.map(encodeURIComponent).join(',')}`),
+  wealthProducts: () => get('/api/wealth/products'),
   cardDetail: (id) => get(`/api/cards/${encodeURIComponent(id)}`),
   cardReveal: (id) => post(`/api/cards/${encodeURIComponent(id)}/reveal`),
   cardRevealVerify: (challengeId, value) => post(`/api/cards/reveals/${encodeURIComponent(challengeId)}/verify`, { factor: 'face', value }),

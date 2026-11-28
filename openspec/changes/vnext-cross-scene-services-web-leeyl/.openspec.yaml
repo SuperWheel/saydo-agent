@@ -1,0 +1,10 @@
+pm:
+  title: 跨场景联动（前端）：设置子页与四个模拟业务场景
+  version: next
+  creator: leeyl
+  creator_name: Leeyl
+  requirement: REQ-0007
+  prd: docs/prd/2026-11-28-vnext-REQ-0007.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-28

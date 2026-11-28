@@ -36,6 +36,9 @@
   --green-tint: #e3f2d6;
   --void-tint: #eef0f4;
 
+  /* REQ-0004 产品对比色：按加入对比的顺序分配给第 1–4 款，只画线、面积、点和图例色点，不写字 */
+  --cmp-1: #3c78d8; --cmp-2: #e3964a; --cmp-3: #3aa58f; --cmp-4: #8a7ad6;
+
   /* 字体与字号 */
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, Menlo, Consolas, monospace;

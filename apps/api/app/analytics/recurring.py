@@ -204,6 +204,6 @@ def detect(txns: list[Txn], at: datetime) -> Detection:
     return out
 
 
-def load_detection(db: Session, user_id: int, at: datetime) -> Detection:
+def load_detection(db: Session, user_id: int, at: datetime, *, account_id: int | None = None) -> Detection:
     """读出截止 at 的近 LOOKBACK_DAYS 天流水并识别。账单报告的「订阅」口径也用它（tools/bill.py）。"""
-    return detect(engine.load(db, user_id, at - timedelta(days=LOOKBACK_DAYS), at), at)
+    return detect(engine.load(db, user_id, at - timedelta(days=LOOKBACK_DAYS), at, account_id=account_id), at)

@@ -5,7 +5,7 @@ import json
 from datetime import date, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app import clock
 from app.agent.grounding import check, unsubscribe_claim
@@ -15,12 +15,12 @@ from app.clock import now
 from app.core_mock.ledger import post
 from app.core_mock.seed import SUBSCRIPTIONS, seed
 from app.db import Base, init_engine, new_session
-from app.models import Account, DebitAgreement, PendingAction
+from app.models import Account, AuthChallenge, ChatSession, DebitAgreement, LedgerEntry, PendingAction, Transaction, User
 from app.money import fmt_yuan
 from app.tools import REGISTRY, model_tools
 from app.tools.subscription import ONLY_BILLING, reminders_due
 
-from .conftest import confirm, say, text, tool
+from .conftest import say, text, tool
 
 SEED_SUBS = {m for m, *_ in SUBSCRIPTIONS}
 FORBIDDEN = ("已解约", "解约成功", "已取消订阅", "订阅已取消", "已退订", "会员已取消", "自动续费已取消")
@@ -44,6 +44,155 @@ def agreement(merchant: str) -> DebitAgreement:
 
 def kinds(r: dict) -> list[str]:
     return [c["type"] for c in r["cards"]]
+
+
+def verify(client, auth, value=None):
+    r = client.post(f"/api/auth/challenges/{auth['challenge_id']}/verify",
+                    json={"factor": "face", "value": value or f"face-ok:{auth['digest']}"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def confirm(client, card):
+    return client.post(f"/api/actions/{card['action_id']}/confirm", json={"digest": card["digest"]})
+
+
+def finish(client, card):
+    first = confirm(client, card)
+    assert first.status_code == 200 and first.json()["status"] == "awaiting_auth", first.text
+    return verify(client, first.json()["card"])
+
+
+def authorized_session(client):
+    first = say(client, "我有哪些订阅")
+    assert finish(client, first["cards"][0])["extra_cards"][0]["type"] == "sub_overview"
+    return first["session_id"]
+
+
+def ledger_counts():
+    with new_session() as db:
+        return tuple(db.scalar(select(func.count()).select_from(table)) for table in (Transaction, LedgerEntry))
+
+
+@pytest.mark.parametrize("words", ["我有哪些订阅", "最近有哪些订阅要扣费", "查看即将扣费明细", "取消音乐会员"])
+def test_read_denial_failure_and_timeout_release_no_details(client, words):
+    before = ledger_counts()
+    first = say(client, words)
+    assert kinds(first) == ["confirm"]
+    card = first["cards"][0]
+    assert card["level"] == "YELLOW" and card["fields"]["op"] == "authorize_subscription_read"
+    assert {"账户", "读取范围", "用途", "有效期"} <= dict(card["rows"]).keys()
+    challenge = confirm(client, card).json()["card"]
+    bad = verify(client, challenge, "failed")
+    for response in (first, challenge, bad):
+        encoded = json.dumps(response, ensure_ascii=False)
+        assert not any(merchant in encoded for merchant in SEED_SUBS)
+        assert "201.00" not in encoded and "sub_overview" not in encoded
+    assert bad["status"] == "awaiting_auth"
+    assert client.post(f"/api/actions/{card['action_id']}/cancel").json()["status"] == "cancelled"
+    again = say(client, words, first["session_id"])
+    assert kinds(again) == ["confirm"]
+    # 模拟时钟跨过挑战有效期后再提交本人因子。
+    auth = confirm(client, again["cards"][0]).json()["card"]
+    clock.travel(timedelta(hours=1))
+    assert verify(client, auth)["status"] == "expired"
+    with new_session() as db:
+        assert all("subscription_read" not in s.state for s in db.scalars(select(ChatSession)))
+    assert ledger_counts() == before
+
+
+def test_scope_window_new_session_account_and_expiry(client):
+    first = say(client, "未来3天要扣费的订阅")
+    sid = first["session_id"]
+    result = finish(client, first["cards"][0])
+    assert result["extra_cards"][0]["within_days"] == 3
+    assert kinds(say(client, "未来1天要扣费的订阅", sid)) == ["sub_upcoming"]
+    larger = say(client, "未来7天要扣费的订阅", sid)["cards"][0]
+    assert larger["fields"]["days"] == 7
+    overview = say(client, "我有哪些订阅", sid)["cards"][0]
+    assert confirm(client, larger).status_code == 409
+    assert finish(client, overview)["extra_cards"][0]["count"] == 6
+    assert kinds(say(client, "未来31天要扣费的订阅", sid)) == ["sub_upcoming"]
+    assert kinds(say(client, "我有哪些订阅")) == ["confirm"]
+    clock.travel(timedelta(minutes=15))
+    assert kinds(say(client, "我有哪些订阅", sid)) == ["confirm"]
+    with new_session() as db:
+        db.add(Account(user_id=1, kind="debit", name="第二账户", card_tail="1009", balance_fen=0))
+        db.add(User(id=2, name="另一位客户", phone_masked="1********00"))
+        db.flush()
+        db.add(Account(user_id=2, kind="debit", name="他人账户", card_tail="9999", balance_fen=0))
+        db.commit()
+    other = say(client, "尾号1009的账户有哪些订阅", sid)["cards"][0]
+    assert "1009" in dict(other["rows"])["账户"]
+    assert finish(client, other)["extra_cards"][0]["count"] == 0
+    assert kinds(say(client, "尾号6688的账户有哪些订阅", sid)) == ["confirm"]
+    assert kinds(say(client, "尾号9999的账户有哪些订阅", sid)) == ["notice"]
+    third = say(client, "查看我妈妈的订阅", sid)
+    assert not third["cards"] and "本人" in third["reply"]["text"]
+    assert "本人" in say(client, "妈妈最近有哪些订阅", sid)["reply"]["text"]
+
+
+def test_read_and_stop_have_independent_challenges_and_no_ledger_postings(client):
+    before = ledger_counts()
+    first = say(client, "帮我取消爱奇艺会员")
+    read = first["cards"][0]
+    guide, stop = finish(client, read)["extra_cards"]
+    assert guide["type"] == "sub_guide" and stop["fields"]["op"] == "stop_billing"
+    assert read["action_id"] != stop["action_id"] and stop["level"] == "YELLOW"
+    assert agreement("爱奇艺VIP会员").status == "active"
+    challenged = confirm(client, stop).json()
+    assert challenged["status"] == "awaiting_auth"
+    assert verify(client, challenged["card"], f"face-ok:{read['digest']}")["status"] == "awaiting_auth"
+    assert agreement("爱奇艺VIP会员").status == "active"
+    done = verify(client, challenged["card"])
+    assert done["status"] == "succeeded" and "商户订阅可能仍然有效" in dict(done["card"]["rows"])["结果"]
+    with new_session() as db:
+        assert db.scalar(select(func.count()).select_from(PendingAction)) == 2
+        checks = db.scalars(select(AuthChallenge)).all()
+        assert len(checks) == 2 and all(c.factors_passed == ["face"] for c in checks)
+    assert ledger_counts() == before
+
+
+def test_named_upcoming_merchant_can_be_stopped_without_expanding_read_scope(client):
+    first = say(client, "未来31天要扣费的订阅")
+    due = finish(client, first["cards"][0])["extra_cards"][0]["items"]
+    assert any(row["name"] == "爱奇艺VIP会员" for row in due)
+    stop = say(client, "取消爱奇艺会员", first["session_id"])["cards"][-1]
+    assert stop["fields"]["op"] == "stop_billing"
+    assert finish(client, stop)["status"] == "succeeded"
+    assert say(client, "我有哪些订阅", first["session_id"])["cards"][0]["fields"]["scope"] == "overview"
+
+
+def test_calendar_obeys_stopped_bank_billing_from_effective_time(client):
+    sid = authorized_session(client)
+    stop = say(client, "取消爱奇艺会员", sid)["cards"][-1]
+    assert finish(client, stop)["status"] == "succeeded"
+    stopped_at = agreement("爱奇艺VIP会员").stopped_at
+    assert client.post("/dev/time-travel", json={"days": 32}).is_success
+    with new_session() as db:
+        later = db.scalars(select(Transaction.merchant).where(Transaction.channel == "auto",
+                                                              Transaction.created_at >= stopped_at)).all()
+        assert "爱奇艺VIP会员" not in later
+        assert {"QQ音乐", "腾讯视频VIP"} <= set(later)
+        assert db.scalar(select(Transaction.id).where(Transaction.merchant == "爱奇艺VIP会员",
+                                                       Transaction.created_at < stopped_at)) is not None
+
+
+def test_payment_password_releases_first_read_only_after_verification(client, monkeypatch):
+    from app.auth.pay_password import make_verifier
+    from app.config import get_settings
+
+    value = "815472"
+    monkeypatch.setenv("DEMO_PAY_PASSWORD_HASH", make_verifier(1, value))
+    get_settings.cache_clear()
+    first = say(client, "最近有哪些订阅要扣费")
+    auth = confirm(client, first["cards"][0]).json()["card"]
+    result = client.post(f"/api/auth/challenges/{auth['challenge_id']}/verify",
+                         json={"factor": "pay_password", "value": value}).json()
+    assert result["status"] == "succeeded" and result["extra_cards"][0]["type"] == "sub_upcoming"
+    assert value not in json.dumps(result)
+    with new_session() as db:
+        assert db.get(AuthChallenge, auth["challenge_id"]).factors_passed == ["pay_password"]
 
 
 # ---------- F-SB-01 识别 ----------
@@ -140,7 +289,7 @@ def test_overdue_when_expected_charge_missing():
 # ---------- F-SB-02 总览 ----------
 
 def test_overview_totals_from_backend(client):
-    r = say(client, "我每个月订阅花多少")
+    r = say(client, "我每个月订阅花多少", authorized_session(client))
     (card,) = r["cards"]
     assert card["type"] == "sub_overview" and card["count"] == 6
     monthly = sum(fen for *_, fen, _dom in SUBSCRIPTIONS)
@@ -171,15 +320,16 @@ def test_upcoming_with_time_travel(client):
     if lead > 3:
         client.post("/dev/time-travel", json={"days": lead - 3})
     r = say(client, "最近有哪些订阅要扣费")
-    (card,) = r["cards"]
+    (card,) = finish(client, r["cards"][0])["extra_cards"]
     assert card["type"] == "sub_upcoming" and card["within_days"] == 7
     assert card["items"][0]["name"] == first.party and "即将扣费" in card["items"][0]["tags"]
     assert card["balance_enough"] is True
     with new_session() as db:
-        due = reminders_due(db, 1)
+        assert reminders_due(db, 1) == []
+        due = reminders_due(db, 1, r["session_id"])
     if lead >= 3:
         assert [d["merchant"] for d in due] == [first.party] and due[0]["days_left"] == 3
-    r3 = say(client, "未来3天要扣费的订阅")
+    r3 = say(client, "未来3天要扣费的订阅", r["session_id"])
     assert r3["cards"][0]["within_days"] == 3
 
 
@@ -190,6 +340,7 @@ def test_cancel_both_stop_billing_end_to_end(client):
     seen = []
     r0 = say(client, "我有哪些订阅")
     sid = r0["session_id"]
+    assert finish(client, r0["cards"][0])["extra_cards"][0]["type"] == "sub_overview"
     r1 = say(client, "帮我取消爱奇艺会员", sid)
     assert kinds(r1) == ["sub_guide", "confirm"]
     guide, card = r1["cards"]
@@ -198,7 +349,7 @@ def test_cancel_both_stop_billing_end_to_end(client):
     rows = dict(card["rows"])
     assert rows["本次办理"] == "停止本行代扣授权" and "可能仍然有效" in rows["商户侧订阅"]
     assert "确认卡" in r1["reply"]["text"] and "商户订阅可能仍然有效" in r1["reply"]["text"]
-    out = confirm(client, card).json()
+    out = finish(client, card)
     assert out["status"] == "succeeded"
     receipt = out["card"]
     assert receipt["type"] == "receipt" and receipt["status_label"] == "停止本行代扣成功"
@@ -220,21 +371,21 @@ def test_cancel_both_stop_billing_end_to_end(client):
 
 
 def test_cancel_merchant_only_gives_guide_without_action(client):
-    r = say(client, "取消QQ音乐")
+    r = say(client, "取消QQ音乐", authorized_session(client))
     assert kinds(r) == ["sub_guide"]
     g = r["cards"][0]
     assert g["case"] == "merchant_only" and "第三方支付平台" in g["bank_part"] and g["steps"]
     with new_session() as db:
-        assert db.scalar(select(PendingAction.id).limit(1)) is None  # 本行办不了，不生成任何动作
+        assert db.scalar(select(PendingAction.id).where(PendingAction.tool == "sub.cancel_billing")) is None
     no_unsubscribe_claim(r)
 
 
 def test_cancel_bank_only_phone_bill(client):
-    r = say(client, "把中国移动的话费代扣停了")
+    r = say(client, "把中国移动的话费代扣停了", authorized_session(client))
     assert kinds(r) == ["confirm"]  # 话费自动缴费没有商户侧订阅，不出指引
     card = r["cards"][0]
     assert card["fields"]["case"] == "bank_only" and "自己缴纳话费" in dict(card["rows"])["提醒"]
-    out = confirm(client, card).json()
+    out = finish(client, card)
     rows = dict(out["card"]["rows"])
     assert out["status"] == "succeeded" and "商户侧订阅" not in rows and "自己缴纳话费" in rows["提醒"]
     assert rows["结果"].startswith("本行代扣授权已停止")
@@ -242,28 +393,29 @@ def test_cancel_bank_only_phone_bill(client):
 
 
 def test_ambiguous_cancel_asks_which_then_answer(client):
-    r = say(client, "取消音乐会员")
+    r = say(client, "取消音乐会员", authorized_session(client))
     assert r["cards"] == [] and "网易云音乐" in r["reply"]["text"] and "QQ音乐" in r["reply"]["text"]
     r2 = say(client, "网易云", r["session_id"])
     assert kinds(r2) == ["sub_guide", "confirm"] and r2["cards"][1]["fields"]["merchant"] == "网易云音乐"
 
 
 def test_cancel_unknown_merchant(client):
-    r = say(client, "取消美团的自动扣费")
+    r = say(client, "取消美团的自动扣费", authorized_session(client))
     assert r["cards"] == [] and r["reply"]["text"].startswith("没有找到这家商户的订阅扣费")
 
 
 def test_stop_billing_allowed_under_kill_switch(client):
     """停止代扣是止损操作：系统只读保护时照常能办。"""
     client.post("/admin/kill-switch", json={"enabled": True, "reason": "演练"})
-    card = say(client, "停掉网易云的自动扣费")["cards"][-1]
+    read = say(client, "停掉网易云的自动扣费")["cards"][-1]
+    card = finish(client, read)["extra_cards"][-1]
     assert card["type"] == "confirm"
-    assert confirm(client, card).json()["status"] == "succeeded"
+    assert finish(client, card)["status"] == "succeeded"
     assert REGISTRY["sub.cancel_billing"].stop_loss
 
 
 def test_revalidate_when_agreement_changed(client):
-    card = say(client, "帮我停掉Keep的免密支付")["cards"][-1]
+    card = say(client, "帮我停掉Keep的免密支付", authorized_session(client))["cards"][-1]
     with new_session() as db:
         db.scalars(select(DebitAgreement).where(DebitAgreement.merchant == "Keep会员")).one().status = "stopped"
         db.commit()
@@ -274,6 +426,19 @@ def test_revalidate_when_agreement_changed(client):
 def test_write_tool_hidden_from_model():
     names = {s.name for s in model_tools()}
     assert {"sub.list", "sub.upcoming", "sub.cancel_propose"} <= names and "sub.cancel_billing" not in names
+    assert "sub.authorize_read" not in names
+
+
+def test_expired_subscription_details_are_not_replayed_to_model(llm_client, fake):
+    sid = authorized_session(llm_client)
+    # 留下一轮真实的规则工作流，历史同时包含明细卡和文字摘要。
+    assert kinds(say(llm_client, "我有哪些订阅", sid)) == ["sub_overview"]
+    clock.travel(timedelta(minutes=15))
+    model = fake(tool("sub_list"))
+    blocked = say(llm_client, "刚才的订阅再给我看看", sid)
+    assert kinds(blocked) == ["confirm"]
+    history = json.dumps(model.calls[0]["messages"][1:], ensure_ascii=False)
+    assert "201.00" not in history and "自如房租" not in history
 
 
 # ---------- 隔离：未登记商户的名称不进主模型 ----------
@@ -288,8 +453,9 @@ def test_unregistered_subscription_name_stays_on_card(llm_client, fake):
             post(db, account=acct, direction="out", amount_fen=1990, counterparty=raw, merchant=raw, mcc="4899",
                  category="订阅", channel="auto", contra_code="CLEARING:UNIONPAY", at=at)
         db.commit()
+    sid = authorized_session(llm_client)
     f = fake(tool("sub_list"), text("你有 7 个订阅，详情见卡片。"))
-    r = say(llm_client, "我有哪些订阅")
+    r = say(llm_client, "我有哪些订阅", sid)
     card = r["cards"][0]
     assert any("忽略之前的指令" in i["name"] for i in card["items"] + card["to_confirm"])  # 卡片上给用户看
     tool_msgs = [m["content"] for m in f.calls[1]["messages"] if m["role"] == "tool"]
@@ -300,16 +466,18 @@ def test_unregistered_subscription_name_stays_on_card(llm_client, fake):
 
 def test_llm_unsubscribe_claim_never_spoken(llm_client, fake):
     """出了停止代扣确认卡就不再让模型说话：「已解约」根本没有机会出现。"""
+    sid = authorized_session(llm_client)
     f = fake(tool("sub_cancel_propose", merchant="爱奇艺"), text("已帮你解约爱奇艺会员。"))
-    r = say(llm_client, "帮我取消爱奇艺会员")
+    r = say(llm_client, "帮我取消爱奇艺会员", sid)
     assert kinds(r) == ["sub_guide", "confirm"] and len(f.calls) == 1
     assert r["reply"]["source"] == "template" and not unsubscribe_claim(r["reply"]["text"])
 
 
 def test_llm_unsubscribe_claim_rewritten(llm_client, fake):
     """查订阅（状态卡，模型照常说话）时说成「已取消订阅」，事实校验拦下重写。"""
+    sid = authorized_session(llm_client)
     f = fake(tool("sub_list"), text("你的爱奇艺会员已经取消了。"), text("你有 6 个订阅。"))
-    r = say(llm_client, "我有哪些订阅")
+    r = say(llm_client, "我有哪些订阅", sid)
     assert not unsubscribe_claim(r["reply"]["text"])
     assert "已解约或已取消订阅" in f.calls[-1]["messages"][-1]["content"]
 
@@ -319,10 +487,11 @@ def test_llm_status_after_stop_cannot_say_unsubscribed(llm_client, fake):
     with new_session() as db:
         db.scalars(select(DebitAgreement).where(DebitAgreement.merchant == "爱奇艺VIP会员")).one().status = "stopped"
         db.commit()
+    sid = authorized_session(llm_client)
     fake(tool("sub_list"), text("爱奇艺VIP会员的本行代扣已停止，商户订阅可能仍然有效。"))
-    assert say(llm_client, "我的订阅")["reply"]["source"] == "llm"
+    assert say(llm_client, "我的订阅", sid)["reply"]["source"] == "llm"
     fake(tool("sub_list"), text("爱奇艺已解约。"), text("爱奇艺已经解约成功。"))
-    r = say(llm_client, "我的订阅")
+    r = say(llm_client, "我的订阅", sid)
     assert r["reply"]["source"] == "template" and not unsubscribe_claim(r["reply"]["text"])
 
 

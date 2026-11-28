@@ -352,7 +352,21 @@ def catch_up(db: Session) -> int:
         if acct is None or mom is None:
             continue
         start = date.fromisoformat(through)
-        events = [e for e in calendar(today, mom) if e["at"].date() >= start]
+        agreements: dict[str, list[DebitAgreement]] = {}
+        for agreement in db.scalars(select(DebitAgreement).where(
+                DebitAgreement.user_id == user_id, DebitAgreement.account_id == acct.id)):
+            agreements.setdefault(agreement.merchant, []).append(agreement)
+        events = []
+        for event in calendar(today, mom):
+            at = event["at"]
+            if at.date() < start:
+                continue
+            if event.get("channel") == "auto":
+                signed = [a for a in agreements.get(event["merchant"], []) if a.signed_at <= at]
+                if signed and all(a.status == "stopped" and (a.stopped_at is None or a.stopped_at <= at)
+                                  for a in signed):
+                    continue
+            events.append(event)
         count += _seed_posts(db, acct, events, skip_unfunded=True)
         set_flag(db, key, {**flag, "date": day})
     set_flag(db, CALENDAR_FLAG, {"date": day})

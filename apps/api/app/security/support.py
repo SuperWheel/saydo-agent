@@ -134,7 +134,7 @@ def review(db: Session, trip_id: str, *, user_id: int, self_operated: bool, iden
                 "message": "身份验证没有通过，安全保护保持不变。可以再验证一次，或拨打客服热线 95xxx。"}
     breaker.release(db, trip.id, operator=operator, note=f"核实通过：{record}"[:200])
     others = [r.reason for r in breaker.active_trips(db, user_id) if r.id != trip.id]
-    message = "核实通过，已为你解除这次安全保护，核实记录已存档。现在可以继续办理了。"
+    message = "核实通过，已为你解除这次安全保护。受保护的待办需重新确认和验证；已受理或结果待查的业务请先核对原单回执。"
     if others:
         message += f"另外还有 {len(others)} 项安全保护在生效（{'、'.join(others)}），需要的话可以再联系我核实。"
     return {"status": "released", "outcome": outcome, "record": record, "message": message, "remaining": others,

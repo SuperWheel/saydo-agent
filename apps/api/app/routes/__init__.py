@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -18,13 +18,15 @@ from ..core_mock.ledger import is_balanced, ledger_balance
 from ..core_mock.seed import catch_up, seed
 from ..db import Base, get_db, get_engine, new_session
 from ..flags import kill_switch_on, set_flag
-from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User, new_session_ver
+from ..models import (Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User, WealthProduct,
+                      new_session_ver)
 from ..money import fmt_yuan
 from ..security import breaker, ownership, support
 from ..tools.bill import DETAIL_MAX_DAYS, txn_detail
 from ..tools import card as card_tools
-from ..tools.wealth import product_detail
+from ..tools.wealth import all_products, compare_data, latest_profile, product_detail, product_list, scrub
 from ..tools.automation import pot_txns
+from ..tools.transfer import transfer_receipt
 from ..welcome import get_welcome
 
 
@@ -94,7 +96,8 @@ def chat(body: ChatIn, db: Session = Depends(get_db), user_id: int = Depends(cur
     foreign_session, selection = ownership.foreign_chat_refs(db, user_id, body.session_id, body.selection)
     session_id = None if foreign_session else body.session_id
     r = handle_turn(db, user_id=user_id, session_id=session_id, text=body.text, selection=selection)
-    return {"session_id": r.session_id, "trace_id": r.trace_id, "reply": {"text": r.text, "source": r.source,
+    return {"session_id": r.session_id, "trace_id": r.trace_id, **({"hide_user_text": True} if r.hide_user_text else {}),
+            "reply": {"text": r.text, "source": r.source,
             "ai_generated": r.ai_generated, "workflow": r.workflow, "elapsed_ms": r.elapsed_ms}, "cards": r.cards}
 
 
@@ -124,13 +127,14 @@ def cancel(action_id: str, db: Session = Depends(get_db), user_id: int = Depends
 
 
 class VerifyIn(BaseModel):
-    factor: Literal["face", "sms"]
-    value: str = Field(max_length=200)
+    factor: Literal["face", "sms", "pay_password"]
+    value: SecretStr = Field(max_length=200)
 
 
 @api.post("/auth/challenges/{challenge_id}/verify")
 def verify(challenge_id: str, body: VerifyIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
-    return _outcome(actions.verify_factor, db, challenge_id=challenge_id, factor=body.factor, value=body.value,
+    return _outcome(actions.verify_factor, db, challenge_id=challenge_id, factor=body.factor,
+                    value=body.value.get_secret_value(),
                     user_id=user_id)
 
 
@@ -156,6 +160,24 @@ def pot_transactions(pot_id: str, db: Session = Depends(get_db), user_id: int = 
         raise HTTPException(404, str(e)) from e
 
 
+@api.get("/wealth/products")
+def wealth_products(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    """理财产品列表（只读）：给对比页「添加产品」弹层用，筛选在前端做；适当性 fit 由后端判断。"""
+    with db:
+        products = all_products(db)
+        profile = latest_profile(db, user_id)
+    return product_list(products, profile)
+
+
+@api.get("/transfers/{action_id}")
+def original_transfer(action_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    ownership.require_request_record(db, PendingAction, action_id, user_id)
+    try:
+        return transfer_receipt(db, user_id, action_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
 @api.get("/wealth/products/{code}")
 def wealth_product(code: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """理财产品详情（只读）。申购不在这里：详情页的「申购」按钮走 /chat 的 selection，和对话里说「买」是同一条路。"""
@@ -163,6 +185,28 @@ def wealth_product(code: str, db: Session = Depends(get_db), user_id: int = Depe
     if detail is None:
         raise HTTPException(404, "没有这款产品")
     return detail
+
+
+@api.get("/wealth/compare")
+def wealth_compare(codes: str = Query(default=""), db: Session = Depends(get_db),
+                  user_id: int = Depends(current_user_id)):
+    """理财产品对比数据（只读，REQ-0004）：2–4 个代码按传入顺序返回，与对话对比卡同源，另带每日净值序列。
+    参数不对整单 400，不返回部分数据；不写库、不建待确认动作。"""
+    requested = [code.strip().upper() for code in codes.split(",")]
+    if not 2 <= len(requested) <= 4:
+        raise HTTPException(400, "请提供 2 到 4 个产品代码")
+    if not all(requested):
+        raise HTTPException(400, "产品代码不能为空")
+    if len(set(requested)) != len(requested):
+        raise HTTPException(400, "产品代码不能重复")
+    # 产品和测评取自同一个事务。退出时释放读数据占用的写锁，再计算净值。
+    with db:
+        products = db.scalars(select(WealthProduct).where(WealthProduct.code.in_(requested)))
+        by_code = {p.code: p for p in products}
+        if len(by_code) != len(requested):
+            raise HTTPException(400, "有产品代码不存在，请核对后重新对比")
+        profile = latest_profile(db, user_id)
+    return scrub(compare_data([by_code[code] for code in requested], profile))
 
 
 def _card_call(fn, db: Session, *args):
@@ -437,6 +481,7 @@ _ENTRY_EVENTS = {"entry_face_passed", "entry_face_failed"}
 
 def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
     first = next((e for e in events if e.event_type == "user_message"), None)
+    first_event = events[0].event_type
     level, outcome, flags = None, "replied", []
     for e in events:
         p = e.payload
@@ -448,7 +493,14 @@ def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
             outcome = _OUTCOME_EVENTS[e.event_type] or p.get("status", "succeeded")
         if e.event_type == "injection_suspected":
             flags = p.get("flags", [])
-    text = first.payload.get("text") if first else ("进入前人脸核身" if events[0].event_type in _ENTRY_EVENTS else None)
+    if first is not None:
+        text = first.payload.get("text")
+    elif first_event in _ENTRY_EVENTS:
+        text = "进入前人脸核身"
+    elif first_event == "confidentiality_blocked":
+        text, outcome = "内部提示索取已拒绝", "blocked"
+    else:
+        text = None
     return {"trace_id": trace_id, "session_id": events[0].session_id, "text": text,
             "started_at": events[0].created_at.isoformat(), "ended_at": events[-1].created_at.isoformat(),
             "events": len(events), "level": level, "outcome": outcome, "flags": flags,

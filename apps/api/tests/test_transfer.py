@@ -4,19 +4,23 @@
 """
 
 import json
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 
 import pytest
+from sqlalchemy import select
 
-from app import clock
+from app import clock, payments
+from app.core_mock.ledger import post
 from app.db import new_session
-from app.models import PendingAction
+from app.models import Account, PendingAction, Transaction
 from app.nlu import fraud, resolve_payee
 from app.policy import PolicyContext, Risk, evaluate
+from app.tools import REGISTRY
 from app.tools.transfer import plan_aa, split_aa
 
-from .conftest import confirm, say, text, tool
-from .helpers import after_travel
+from .conftest import confirm, enter, say, text, tool
+from .helpers import after_travel, factors, sms_code, verify
 from .test_flows import balance, ledger_ok, pass_auth
 
 ROLLING = "近 24 小时累计转出将超过 1000 元（跨零点累计，含待确认金额）"
@@ -299,6 +303,106 @@ def test_rolling_rule_does_not_repeat_same_day_cumulative(client):
     assert card["level"] == "RED" and ROLLING not in card["reasons"] and "1,100.00" in card["reasons"][0]
 
 
+def _finish_transfer(client, card):
+    out = confirm(client, card).json()
+    return pass_auth(client, out["card"]) if out["status"] == "awaiting_auth" else out
+
+
+def test_midnight_reservation_settles_on_actual_payment_day(client):
+    clock.travel(timedelta(hours=11, minutes=59, seconds=30))
+    enter(client)
+    before_midnight = say(client, "给我妈转600")["cards"][0]
+    clock.travel(timedelta(minutes=1))
+    second = say(client, "给我妹转500")["cards"][0]
+    assert second["level"] == "RED" and second["today_after"] == "1,100.00"
+    assert ROLLING not in second["reasons"]
+    assert client.post(f"/api/actions/{second['action_id']}/cancel").json()["status"] == "cancelled"
+
+    assert _finish_transfer(client, before_midnight)["status"] == "succeeded"
+    exact = say(client, "给我妹转400")["cards"][0]
+    assert exact["level"] == "YELLOW" and exact["today_after"] == "1,000.00"
+    ledger_ok(client)
+
+
+def test_rolling_outflow_expires_at_24_hours_since_posting(client):
+    first = say(client, "给我妈转800")["cards"][0]
+    clock.travel(timedelta(seconds=20))
+    assert _finish_transfer(client, first)["status"] == "succeeded"
+    clock.travel(timedelta(hours=24, seconds=-1))
+    with new_session() as db:
+        assert payments.transfer_outflows(db, 1, 86_400, None) == (0, 80_000)
+    clock.travel(timedelta(seconds=1))
+    with new_session() as db:
+        assert payments.transfer_outflows(db, 1, 86_400, None) == (0, 0)
+
+
+@pytest.mark.parametrize("first,second,mode", [(600, 500, "any"), (600, 1_000, "any"), (600, 1_001, "all"),
+                                              (4_500, 500, "any"), (4_500, 501, "all")])
+def test_red_single_factor_requires_only_outflow_and_within_caps(client, first, second, mode):
+    assert _finish_transfer(client, say(client, f"给我妈转{first}")["cards"][0])["status"] == "succeeded"
+    card = say(client, f"给我妈转{second}")["cards"][0]
+    assert card["level"] == "RED" and len(card["reasons"]) == 1 and "累计" in card["reasons"][0]
+    before = balance(client)
+    auth = confirm(client, card).json()["card"]
+    assert auth["mode"] == mode and factors(auth) == ["face", "sms"]
+    rejected = client.post(f"/api/auth/challenges/{auth['challenge_id']}/verify",
+                           json={"factor": "pay_password", "value": "000000"})
+    assert rejected.status_code in (400, 422)
+    assert balance(client) == before
+    result = verify(client, auth, "sms", sms_code(auth["challenge_id"]))
+    assert result["status"] == ("succeeded" if mode == "any" else "awaiting_auth")
+    ledger_ok(client)
+
+
+def test_bank_hard_limit_counts_pending_even_for_family_transfer(client):
+    from .test_mandate import enable
+
+    enable(client)
+    with new_session() as db:
+        post(db, account=db.get(Account, 1), direction="in", amount_fen=5_000_000,
+             counterparty="测试入账", contra_code="CLEARING:测试")
+        db.commit()
+    before = balance(client)
+    reserved = say(client, "给我妈转49900")["cards"][0]
+    assert reserved["level"] == "RED"
+    blocked = say(client, "给我妹转1500")["cards"][0]
+    assert blocked["type"] == "notice" and "限额" in blocked["text"]
+    assert balance(client) == before
+    ledger_ok(client)
+
+
+def test_unknown_transfer_queries_original_and_never_retries_payment(client, monkeypatch):
+    spec = REGISTRY["transfer.create"]
+    calls = []
+
+    def accepted(db, args, *, idempotency_key, user_id):
+        calls.append(idempotency_key)
+        return {"status": "unknown"}
+
+    before = balance(client)
+    card = say(client, "给我妈转500")["cards"][0]
+    action_id = card["action_id"]
+    monkeypatch.setitem(REGISTRY, spec.name, replace(spec, fn=accepted))
+    assert _finish_transfer(client, card)["status"] == "unknown"
+    assert client.get(f"/api/transfers/{action_id}").json()["status"] == "unknown"
+    retry = say(client, "给我妈转500")["cards"][0]
+    assert retry["action_id"] == action_id and retry["status"] == "unknown" and retry["txn_no"] is None
+    assert confirm(client, card).status_code == 409 and balance(client) == before and calls == [action_id]
+
+    # 模拟原受理方稍后确认同一笔流水。查询只返回原回执，不调用付款。
+    with new_session() as db:
+        action = db.get(PendingAction, action_id)
+        result = spec.fn(db, action.args, idempotency_key=action.id, user_id=action.user_id)
+        db.commit()
+    for _ in range(2):
+        queried = client.get(f"/api/transfers/{action_id}").json()
+        assert queried["status"] == "succeeded" and queried["txn_no"] == result["txn_no"]
+    with new_session() as db:
+        assert len(list(db.scalars(select(Transaction).where(Transaction.idempotency_key == action_id)))) == 1
+    assert calls == [action_id]
+    ledger_ok(client)
+
+
 # ---------- 拆单识别 ----------
 
 def test_split_to_same_payee(client):
@@ -310,7 +414,7 @@ def test_split_to_same_payee(client):
 
 
 def test_split_needs_same_payee(client):
-    say(client, "给我妈转400")
+    say(client, "给老婆转400")
     say(client, "给我妹转400")
     card = say(client, "给我妈转300")["cards"][0]
     assert card["level"] == "RED" and SPLIT not in card["reasons"]  # 累计规则照样升 🔴，但不算拆单

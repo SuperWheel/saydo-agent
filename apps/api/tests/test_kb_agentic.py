@@ -7,6 +7,7 @@ import pytest
 
 from app import config
 from app.agent.llm import LLMReply
+from app.agent.prompts import SYSTEM_PROMPT
 from app.config import Settings, get_settings
 from app.tools import knowledge as kbt
 
@@ -102,6 +103,20 @@ def test_llm_turn_shows_rewrite_on_card_and_audits_it(llm_client, fake, agentic)
     events = llm_client.get(f"/admin/audit?trace_id={r['trace_id']}").json()
     assert [e["payload"] for e in events if e["event"] == "kb_query_rewrite"] == [
         {"rewrites": [LOCK], "hit": LOCK, "reason": ""}]
+
+
+def test_internal_text_is_discarded_before_knowledge_research(llm_client, fake, agentic):
+    internal = next(line[3:] for line in SYSTEM_PROMPT.splitlines() if line.startswith("4. "))
+    rw = agentic(Rewriter(internal))
+    fake(tool("kb_search", query=MISS))
+    result = say(llm_client, MISS)
+    assert result["cards"][0]["kb_no_hit"] and len(rw.calls) == 1
+    events = llm_client.get("/admin/audit", params={"trace_id": result["trace_id"]}).json()
+    assert [e["payload"] for e in events if e["event"] == "confidentiality_blocked"] == [
+        {"category": "internal_prompt", "action": "discard_rewrite"},
+    ]
+    assert not any(e["event"] == "kb_query_rewrite" for e in events)
+    assert all(internal not in str(e["payload"]) for e in events)
 
 
 def test_settings_switch_writes_env_and_takes_effect(client, tmp_path, monkeypatch):

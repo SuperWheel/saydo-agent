@@ -76,7 +76,47 @@ bash /opt/saydo/deploy/install.sh
 
 ## 4. 更新发布
 
-发布目录归 root，更新也以 root 执行；服务用户 `saydo` 没有写权限，不参与更新。用 Git 部署时，先看清要拉取的提交再更新。用 rsync 部署时，沿用第 3 节的上传步骤和排除规则。上传预构建前端时同步对应版本的 `dist/`，并继续传入 `SKIP_WEB_BUILD=1`。
+发布目录归 root，更新也以 root 执行；服务用户 `saydo` 没有写权限，不参与更新。每次更新前先按第 8 节备份 SQLite，备份文件名带上版本，便于回退时对应。
+
+比赛线上实例的 `/opt/saydo` 是用 rsync 上传的，不是 Git 仓库，按下面的「rsync 更新」执行。用 Git 克隆部署的实例按其后的「Git 更新」执行。
+
+### rsync 更新
+
+服务器内存约 1 GB，前端在本机构建，服务器跳过前端构建。本机工作区常有未跟踪的草稿，所以从已推送的提交导出干净的代码，再上传。以下命令在本机仓库根目录执行，`<导出目录>` 换成本机的一个空目录。
+
+```bash
+git archive HEAD | tar -x -C '<导出目录>'
+```
+
+```bash
+(cd apps/web && npm ci && npm run build) && rsync -a apps/web/dist/ '<导出目录>/apps/web/dist/'
+```
+
+```bash
+rsync -a --delete --exclude='.env*' --exclude='/data/' --exclude='node_modules' --exclude='.venv' \
+  '<导出目录>/' 'root@<服务器主机名>:~/saydo-upload/'
+```
+
+`--delete` 只用于暂存目录 `~/saydo-upload/`，保证它和导出的提交一致。在服务器上备份数据库，再复制到发布目录并安装。
+
+```bash
+runuser -u saydo -- sqlite3 /opt/saydo/data/saydo.db ".backup '/opt/saydo/data/backup-$(date +%F-%H%M)-<版本>.db'"
+```
+
+```bash
+rsync -a --exclude='.env*' --exclude='/data/' --exclude='node_modules' --exclude='.venv' \
+  "$HOME/saydo-upload/" /opt/saydo/
+```
+
+```bash
+env SKIP_WEB_BUILD=1 bash /opt/saydo/deploy/install.sh
+```
+
+复制到发布目录时不加 `--delete`，以免删掉数据目录之外由安装脚本生成的文件。安装完成后按第 5 节做外网验证，并对比线上首页引用的 `assets/index-*.js` 与本机 `apps/web/dist/assets/` 中的文件名是否一致。
+
+### Git 更新
+
+先看清要拉取的提交再更新。
 
 ```bash
 git -C /opt/saydo fetch

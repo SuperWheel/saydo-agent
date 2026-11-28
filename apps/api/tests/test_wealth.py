@@ -1,5 +1,5 @@
 """理财（WS5）：测评问卷只能由用户逐题点选、适当性硬拦截（提议 + 执行前重新校验 + 执行时三处）、申购 🔴 + 风险揭示、
-赎回 🟡/🔴 分级、推荐 / 对比 / 持仓的数字由后端计算、话术不承诺本金或收益。默认走规则兜底模式，模型路径用脚本化的假模型。"""
+主动赎回 🔴、推荐 / 对比 / 持仓的数字由后端计算、话术不承诺本金或收益。默认走规则兜底模式，模型路径用脚本化的假模型。"""
 
 import json
 from datetime import timedelta
@@ -85,7 +85,7 @@ def set_profile(level: int, *, days_ago: int = 0) -> None:
 def test_seed_products_cover_r1_to_r5_and_are_fictional(client):
     with new_session() as db:
         ps = db.scalars(select(WealthProduct)).all()
-        assert 6 <= len(ps) <= 8
+        assert len(ps) == 7
         assert {p.risk_level for p in ps} == {1, 2, 3, 4, 5}
         assert all(p.name.endswith("（虚构）") for p in ps)
         assert {p.term_days for p in ps} >= {0, 30, 90, 365}  # 活期到 365 天
@@ -132,16 +132,18 @@ def test_rule_main_chain_assess_recommend_subscribe(client):
     assert ["风险承受能力", "C3 平衡型"] in card["rows"]
     assert profile_count() == 1  # 确认之前不生效
     out = confirm(client, card).json()
+    if out["status"] == "awaiting_auth":
+        out = pass_auth(client, out["card"])
     assert out["status"] == "succeeded" and out["card"]["status_label"] == "保存测评结果成功"
     assert profile_count() == 2
 
     # 推荐：只出 R ≤ C3 的产品，R4 / R5 进过滤清单并说明原因
-    rec = only(say(client, "有什么适合我的理财", sid))
+    rec = only(say(client, "推荐理财，拟投20000元，保留0元，365天后用款", sid))
     assert rec["type"] == "wealth_recommend"
     assert rec["items"] and all(i["risk_n"] <= 3 for i in rec["items"])
     filtered = {f["name"]: f["reason"] for f in rec["filtered"]}
     assert "均衡配置混合（虚构）" in filtered and "科技成长股票（虚构）" in filtered
-    assert "高于你的 C3 平衡型" in filtered["科技成长股票（虚构）"]
+    assert "高于你的风险承受能力 C3 平衡型" in filtered["科技成长股票（虚构）"]
     assert rec["diff"] and compliant(rec)
 
     # 申购：🔴 + 风险揭示 → 确认 → 人脸 + 短信 → 回执
@@ -202,7 +204,8 @@ def test_assess_raising_level_needs_strong_auth(client):
 def _subscribe_args(code: str, amount: int = 1_000_000) -> dict:
     with new_session() as db:
         p = db.get(WealthProduct, code)
-        return {"product_code": code, "amount_fen": amount, "account_id": 1, "risk_level": p.risk_level}
+        return {"product_code": code, "amount_fen": amount, "account_id": 1, "risk_level": p.risk_level,
+                "sub_fee_bp": p.sub_fee_bp}
 
 
 @pytest.mark.parametrize("level,code,blocked", [
@@ -317,7 +320,7 @@ def test_subscribe_amount_with_product_digits(client):
 
 def test_recommend_respects_horizon_and_amount(client):
     sid = assess(client, C3)
-    rec = only(say(client, "3个月内要用的钱放哪", sid))
+    rec = only(say(client, "拟投20000元，保留0元，3个月内要用的钱放哪", sid))
     assert all(not i["term"].startswith("封闭") or int(i["term"].split()[1]) <= 90 for i in rec["items"])
     assert any("年年盈" in f["name"] and "超过你的资金使用期限" in f["reason"] for f in rec["filtered"])
     assert rec["weights"].startswith("流动性 35%") is False  # 90 天不算「1 个月内要用」
@@ -329,8 +332,8 @@ def test_recommend_respects_horizon_and_amount(client):
 
 def test_recommend_scores_are_deterministic(client):
     sid = assess(client, C3)
-    a = only(say(client, "推荐理财产品", sid))
-    b = only(say(client, "推荐理财产品", sid))
+    a = only(say(client, "推荐理财产品，拟投20000元，保留0元，365天后用款", sid))
+    b = only(say(client, "推荐理财产品，拟投20000元，保留0元，365天后用款", sid))
     assert [(i["code"], i["score"]) for i in a["items"]] == [(i["code"], i["score"]) for i in b["items"]]
     assert a["items"] == sorted(a["items"], key=lambda i: -i["score"])
 
@@ -377,10 +380,10 @@ def test_purchase_is_not_counted_as_spending(client):
     assert spend(before) == spend(after)
 
 
-# ---------- 赎回 🟡/🔴 ----------
+# ---------- 赎回 🔴 ----------
 
 @pytest.mark.parametrize("sentence,level,hits", [
-    ("赎回1万活钱宝", "YELLOW", []),
+    ("赎回1万活钱宝", "RED", []),
     ("活钱宝全部赎回", "RED", ["wealth_redeem_large"]),                               # ≥ 5 万
     ("均衡配置混合全部赎回", "RED", ["wealth_redeem_early_fee", "wealth_redeem_loss"]),  # 不满 30 天 + 净值回落
 ])
@@ -395,14 +398,25 @@ def test_redeem_levels(client, sentence, level, hits):
         assert "亏损" in card["warning"] and any(k == "赎回费" for k, _ in card["rows"])
 
 
-def test_redeem_yellow_executes_exact_amount(client):
+def test_redeem_requires_both_factors_and_executes_once(client):
     r = say(client, "赎回活钱宝")
     assert "当前可赎回约" in r["reply"]["text"]
     card = only(say(client, "1万", r["session_id"]))
-    assert card["level"] == "YELLOW" and card["amount"] == "10,000.00"
+    assert card["level"] == "RED" and card["amount"] == "10,000.00"
     units = holding_of("WM01")[0].units_c
     out = confirm(client, card).json()
+    assert out["status"] == "awaiting_auth"
+    from .helpers import pass_face, sms_code, verify
+    challenge = out["card"]["challenge_id"]
+    assert [f["factor"] for f in out["card"]["factors"]] == ["face", "sms"]
+    refused = client.post(f"/api/auth/challenges/{challenge}/verify", json={"factor": "pay_password", "value": "000000"})
+    assert refused.status_code in (400, 409, 422)
+    assert pass_face(client, out["card"])["status"] == "awaiting_auth"
+    assert balance(client) == BALANCE and holding_of("WM01")[0].units_c == units
+    set_profile(1)  # 验证途中下调风险等级，退出权持续有效
+    out = verify(client, out["card"], "sms", sms_code(challenge))
     assert out["status"] == "succeeded" and out["card"]["status_label"] == "赎回成功"
+    assert confirm(client, card).status_code == 409
     assert balance(client) == "38,650.32" and ledger_ok(client)
     assert 0 < holding_of("WM01")[0].units_c < units
 
@@ -542,7 +556,7 @@ def test_wealth_does_not_steal_other_intents(sentence, intent):
 # ---------- 推荐之后按序号买、产品详情卡上买 ----------
 
 def recommend_items(client, sid: str) -> list[dict]:
-    card = only(say(client, "推荐点理财产品", sid))
+    card = only(say(client, "推荐点理财产品，拟投20000元，保留0元，365天后用款", sid))
     assert card["type"] == "wealth_recommend" and len(card["items"]) >= 2
     return card["items"]
 
@@ -550,7 +564,8 @@ def recommend_items(client, sid: str) -> list[dict]:
 def test_buy_by_ordinal_after_recommend(client):
     sid = assess(client, C3)
     items = recommend_items(client, sid)
-    r = say(client, "买第一个", sid)
+    pick = only(say(client, "买第一个", sid))
+    r = say(client, "", sid, selection=pick["options"][0]["selection"])
     assert r["reply"]["text"].startswith("买多少？") and items[0]["name"] in r["reply"]["text"]
     card = only(say(client, "2万", sid))
     assert card["type"] == "confirm" and card["level"] == "RED" and card["amount"] == "20,000.00"
@@ -565,7 +580,8 @@ def test_buy_by_ordinal_after_recommend(client):
 def test_buy_by_ordinal_with_amount(client, sentence, index, amount):
     sid = assess(client, C3)
     items = recommend_items(client, sid)
-    card = only(say(client, sentence, sid))
+    pick = only(say(client, sentence, sid))
+    card = only(say(client, "", sid, selection=pick["options"][0]["selection"]))
     assert card["type"] == "confirm", card
     assert card["amount"] == amount and ["产品", items[index]["name"]] in card["rows"]
 
@@ -615,3 +631,131 @@ def test_product_detail(client):
 def test_ordinal_rule_intent(utterance, op):
     i = rule_intent(utterance)
     assert (i.intent, i.slots["op"]) == ("wealth", op)
+
+def test_budget_card_budget_changes_and_public_details(client):
+    from app.models import Account
+    set_profile(3)
+    with new_session() as db:
+        acct = db.scalars(select(Account).where(Account.user_id == 1, Account.kind == "debit")).one()
+        acct.balance_fen = 400_000
+        db.commit()
+    pending = say(client, "买1000元活钱宝")
+    sid = pending["session_id"]
+    assert only(pending)["type"] == "confirm"
+    form = only(say(client, "推荐理财", sid))
+    assert form["needs_budget"] and form["available_fen"] == 300_000
+    due = (now().date() + timedelta(days=7)).isoformat()
+    req = {"type": "wealth_budget", "amount": "2000", "retain": "2500", "need_on": due}
+    rec = only(say(client, "", sid, selection=req))
+    assert rec["funds_fen"] == 50_000 and rec["budget"]["need_on"] == due
+    assert [item["code"] for item in rec["items"]] == ["WM01"]
+    assert "C3" in next(f["reason"] for f in rec["filtered"] if f["code"] == "WM06")
+    assert not client.get("/api/wealth/products/WM06").json()["can_buy"]
+    empty = only(say(client, "", sid, selection={**req, "retain": "3000"}))
+    assert not empty["items"] and len(empty["filtered"]) == 7 and empty["funds_fen"] == 0
+    invalid = only(say(client, "", sid, selection={**req, "need_on": "2020-01-01"}))
+    assert invalid["needs_budget"] and not invalid["items"]
+    with new_session() as db:
+        assert len(db.scalars(select(PendingAction)).all()) == 1
+
+
+def test_chat_budget_deadline_includes_settlement_and_fee_free_holding_period(client):
+    set_profile(3)
+    result = say(client, "推荐理财，我有3000元可支配，七天后用款，须留2500元，拟投2000元")
+    first = only(result)
+    assert first["budget"]["retain_fen"] == 250_000 and first["funds_fen"] == 200_000
+    assert first["weights"].startswith("流动性 35%")
+    assert "赎回费" in next(f["reason"] for f in first["filtered"] if f["code"] == "WM05")
+    second = only(say(client, "用款日改为30天后", result["session_id"]))
+    assert any(f["code"] == "WM02" and "到账" in f["reason"] for f in second["filtered"])
+    third = only(say(client, "用款日改为31天后", result["session_id"]))
+    assert not third["weights"].startswith("流动性 35%")
+    assert "WM02" in [p["code"] for p in third["items"]]
+    acceptance = say(client, "采纳你的推荐", result["session_id"])
+    assert not acceptance["cards"] and "单独选择" in acceptance["reply"]["text"]
+    with new_session() as db:
+        assert not db.scalars(select(PendingAction)).all()
+
+
+def test_redemption_revalidates_quote_and_displays_each_lot(client):
+    card = only(say(client, "均衡配置混合全部赎回"))
+    rows = dict(card["rows"])
+    assert any(label.startswith("批次 ") for label in rows)
+    assert {"赎回费", "预计净到账", "到账时间"} <= rows.keys()
+    with new_session() as db:
+        db.get(WealthProduct, "WM06").redeem_fee_bp += 10
+        db.commit()
+    out = confirm(client, card).json()
+    assert out["status"] == "invalidated" and "报价" in out["card"]["text"]
+    assert balance(client) == BALANCE
+
+def test_selected_product_rerated_and_repeat_purchase_still_red(client):
+    set_profile(3)
+    rec = say(client, "推荐理财，拟投2000元，须留0元，90天后用款")
+    sid = rec["session_id"]
+    code = only(rec)["items"][0]["code"]
+    with new_session() as db:
+        db.get(WealthProduct, code).risk_level = 4
+        db.commit()
+    blocked = only(say(client, "", sid, selection={"type": "wealth_buy", "code": code, "amount_text": "2000"}))
+    assert blocked["type"] == "notice" and "不能申购" in blocked["text"]
+    with new_session() as db:
+        assert not db.scalars(select(PendingAction)).all()
+    for _ in range(2):
+        card = only(say(client, "买1000元稳盈30天", sid))
+        assert card["level"] == "RED"
+        challenge = confirm(client, card).json()["card"]
+        assert [f["factor"] for f in challenge["factors"]] == ["face", "sms"]
+        assert pass_auth(client, challenge)["status"] == "succeeded"
+    assert len(holding_of("WM02")) == 2 and ledger_ok(client)
+
+
+def test_redemption_refuses_lot_owner_change(client):
+    card = only(say(client, "赎回100元活钱宝"))
+    with new_session() as db:
+        lot = db.scalars(select(WealthHolding).where(WealthHolding.product_code == "WM01")).one()
+        from app.models import User
+        other = User(name="乙", phone_masked="139****0002")
+        db.add(other)
+        db.flush()
+        lot.user_id = other.id
+        lot_id, units = lot.id, lot.units_c
+        db.commit()
+    response = confirm(client, card)
+    assert response.status_code == 404 and response.json()["detail"] == "记录不存在"
+    with new_session() as db:
+        assert db.get(PendingAction, card["action_id"]).status == "invalidated"
+        assert db.get(WealthHolding, lot_id).units_c == units
+    assert balance(client) == BALANCE
+
+
+@pytest.mark.parametrize("previous,expected", [(None, "YELLOW"), (3, "YELLOW"), (4, "YELLOW"), (2, "RED")])
+def test_assessment_save_levels_and_validity_boundary(client, previous, expected):
+    with new_session() as db:
+        for old in db.scalars(select(RiskProfile)):
+            db.delete(old)
+        db.commit()
+    if previous:
+        set_profile(previous)
+    req = say(client, "风险测评")
+    card = only(submit(client, req["session_id"], only(req)["qid"], C3))
+    assert card["level"] == expected
+    result = confirm(client, card).json()
+    if result["status"] == "awaiting_auth":
+        result = pass_auth(client, result["card"])
+    assert result["status"] == "succeeded"
+    with new_session() as db:
+        profile = wealth.latest_profile(db, 1)
+        assert profile.level == 3 and profile.expires_at - profile.assessed_at == timedelta(days=365)
+        profile.expires_at = now()
+        db.commit()
+    assert only(say(client, "推荐理财", req["session_id"]))["type"] == "wealth_quiz"
+
+
+def test_redeem_r4_after_downgrade_to_c1(client):
+    set_profile(4)
+    card = only(say(client, "均衡配置混合全部赎回"))
+    challenge = confirm(client, card).json()["card"]
+    set_profile(1)
+    assert pass_auth(client, challenge)["status"] == "succeeded"
+    assert not holding_of("WM06") and ledger_ok(client)

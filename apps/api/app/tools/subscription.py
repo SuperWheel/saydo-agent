@@ -1,4 +1,4 @@
-"""订阅代扣（WS6）：识别 + 总览 🟢（F-SB-01/02）、临期扣费提醒 🟢（F-SB-03）、取消（F-SB-04）。
+"""订阅代扣（WS6）：总览及临期扣费首次黄级读取，同会话范围内复用。停止代扣单独核身。
 
 取消分三种情况，如实告知结果（技术文档 §7.3）：
 - 只在本行：扣费只靠本行协议（如话费自动缴费），停止本行代扣授权 🟡 就不会再扣；
@@ -19,16 +19,17 @@ from sqlalchemy.orm import Session
 from ..analytics import recurring
 from ..analytics.recurring import Detection, Recurring
 from ..agent import quarantine
-from ..auth.actions import PolicyEnv, base_context, propose_action
+from ..auth.actions import PolicyEnv, propose_action
 from ..cards import SOURCE_CORE, action_display, notice_card
 from ..clock import now
 from ..core_mock.ledger import LedgerError
 from ..core_mock.merchants import MERCHANTS
 from ..core_mock.subscriptions import AFTER_STOP, MERCHANT_SIDE, cancel_guide
-from ..models import Account, DebitAgreement
+from ..models import Account, ChatSession, DebitAgreement, PendingAction
 from ..money import fmt_yuan
 from ..policy import PolicyContext, Risk
 from . import ToolContext, ToolResult, bank_tool
+from .subscription_access import GRANT_KEY, account_for, account_label, check_read, covers, require_verified
 
 AGREEMENT_KIND = {"withhold": "本行代扣（自动缴费）", "nopwd": "本行免密支付"}
 NOT_OURS = "非本行协议扣款（可能经第三方支付平台）"
@@ -43,14 +44,10 @@ _GENERIC = {"音乐": "音乐", "视频": "视频", "健身": "Keep", "运动": 
 
 # ---------- 识别结果 + 协议状态 ----------
 
-def detection(ctx_db: Session, user_id: int) -> Detection:
-    return recurring.load_detection(ctx_db, user_id, now())
-
-
-def _agreements(db: Session, user_id: int) -> dict[str, DebitAgreement]:
+def _agreements(db: Session, user_id: int, account_id: int) -> dict[str, DebitAgreement]:
     """登记商户 → 代扣协议。同一商户有多份时，有效的优先、新签的优先。"""
     out: dict[str, DebitAgreement] = {}
-    for a in db.scalars(select(DebitAgreement).where(DebitAgreement.user_id == user_id)
+    for a in db.scalars(select(DebitAgreement).where(DebitAgreement.user_id == user_id, DebitAgreement.account_id == account_id)
                         .order_by(DebitAgreement.signed_at, DebitAgreement.id)):
         if a.merchant not in out or a.status == "active" or out[a.merchant].status != "active":
             out[a.merchant] = a
@@ -121,11 +118,13 @@ def _card_item(r: Recurring, agr: DebitAgreement | None) -> dict:
     return item
 
 
-def _meta() -> dict:
-    return {"as_of": now().strftime("%Y-%m-%d %H:%M"), "source": SOURCE_CORE}
+def _meta(ctx: ToolContext, account: Account) -> dict:
+    return {"as_of": now().strftime("%Y-%m-%d %H:%M"), "source": SOURCE_CORE,
+            "authorization": {"account": account_label(account),
+                              "expires_at": ctx.session.state[GRANT_KEY]["expires_at"].replace("T", " ")}}
 
 
-# ---------- F-SB-01/02 识别 + 总览 🟢 ----------
+# ---------- F-SB-01/02 识别 + 总览 ----------
 
 @bank_tool(
     name="sub.list", domain="subscription", base_risk=Risk.GREEN,
@@ -134,8 +133,11 @@ def _meta() -> dict:
     capability="查订阅和自动扣费（每月花多少、下次扣费日）", examples=("我每个月订阅花多少",),
 )
 def overview(ctx: ToolContext) -> ToolResult:
-    det = detection(ctx.db, ctx.user_id)
-    agrs = _agreements(ctx.db, ctx.user_id)
+    account = account_for(ctx)
+    if gate := check_read(ctx, account, op="overview"):
+        return gate
+    det = recurring.load_detection(ctx.db, ctx.user_id, now(), account_id=account.id)
+    agrs = _agreements(ctx.db, ctx.user_id, account.id)
     subs = det.subscriptions
     active = [r for r in subs if _state(r, agrs.get(r.party)) == "active"]
     yearly = sum(r.yearly_fen for r in active)
@@ -167,12 +169,12 @@ def overview(ctx: ToolContext) -> ToolResult:
         "to_confirm": [{"name": r.display, "cycle": r.cycle.label, "amount": fmt_yuan(r.amount_fen),
                         "confidence": f"{round(r.confidence * 100)}%"} for r in det.ask],
         "excluded": [{"name": e["display"], "reason": e["reason"]} for e in det.excluded],
-        "note": METHOD_NOTE, "reply": reply, **_meta(),
+        "note": METHOD_NOTE, "reply": reply, **_meta(ctx, account),
     }
     return ToolResult(data, card)
 
 
-# ---------- F-SB-03 临期扣费提醒 🟢 ----------
+# ---------- F-SB-03 临期扣费提醒 ----------
 
 def _upcoming(det: Detection, agrs: dict, within: int) -> list[Recurring]:
     return [r for r in det.subscriptions
@@ -193,19 +195,21 @@ def upcoming(ctx: ToolContext, within_days: int | str | None = None) -> ToolResu
         within = min(31, max(1, int(within_days))) if within_days not in (None, "") else DEFAULT_WINDOW_DAYS
     except (TypeError, ValueError):
         within = DEFAULT_WINDOW_DAYS
-    det = detection(ctx.db, ctx.user_id)
-    agrs = _agreements(ctx.db, ctx.user_id)
+    account = account_for(ctx)
+    if gate := check_read(ctx, account, op="upcoming", days=within):
+        return gate
+    det = recurring.load_detection(ctx.db, ctx.user_id, now(), account_id=account.id)
+    agrs = _agreements(ctx.db, ctx.user_id, account.id)
     due = _upcoming(det, agrs, within)
     total = sum(r.amount_fen for r in due)
-    balance = ctx.db.scalar(select(Account.balance_fen).where(Account.user_id == ctx.user_id, Account.kind == "debit")) or 0
-    short = total > balance
+    short = total > account.balance_fen
     if not due:
         reply = f"未来 {within} 天没有订阅要扣费。"
     else:
         first = due[0]
         reply = (f"未来 {within} 天有 {len(due)} 笔订阅扣费，合计 {fmt_yuan(total)} 元；"
                  f"最近一笔是{_md(first.next_due)}{_name(first)} {fmt_yuan(first.amount_fen)} 元。")
-        reply += "借记卡余额可能不够扣，记得留足余额。" if short else ""
+        reply += "账户余额可能不够扣，记得留足余额。" if short else ""
         if ups := [r for r in due if r.price_up_from_fen]:
             reply += f"其中{_name(ups[0])}比上期涨价了。"
     data = {"within_days": within, "count": len(due), "total_yuan": fmt_yuan(total), "total_fen": total,
@@ -216,18 +220,26 @@ def upcoming(ctx: ToolContext, within_days: int | str | None = None) -> ToolResu
     card = {"type": "sub_upcoming", "title": f"未来 {within} 天的订阅扣费", "within_days": within, "count": len(due),
             "total": fmt_yuan(total), "balance_enough": not short,
             "items": [_card_item(r, agrs.get(r.party)) | {"date": _md(r.next_due)} for r in due],
-            "reply": reply, **_meta()}
+            "reply": reply, **_meta(ctx, account)}
     return ToolResult(data, card)
 
 
-def reminders_due(db: Session, user_id: int) -> list[dict]:
+def reminders_due(db: Session, user_id: int, session_id: str | None = None) -> list[dict]:
     """主动提醒（给定时任务 / 时间快进用）：今天正好到提前量的订阅。月付提前 3 天，年付提前 14 天和 3 天各一次。"""
-    det = recurring.load_detection(db, user_id, now())
-    agrs = _agreements(db, user_id)
+    session = db.get(ChatSession, session_id) if session_id else None
+    grant = (session.state or {}).get(GRANT_KEY) if session else None
+    if not grant or not covers(session, user_id, grant["account_id"], "upcoming", 1):
+        return []
+    account = db.get(Account, grant["account_id"])
+    if account is None or account.user_id != user_id:
+        return []
+    det = recurring.load_detection(db, user_id, now(), account_id=account.id)
+    agrs = _agreements(db, user_id, account.id)
     out = []
     for r in det.subscriptions:
         days = _days_left(r.next_due)
-        if _state(r, agrs.get(r.party)) == "active" and days in r.cycle.lead_days:
+        if (_state(r, agrs.get(r.party)) == "active" and days in r.cycle.lead_days
+                and covers(session, user_id, account.id, "upcoming", days)):
             text = f"{_name(r)}将在{_md(r.next_due)}扣费 {fmt_yuan(r.amount_fen)} 元"
             if r.price_up_from_fen:
                 text += f"（比上期的 {fmt_yuan(r.price_up_from_fen)} 元涨价了）"
@@ -287,10 +299,25 @@ def _guide_card(name: str, case: str, guide, bank_part: str) -> dict:
     }},
 )
 def propose_cancel(ctx: ToolContext, merchant: str | None = None) -> ToolResult:
-    det = detection(ctx.db, ctx.user_id)
-    agrs = _agreements(ctx.db, ctx.user_id)
-    subs = {r.party: r for r in det.subscriptions if r.registered}
-    names = list(subs) + [m for m, a in agrs.items() if m not in subs and a.status == "active"]
+    account = account_for(ctx)
+    grant = (ctx.session.state or {}).get(GRANT_KEY) or {}
+    # 先前只看了临期扣费时，可直接选择当时范围内点名的商户。其他候选须另获读取授权。
+    names = []
+    if (account and ctx.channel == "app" and grant.get("scope") == "upcoming"
+            and covers(ctx.session, ctx.user_id, account.id, "upcoming", grant["days"])):
+        det = recurring.load_detection(ctx.db, ctx.user_id, now(), account_id=account.id)
+        agrs = _agreements(ctx.db, ctx.user_id, account.id)
+        due = _upcoming(det, agrs, grant["days"])
+        subs = {r.party: r for r in due if r.registered}
+        hinted = quarantine.normalize(merchant).lower()
+        names = [n for n in subs if any(alias in hinted for alias in _aliases(n))]
+    if not names:
+        if gate := check_read(ctx, account, op="cancel", merchant=merchant):
+            return gate
+        det = recurring.load_detection(ctx.db, ctx.user_id, now(), account_id=account.id)
+        agrs = _agreements(ctx.db, ctx.user_id, account.id)
+        subs = {r.party: r for r in det.subscriptions if r.registered}
+        names = list(subs) + [m for m, a in agrs.items() if m not in subs and a.status == "active"]
     found = match_merchants(merchant, names)
     if len(found) != 1:
         options = found or names
@@ -339,10 +366,11 @@ def propose_cancel(ctx: ToolContext, merchant: str | None = None) -> ToolResult:
         ctx.cards.append(_guide_card(name, case, guide, "可以停止（见确认卡）"))  # 指引卡排在确认卡前面
     else:
         rows.append(["提醒", AFTER_STOP.get(name, "停止后需要自己按时缴费")])
-        reply = f"已为你生成停止{name}本行代扣的确认卡，确认后立即生效。{AFTER_STOP.get(name, '')}。".replace("。。", "。")
+        reply = f"已为你生成停止{name}本行代扣的确认卡，需另行确认并核身。{AFTER_STOP.get(name, '')}。".replace("。。", "。")
     display = action_display(title="停止代扣确认", verb="停止本行代扣", summary=f"停止{name}的本行代扣授权", rows=rows,
                              fields={"op": "stop_billing", "case": case, "merchant": name})
-    args = {"agreement_id": agr.id, "merchant": name, "agreement_no": agr.agreement_no, "merchant_side": merchant_side}
+    args = {"agreement_id": agr.id, "account_id": account.id, "merchant": name, "agreement_no": agr.agreement_no,
+            "merchant_side": merchant_side}
     return propose_action(ctx, tool="sub.cancel_billing", args=args, display=display, data={**data, "reply": reply})
 
 
@@ -351,13 +379,17 @@ def propose_cancel(ctx: ToolContext, merchant: str | None = None) -> ToolResult:
 def _billing_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     """执行前用同一个构造器重新校验：协议还在、属于本人、仍然有效。"""
     a = db.get(DebitAgreement, args["agreement_id"])
-    if a is None or a.user_id != env.user_id or a.merchant != args["merchant"] or a.agreement_no != args["agreement_no"]:
+    account = db.get(Account, args["account_id"]) if args.get("account_id") else None
+    if (a is None or a.user_id != env.user_id or not account or account.user_id != env.user_id
+            or a.account_id != account.id or a.merchant != args["merchant"] or a.agreement_no != args["agreement_no"]):
         problem = "代扣协议不存在"
     elif a.status != "active":
         problem = "该代扣协议已经停止"
     else:
         problem = None
-    return base_context(db, env, tool="sub.cancel_billing", block_reason=problem, facts={"op": "stop_billing"})
+    return PolicyContext(tool="sub.cancel_billing", base_level=Risk.YELLOW, stop_loss=True,
+                         injection_flag=env.injection_flag, channel=env.channel,
+                         block_reason=problem, facts={"op": "stop_billing"})
 
 
 @bank_tool(
@@ -366,8 +398,9 @@ def _billing_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     description="停止本行代扣 / 免密支付授权。只能由工具网关凭执行令牌调用。",
 )
 def stop_billing(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
+    require_verified(db, idempotency_key)
     a = db.get(DebitAgreement, args["agreement_id"])
-    if a is None or a.user_id != user_id:
+    if a is None or a.user_id != user_id or a.account_id != args.get("account_id"):
         raise LedgerError("代扣协议校验失败")
     if a.status != "stopped":  # 已经停止：幂等返回
         a.status, a.stopped_at = "stopped", now()
@@ -375,6 +408,22 @@ def stop_billing(db: Session, args: dict, *, idempotency_key: str, user_id: int)
     result = f"本行代扣授权已停止；{ONLY_BILLING}" if args.get("merchant_side", True) else "本行代扣授权已停止，商户不能再从本行账户扣款"
     return {"status": "succeeded", "merchant": a.merchant,
             "receipt_rows": [["结果", result], ["生效时间", f"{a.stopped_at:%Y-%m-%d %H:%M:%S}"]]}
+
+
+def authorized_cards(db: Session, action: PendingAction) -> list[dict]:
+    """因子通过后继续用户原来的读取。停扣仍由独立的确认卡受理。"""
+    session = db.get(ChatSession, action.session_id)
+    ctx = ToolContext(db, action.user_id, session, action.trace_id, [], channel=session.channel,
+                      injection_flag=action.display.get("injection_flag", False))
+    args = action.args
+    if args["scope"] == "upcoming":
+        result = upcoming(ctx, args["days"])
+    elif args["scope"] == "cancel":
+        result = propose_cancel(ctx, args["merchant"])
+    else:
+        result = overview(ctx)
+    ctx.cards.append(result.card or notice_card(result.data["ask"]))
+    return ctx.cards
 
 
 # ---------- 规则兜底（模型不可用时）----------

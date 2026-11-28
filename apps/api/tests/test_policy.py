@@ -43,8 +43,9 @@ def test_small_red_needs_one_factor(kw, mode):
     assert d.level == Risk.RED and d.required_factors == ["face", "sms"] and d.factor_mode == mode
 
 
-def test_yellow_needs_no_factor():
-    assert evaluate(ctx(amount_fen=50_000)).required_factors == []
+def test_yellow_needs_one_factor():
+    decision = evaluate(ctx(amount_fen=50_000))
+    assert decision.required_factors == ["face", "pay_password"] and decision.factor_mode == "any"
 
 
 def test_red_by_default_tool_keeps_two_factors():
@@ -86,7 +87,7 @@ RULES = {
         {"id": "injection_suspected", "elevate_to": "RED", "reason": "疑似注入"},
     ],
     "bank_hard_limits": {"non_counter_daily_max_fen": 5_000_000, "reason": "超限"},
-    "auth": {"YELLOW": [], "RED": ["face", "sms"]},
+    "auth": {"YELLOW": ["face", "pay_password"], "RED": ["face", "sms"]},
 }
 
 

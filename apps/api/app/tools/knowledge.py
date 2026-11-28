@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 
 from .. import audit, knowledge
+from ..agent import confidentiality
 from ..agent.llm import get_llm
 from ..cards import notice_card
 from ..config import get_settings
@@ -55,6 +56,8 @@ def rewrite_query(query: str) -> tuple[list[str], str]:
         return [], "timeout"
     except Exception as e:  # noqa: BLE001  改写失败只是照常回「没查到」
         return [], type(e).__name__
+    if confidentiality.contains_protected((reply.content, reply.reasoning), REWRITE_PROMPT):
+        return [], "internal_prompt"
     out: list[str] = []
     for line in (reply.content or "").splitlines():
         text = mask_pii(_BULLET.sub("", line).strip().strip("「」\"'“”"))[:MAX_QUERY]
@@ -82,7 +85,9 @@ def lookup(query: str, ctx: ToolContext | None = None) -> ToolResult:
             if (again := _search(text, ctx)).hits:
                 found, rewritten = again, text
                 break
-        if ctx is not None:
+        if ctx is not None and reason == "internal_prompt":
+            confidentiality.record_block(ctx.db, ctx.trace_id, ctx.session.id, "discard_rewrite")
+        elif ctx is not None:
             audit.record(ctx.db, ctx.trace_id, "kb_query_rewrite",
                          {"rewrites": rewrites, "hit": rewritten, "reason": reason})
     if not found.hits:

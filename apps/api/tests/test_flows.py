@@ -45,7 +45,8 @@ def test_small_transfer_yellow(client):
     f = card["fields"]
     assert (f["payee"], f["tail"], card["amount"], card["amount_capital"], f["memo"]) == \
            ("王*英", "1234", "500.00", "伍佰元整", "生活费")
-    assert card["rows"] == [["收款人", "王*英"], ["收款银行", "工商银行 · 尾号 1234"], ["备注", "生活费"]]
+    assert card["rows"] == [["收款人", "王*英"], ["收款银行", "工商银行 · 尾号 1234"],
+                            ["付款卡", "Ⅰ类借记卡 · 尾号 6688"], ["备注", "生活费"]]
     out = confirm(client, card).json()
     assert out["status"] == "succeeded" and out["card"]["type"] == "receipt"
     assert balance(client) == "28,150.32"
@@ -65,8 +66,8 @@ def test_wrong_digest_rejected(client):
 
 
 def test_cumulative_escalates_to_red_with_auth(client):
-    sid = say(client, "给我妈转500")["session_id"]
-    first = say(client, "给我妈转500", sid)  # 注：上一张卡未确认也占额度
+    sid = say(client, "给老婆转500")["session_id"]
+    first = say(client, "给我妈转500", sid)  # 不同收款人的待确认卡各自占额度
     assert first["cards"][0]["level"] == "YELLOW"
     r = say(client, "再给我妹转800", sid)
     card = r["cards"][0]

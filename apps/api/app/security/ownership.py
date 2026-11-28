@@ -17,7 +17,8 @@ from ..models import (AABill, AAShare, Account, AuthChallenge, BreakerTrip, Card
 _PARENTS = {AAShare: AABill, AuthChallenge: PendingAction, Transaction: Account}
 _SELECTION_MODELS = {
     "account_id": Account, "from_account_id": Account, "to_account_id": Account,
-    "card_id": Card, "funding_card_id": Card, "contact_id": Contact, "pot_id": WishPot, "refund_to_pot": WishPot,
+    "card_id": Card, "funding_card_id": Card, "from_card_id": Card,
+    "contact_id": Contact, "pot_id": WishPot, "refund_to_pot": WishPot,
     "action_id": PendingAction, "mandate_id": PaymentMandate, "agreement_id": DebitAgreement,
     "holding_id": WealthHolding, "plan_id": TaskPlan, "bill_id": AABill, "share_id": AAShare,
     "aa_bill_id": AABill, "aa_share_id": AAShare, "order_id": MerchantOrder,

@@ -67,6 +67,8 @@ def execute_write(action: PendingAction, token: str, db) -> dict:
     block = breaker.check(db, user_id=action.user_id, tool=action.tool, session_id=action.session_id, args=action.args)
     if block is not None:
         raise GatewayError(block.text.rstrip("。"))  # 熔断状态在策略引擎和网关两处都检查
+    if breaker.expired_trip_for(db, action) is not None:
+        raise GatewayError("安全保护已恢复，旧交易授权已失效，请重新发起")
     action.token_jti = None  # 用过即作废
     try:
         with db.begin_nested():  # 下游异常时回滚本次写入，不留半笔账
