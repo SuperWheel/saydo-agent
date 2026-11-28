@@ -244,3 +244,140 @@ def test_used_closed_window_and_ownership(client_travel, mode):
     assert c.post(path+"/aftersale-quotes", json=params).json()["detail"]["code"] == "AFTERSALE_WINDOW_CLOSED"
     clock.travel(timedelta(minutes=15))
     assert c.post(path+"/aftersale-quotes", json=params).json()["detail"]["code"] == "TICKET_USED"
+
+
+def _bank_trip(c):
+    from .conftest import say
+
+    session = say(c, "你好")["session_id"]
+    req = {"from_place": "上海", "destination": "杭州", "budget_fen": 38000, "arrive_by": "14:00",
+           "date": str(clock.now().date()+timedelta(days=3)), "request_id": "trip"}
+    r = c.post("/api/scene/trips", json=req)
+    assert r.status_code == 200, r.text
+    tid = r.json()["trip_id"]
+    return "/api/scene/trips/"+tid, session
+
+
+def _bank_grant(c, path):
+    passenger = c.get("/api/scene/profile-refs", params={"kind":"passenger"}).json()["items"][0]["ref"]
+    r = c.post("/api/scene/disclosures", json={"recipient":"travel", "purpose":"ticketing", "fields":["identity"],
+               "subject_ref":passenger, "context_ref":path.rsplit("/",1)[-1], "allow":True, "request_id":uuid4().hex})
+    assert r.status_code == 200, r.text
+    return {"passenger_ref":passenger, "grant_ref":r.json()["grant_ref"]}
+
+
+def _authorize(c, session, q, expected="RED"):
+    from .conftest import confirm_only
+    from .helpers import pass_auth
+
+    req = {"operation":q["operation"], "ref":q["quote_ref"], "ref_version":q["version"], "trip_id":q["trip_id"],
+           "session_id":session, "request_id":uuid4().hex}
+    if q["direction"] == "out":
+        req["source_ref"] = "debit"
+    if q.get("grant_ref"):
+        req["grant_ref"] = q["grant_ref"]
+    prop = c.post("/api/scene/proposals", json=req)
+    assert prop.status_code == 200, prop.text
+    assert c.post("/api/scene/proposals", json=req).json()["action_id"] == prop.json()["action_id"]
+    card = prop.json()["card"]
+    assert card["level"] == expected
+    auth = confirm_only(c, card).json()
+    assert auth["status"] == "awaiting_auth", auth
+    result = pass_auth(c, auth["card"])
+    assert result["status"] == "succeeded", result
+    confirm_only(c, card)
+    return result
+
+
+def _ledger_rows():
+    from sqlalchemy import select
+
+    from app.models import Transaction
+
+    with new_session() as db:
+        rows = db.scalars(select(Transaction).where(Transaction.channel == "agent", Transaction.category == "交通出行")
+                          .order_by(Transaction.id))
+        return [(r.direction,r.amount_fen) for r in rows]
+
+
+@pytest.mark.parametrize("mode", ["rail","air"])
+def test_bank_auth_issue_and_refund_once(client, mode):
+    from .helpers import ledger_ok
+
+    path, session = _bank_trip(client)
+    p = _bank_grant(client, path)
+    item = inventory(client, path, mode)["pending_issue"]
+    q = quote(client, path, item, **p).json()
+    assert _ledger_rows() == []
+    _authorize(client, session, q)
+    assert _ledger_rows() == [("out", item["base_fen"])]
+    view = detail(client, path)
+    assert view["tickets"] == []
+    original = view["orders"][0]
+    url = "/api/scene/orders/"+original["order_id"]
+    assert client.get(url).json()["provider_state"] == "issuing"
+    client.post("/dev/fast-forward", json={"hours":1}).raise_for_status()
+    issued = client.get(url).json()
+    assert issued["provider_state"] == "issued" and issued["bank_state"] == "paid"
+    assert client.get(url).json()["ticket_ref"] == issued["ticket_ref"]
+    r = client.post(path+"/aftersale-quotes", json={"ticket_ref":issued["ticket_ref"],"op":"refund"})
+    assert r.status_code == 200, r.text
+    _authorize(client, session, r.json())
+    child = next(o for o in detail(client, path)["orders"] if o["operation"] == "trip.refund")
+    assert (child["provider_state"],child["bank_state"]) == ("refund_accepted","refund_pending")
+    assert _ledger_rows() == [("out", item["base_fen"])]
+    refund_url = "/api/scene/orders/"+child["order_id"]
+    assert client.get(refund_url).json()["bank_state"] == "refunded"
+    assert client.get(refund_url).json()["refund_fen"] == item["base_fen"]-1800
+    assert _ledger_rows() == [("out", item["base_fen"]), ("in", item["base_fen"]-1800)]
+    assert ledger_ok(client)
+
+
+@pytest.mark.parametrize("mode", ["rail","air"])
+def test_bank_deposit_and_balance_refund_allocation(client, mode):
+    from .helpers import ledger_ok
+
+    path, session = _bank_trip(client)
+    p = _bank_grant(client, path)
+    item = inventory(client, path, mode)["presale"]
+    _authorize(client, session, quote(client, path, item, "presale", **p).json())
+    parent = detail(client, path)["orders"][0]
+    assert _ledger_rows() == [("out", 5000)]
+    r = client.post("/dev/fast-forward", json={"hours":1})
+    assert r.status_code == 200, r.text
+    assert any(e.get("type") == "trip.ready" for e in r.json()["events"])
+    q = quote(client, path, item, "balance", presale_order_ref=parent["order_id"], **_bank_grant(client,path)).json()
+    _authorize(client, session, q)
+    price = item["base_fen"]
+    assert _ledger_rows() == [("out",5000),("out",price-5000)]
+    ticket = detail(client, path)["tickets"][0]
+    after = client.post(path+"/aftersale-quotes", json={"ticket_ref":ticket["ticket_ref"],"op":"refund"}).json()
+    assert len(after["refund_parts"]) == 2 and after["total_fen"] == price-1800
+    _authorize(client, session, after)
+    child = next(o for o in detail(client, path)["orders"] if o["operation"] == "trip.refund")
+    refund = client.get("/api/scene/orders/"+child["order_id"]).json()
+    assert refund["bank_state"] == "refunded" and _ledger_rows()[2:] == [("in",price-5000),("in",3200)]
+    assert ledger_ok(client)
+
+
+
+@pytest.mark.parametrize("mode", ["rail","air"])
+def test_bank_original_ticket_change_only_charges_difference(client, mode):
+    from .helpers import ledger_ok
+
+    path, session = _bank_trip(client)
+    p = _bank_grant(client, path)
+    items = inventory(client, path, mode)
+    item, later = items["standard"], items["later"]
+    _authorize(client, session, quote(client, path, item, **p).json())
+    original = detail(client, path)
+    req = {"ticket_ref":original["tickets"][0]["ticket_ref"], "op":"change",
+           "new_offer_ref":later["offer_ref"], "class_ref":later["class_ref"]}
+    q = client.post(path+"/aftersale-quotes", json=req).json()
+    _authorize(client, session, q)
+    assert client.post(path+"/aftersale-quotes", json=req).status_code == 409
+    now = detail(client, path)
+    assert now["transfers"][0]["door_arrival"] != original["transfers"][0]["door_arrival"]
+    assert [t["state"] for t in now["tickets"]] == ["exchanged","issued"]
+    assert _ledger_rows() == [("out",item["base_fen"]),("out",3000)]
+    assert ledger_ok(client)
