@@ -1,5 +1,6 @@
 """商城模拟工具。商品与商户直接取 core_mock.shops，库存采用场景初始尺码夹具。"""
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 
 from ..core_mock import shops
@@ -98,10 +99,21 @@ C.arg("sku","string","core_mock.shops.CATALOG 的 SKU，如 S303","S303",minLeng
 C.arg("size","string","尺码文本；非鞋类用 standard","40",minLength=1)
 common(C,"sku","size",price,sizes,lambda sku:0)
 # 两个领域只共用实际通往地址、资金、报价和原单对账的协议动作。
-SHARED = {"price_breakdown","purchase_proposal","refund_proposal","funding_query","refund_capacity",
-          "aftersale_request","quote_time_left","event_dedup","disclosure_scope","grant_scope_match",
-          "settlement_view","funding_gap"}
-C.tools[:]=[t for t in C.tools if t.name.split(".")[1] in SHARED]
+SHARED = {
+    "shop.price_breakdown": "拆分商城商品款与运费",
+    "shop.purchase_proposal": "为选定商品报价组装购买提议",
+    "shop.refund_proposal": "为商城售后报价准备原路退款提议",
+    "shop.funding_query": "准备商城订单的付款来源查询",
+    "shop.refund_capacity": "核算商品订单尚可退还的金额",
+    "shop.aftersale_request": "按商城原单准备退货询价",
+    "shop.quote_time_left": "核对商品报价剩余有效时间",
+    "shop.event_dedup": "识别重复的商城履约通知",
+    "shop.disclosure_scope": "准备向商城披露收货地址的许可范围",
+    "shop.grant_scope_match": "核对商城收货许可与本单是否匹配",
+    "shop.settlement_view": "并列展示商城履约与银行结算状态",
+    "shop.funding_gap": "试算所选来源支付商城订单的差额",
+}
+C.tools[:] = [replace(tool, title=SHARED[tool.name]) for tool in C.tools if tool.name in SHARED]
 for key,desc,ex in (
     ("category","品类代码，见 category_directory","shoes"),("for_whom","用户指定的收礼对象","妈妈"),
     ("merchant_ref","商户引用，例如 SH01","SH01"),("platform","商户所在平台显示名","京东"),
