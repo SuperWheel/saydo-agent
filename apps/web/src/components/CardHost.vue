@@ -31,6 +31,9 @@ import PaymentOverviewCard from './cards/PaymentOverviewCard.vue'
 import ContactsCard from './cards/ContactsCard.vue'
 import PotDetailCard from './cards/PotDetailCard.vue'
 import PotsCard from './cards/PotsCard.vue'
+import McpGapCard from './cards/McpGapCard.vue'
+import DisclosureCard from './cards/DisclosureCard.vue'
+import CheckoutCard from './cards/CheckoutCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -64,6 +67,10 @@ const CARDS = {
   contacts: ContactsCard,
   pot_detail: PotDetailCard,
   pots: PotsCard,
+  // 跨场景公共卡（REQ-0007 5 号工作包）；6/7/8 的场景卡加在下面
+  mcp_gap: McpGapCard,
+  disclosure: DisclosureCard,
+  scene_checkout: CheckoutCard,
 }
 
 defineProps({ card: { type: Object, required: true } })
