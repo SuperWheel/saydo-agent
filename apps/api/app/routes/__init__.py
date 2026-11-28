@@ -53,10 +53,15 @@ def require_entry(x_entry_token: str = Header(default=""), db: Session = Depends
         raise HTTPException(401, str(e), headers={"X-Entry-Required": "1"}) from e  # 前端据此回到人脸页
 
 
+def _demo_only() -> None:
+    if not get_settings().demo_mode:
+        raise HTTPException(404)
+
+
 public = APIRouter(prefix="/api")  # 不需要进入凭证：健康检查、进入前人脸核身本身
 api = APIRouter(prefix="/api", dependencies=[Depends(require_entry)])
 admin = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
-dev = APIRouter(prefix="/dev")
+dev = APIRouter(prefix="/dev", dependencies=[Depends(_demo_only), Depends(require_admin)])
 
 
 class ChatIn(BaseModel):
@@ -487,12 +492,7 @@ def breaker_support_review(trip_id: str, body: SupportReviewIn, db: Session = De
 
 # ---------- 开发接口（仅演示模式） ----------
 
-def _demo_only():
-    if not get_settings().demo_mode:
-        raise HTTPException(404)
-
-
-@dev.post("/payment-agreement/reset", dependencies=[Depends(_demo_only)])
+@dev.post("/payment-agreement/reset")
 def reset_payment_agreement(db: Session = Depends(get_db)):
     """演示协议流程时撤回用户1的协议和免密授权，不重建银行账本。"""
     row = payments.consent(db, 1)
@@ -505,7 +505,7 @@ def reset_payment_agreement(db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-@dev.post("/seed", dependencies=[Depends(_demo_only)])
+@dev.post("/seed")
 def reset_seed():
     clock.reset()
     engine = get_engine()
@@ -521,7 +521,7 @@ class TravelIn(BaseModel):
     hours: int = 0
 
 
-@dev.post("/time-travel", dependencies=[Depends(_demo_only)])
+@dev.post("/time-travel")
 def time_travel(body: TravelIn):
     at = clock.travel(timedelta(days=body.days, hours=body.hours))
     with new_session() as s:
@@ -529,7 +529,7 @@ def time_travel(body: TravelIn):
     return {"now": at.isoformat()}
 
 
-@dev.post("/aa/shares/{share_id}/pay", dependencies=[Depends(_demo_only)])
+@dev.post("/aa/shares/{share_id}/pay")
 def aa_share_pay(share_id: int, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """模拟 AA 参与人付款（对方银行入账），收款状态从「已发送」变为「已付清」。"""
     from ..tools.transfer import aa_mark_paid  # 转账补全（WS1）
@@ -564,7 +564,7 @@ class FastForwardIn(BaseModel):
     to: str | None = None  # 直接快进到某个时间（ISO，北京时间），如计划卡上的临期时间
 
 
-@dev.post("/fast-forward", dependencies=[Depends(_demo_only)])
+@dev.post("/fast-forward")
 def fast_forward(body: FastForwardIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """时间快进 + 定时扫描：到期的定时转账、心愿罐、到了临期时间的计划立即执行，返回要推送给用户的消息。"""
     from datetime import datetime
