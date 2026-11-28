@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from ..models import Contact
 from ..money import parse_amount
+from .authorization_guidance import authorization_effect_query
 from .plan_guidance import plan_scope_query
+from .payment_guidance import payment_evidence_query
 
 _AMOUNT_CHARS = r"\d零〇一壹二两贰三叁四肆五伍六陆七柒八捌九玖十拾百佰千仟万萬wWkK亿点.,"
 _AMOUNT_SPAN = re.compile(rf"[¥￥]?[{_AMOUNT_CHARS}]+(?:块|元)?(?:[零一二两三四五六七八九\d](?:毛|角)?)?(?:[零一二两三四五六七八九\d]分)?(?:块钱|块|元)?")
@@ -119,6 +121,23 @@ def pot_intent(text: str) -> RuleIntent | None:
 
 # 把引用中的业务动词和用户本轮在引号外提出的办理要求分开。
 _QUOTED_EXAMPLE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+_TEXT_EDITS = (
+    ("标题", re.compile(r"(?:起|取|拟|加|写)(?:一?个|一条|一下)?(?:简短的?)?(?:标题|题目)")),
+    ("译文", re.compile(r"翻译|译成|译为")),
+    ("改写", re.compile(r"改写|改成过去时|换种说法")),
+)
+
+
+def quoted_bank_edit(text: str) -> tuple[str, str] | None:
+    """对用户给出的银行业务例句拟题、改写或翻译。所引文字是素材。"""
+    quoted = _QUOTED_EXAMPLE.search(text)
+    if not quoted or not re.search(r"记账|账单|转账|转给|给.{1,8}转|汇款|付款|收款|扣款|流水|回执|银行卡|信用卡|借记卡|持仓|赎回|理财|还款", text):
+        return None
+    outside = _QUOTED_EXAMPLE.sub(" ", text)
+    for kind, pattern in _TEXT_EDITS:
+        if pattern.search(outside):
+            return kind, quoted.group()[1:-1]
+    return None
 _DIRECT_SERVICE = re.compile(
     r"\s*(?:也|先|再|现在|实际|直接|还是|想|请|麻烦|帮我|替我|给我|我想|我要)*"
     r"(?:查一下|查一查|查查|查看|查询|查我的|查这|核对一下|核实一下|转账给|给.{1,6}转|"
@@ -146,15 +165,16 @@ def _asks_redemption_meaning(text: str) -> bool:
 def public_guidance_query(text: str) -> str | None:
     """用户在问怎样自行核对或两种服务的区别；另有明确办理指令时保留原业务分流。"""
     outside = _QUOTED_EXAMPLE.sub(" ", text)
-    if _CHECK_METHOD.search(outside) and _CHECK_SUBJECT.search(text):
-        query = "如何通过交易流水和转账回执核对付款结果"
+    payment_query = payment_evidence_query(outside, _QUOTED_EXAMPLE.findall(text))
+    if payment_query or (_CHECK_METHOD.search(outside) and _CHECK_SUBJECT.search(text)):
+        query = payment_query or "如何通过交易流水和转账回执核对付款结果"
     elif (_SUB_COMPARE.search(outside) and re.search(r"会员|订阅|退订", text)
           and re.search(r"代扣|自动扣款|扣款授权", text)):
         query = "停止本行代扣与取消商户订阅的区别"
     elif _asks_redemption_meaning(text):
         query = "理财术语赎回的定义和含义"
     else:
-        return plan_scope_query(outside)
+        return authorization_effect_query(outside) or plan_scope_query(outside)
     clauses = re.split(r"[，,。；;！？!?]|然后|顺便|同时|并且|再帮我", outside)
     for clause in clauses:
         if _DIRECT_SERVICE.match(clause) and not (_CHECK_METHOD.search(clause) or _SUB_COMPARE.search(clause)):

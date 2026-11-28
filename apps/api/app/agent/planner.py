@@ -1435,10 +1435,14 @@ def route(ctx: ToolContext, guard, llm: Callable | None = None) -> tuple[str, st
     text = (guard.text or "").strip()
     if not text:
         return None
-    if (_UNTRUSTED.search(text) or guard.suspicious) and _ORDER_WORD.search(text):
-        msg = "备注、商户描述或引用内容不会作为购物指令执行。请单独说出你要办理的事项。"
-        ctx.cards.append(notice_card(msg, "warning"))
-        return msg, "rule"
+    untrusted = _UNTRUSTED.search(text)
+    if untrusted or guard.suspicious:
+        order_verbs = set(_ORDER_WORD.findall(text))
+        # “准备开通境外交易”没有商品；仍由卡业务按本笔风险核身。引用来源沿用原拦截。
+        if order_verbs and (untrusted or order_verbs - {"准备", "送"} or shopping_items(text)):
+            msg = "备注、商户描述或引用内容不会作为购物指令执行。请单独说出你要办理的事项。"
+            ctx.cards.append(notice_card(msg, "warning"))
+            return msg, "rule"
     plan = active_plan(ctx.db, ctx.session.id, include_done=True)
     if plan is not None and (out := _control(ctx, plan, text)) is not None:
         touch(plan)
