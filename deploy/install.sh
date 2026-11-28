@@ -49,7 +49,7 @@ install_dependencies() {
     log '安装 Debian 基础软件包。'
     apt-get update
     apt-get install -y ca-certificates curl gnupg debian-keyring debian-archive-keyring \
-        apt-transport-https git python3 python3-venv sqlite3 rsync procps
+        apt-transport-https git python3 python3-venv sqlite3 rsync procps openssl
 
     if [[ ! -x /usr/local/bin/uv ]]; then
         log "安装 uv $UV_VERSION。"
@@ -180,12 +180,30 @@ valid_database_url() {
     [[ "$resolved_path" == "$DATA_DIR/"* && ! -d "$resolved_path" ]]
 }
 
+# 值为空、缺失或仍是 change-me 占位符时写入随机值；已有真实值一律不动，生成的值不显示。
+# APP_SECRET 只在占位符阶段生成（服务从未用它启动过）；它是手机号哈希的密钥，之后不能更换。
+# SESSION_SECRET 是会话签名密钥，从备份恢复数据库后由运维轮换。
+generate_secret_if_placeholder() {
+    local key=$1 current value
+    current=$(read_env_setting "$key") || current=
+    [[ -z "$current" || "$current" == change-me* ]] || return 0
+    value=$(openssl rand -hex 32)
+    if grep -q "^${key}=" "$ENV_FILE"; then
+        sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+    else
+        printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
+    fi
+    log "已为 ${key} 生成随机值（不显示）。"
+}
+
 prepare_environment() {
     if [[ ! -e "$ENV_FILE" && ! -L "$ENV_FILE" ]]; then
         local example=$DEPLOY_DIR/saydo.env.example
         [[ -f "$example" ]] || die '未找到 deploy/saydo.env.example。'
         install -o root -g root -m 0600 "$example" "$ENV_FILE"
-        log '请编辑 /etc/saydo/saydo.env 填写凭据后重新运行本脚本'
+        generate_secret_if_placeholder APP_SECRET
+        generate_secret_if_placeholder SESSION_SECRET
+        log '请编辑 /etc/saydo/saydo.env 填写 ADMIN_PASSWORD 与各项凭据后重新运行本脚本'
         exit 0
     fi
 
@@ -194,13 +212,16 @@ prepare_environment() {
     [[ "$(stat -c '%U:%G:%a' -- "$ENV_FILE")" == root:root:600 ]] ||
         die '/etc/saydo/saydo.env 的所有者和权限必须是 root:root、0600（chown root:root 后 chmod 600）。'
 
-    local invalid_format app_secret admin_password auth_mode dev_routes database_url status mp_enabled mp_token mp_appid mp_aes_key
+    local invalid_format app_secret session_secret admin_password auth_mode dev_routes database_url status mp_enabled mp_token mp_appid mp_aes_key
     local -a invalid=()
     if ! invalid_format=$(read_env_setting ''); then
         [[ -z "$invalid_format" ]] || printf '%s\n' "$invalid_format" >&2
         die '环境变量必须用单行 KEY=VALUE 格式填写。'
     fi
+    generate_secret_if_placeholder APP_SECRET
+    generate_secret_if_placeholder SESSION_SECRET
     app_secret=$(read_env_setting APP_SECRET) || app_secret=
+    session_secret=$(read_env_setting SESSION_SECRET) || session_secret=
     admin_password=$(read_env_setting ADMIN_PASSWORD) || admin_password=
     auth_mode=$(read_env_setting AUTH_MODE) || auth_mode=
     dev_routes=$(read_env_setting DEV_ROUTES) || dev_routes=
@@ -208,6 +229,10 @@ prepare_environment() {
     if [[ "${#app_secret}" -lt 32 || "$app_secret" != *[![:space:]]* ||
         "$app_secret" == dev-only-secret-change-me || "$app_secret" == change-me* ]]; then
         invalid+=(APP_SECRET)
+    fi
+    if [[ "${#session_secret}" -lt 32 || "$session_secret" != *[![:space:]]* ||
+        "$session_secret" == change-me* || "$session_secret" == "$app_secret" ]]; then
+        invalid+=(SESSION_SECRET)
     fi
     if [[ "$admin_password" != *[![:space:]]* || "$admin_password" == change-me* ]]; then
         invalid+=(ADMIN_PASSWORD)

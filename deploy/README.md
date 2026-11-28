@@ -28,7 +28,8 @@ dig +short saydo.leeyl.de
 | 企业微信机器人 | `WECOM_BOT_ID`、`WECOM_BOT_SECRET` 来自企业微信智能机器人的 API 长连接配置。 |
 | 微信公众号 | `WECHAT_MP_TOKEN`、`WECHAT_MP_APPID`、`WECHAT_MP_AES_KEY` 分别对应 Token、AppID、EncodingAESKey。公网必须使用安全模式：公众号后台「消息加解密方式」选「安全模式」，三项都要填，EncodingAESKey 是后台生成的 43 位字符串，只填在服务器的 `/etc/saydo/saydo.env`，不写进仓库、文档或聊天记录。`WECHAT_MP_ENABLED=true` 而三项不全时，安装脚本拒绝继续。初次验收网页时使用 `WECHAT_MP_ENABLED=false`，联调时启用并将公众号服务器地址设为 `https://saydo.leeyl.de/wx/callback`。 |
 | 运营后台口令 | `ADMIN_PASSWORD` 使用独立口令。 |
-| 应用签名密钥 | `APP_SECRET` 在服务器用 `openssl rand -hex 32` 生成并填入。它同时是手机号哈希的 HMAC 密钥，设定后不要更换，否则已注册的手机号都对不上原账号。 |
+| 应用签名密钥 | `APP_SECRET` 由安装脚本用 `openssl rand -hex 32` 生成并写入环境文件，不显示。它同时是手机号哈希的 HMAC 密钥，设定后不要更换，否则已有手机号会被当成新账号。 |
+| 会话签名密钥 | `SESSION_SECRET` 同样由安装脚本生成，只放在服务器环境文件里，至少 32 位且不能与 `APP_SECRET` 相同。从备份恢复数据库后轮换它，见第 8 节。 |
 
 ## 3. 首次安装
 
@@ -54,7 +55,7 @@ sudo rsync -a --exclude='.env*' --exclude='/data/' --exclude='node_modules' --ex
   "$HOME/saydo-upload/" /opt/saydo/
 ```
 
-运行安装脚本。默认使用 Debian 13 的 Node.js 20.19 构建前端。首次运行复制环境文件样例后退出。填写凭据后再次运行，配置校验通过时启动服务。 [Debian 13 的 Node.js 软件包](https://packages.debian.org/trixie/nodejs) · [Vite 8 的 Node.js 要求](https://vite.dev/blog/announcing-vite8#node-js-support)
+运行安装脚本。默认使用 Debian 13 的 Node.js 20.19 构建前端。首次运行复制环境文件样例，为 `APP_SECRET` 和 `SESSION_SECRET` 生成随机值后退出。填写 `ADMIN_PASSWORD` 与各项凭据后再次运行，配置校验通过时启动服务。 [Debian 13 的 Node.js 软件包](https://packages.debian.org/trixie/nodejs) · [Vite 8 的 Node.js 要求](https://vite.dev/blog/announcing-vite8#node-js-support)
 
 ```bash
 sudo bash /opt/saydo/deploy/install.sh
@@ -161,12 +162,14 @@ sudo systemctl stop saydo-api &&
   sudo systemctl start saydo-api
 ```
 
-恢复后让所有旧会话失效：备份之后签发的会话 cookie 可能和恢复出来的会话版本号相同，不处理的话这些 cookie 仍然有效。下面的命令在启动服务前执行，把每个用户的会话版本设为当前时间戳（远大于退出登录累加出来的版本号），所有人需要重新登录。不要用更换 `APP_SECRET` 的办法让会话失效，它同时是手机号哈希的密钥，换掉后已注册的手机号都对不上原账号。
+从备份恢复数据库后，在环境文件里把 SESSION_SECRET 换成新的随机值并重启服务，使所有旧登录会话失效；不要改 APP_SECRET，它也用于手机号哈希，改了以后已有手机号会被当成新账号。下面的命令写入新值，不在屏幕上显示。
 
 ```bash
-sudo systemctl stop saydo-api &&
-  sudo -u saydo sqlite3 /opt/saydo/data/saydo.db "UPDATE users SET session_ver = CAST(strftime('%s','now') AS INTEGER);" &&
-  sudo systemctl start saydo-api
+sudo sed -i "s|^SESSION_SECRET=.*|SESSION_SECRET=$(openssl rand -hex 32)|" /etc/saydo/saydo.env
+```
+
+```bash
+sudo systemctl restart saydo-api
 ```
 
 恢复后重新检查 `/api/health` 和账号数据。若使用自定义数据库文件名，备份和恢复命令均使用实际文件名。
