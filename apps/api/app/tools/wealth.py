@@ -14,7 +14,7 @@ import secrets
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -62,20 +62,30 @@ def action_display(**kw) -> dict:
 # ---------- 查找 ----------
 
 def all_products(db: Session) -> list[WealthProduct]:
-    return list(db.scalars(select(WealthProduct).order_by(WealthProduct.code)))
+    return list(db.scalars(select(WealthProduct).order_by(func.length(WealthProduct.code), WealthProduct.code)))
 
 
-def _names(p: WealthProduct) -> list[str]:
-    return sorted({p.name, p.name.removesuffix("（虚构）"), *p.aliases, p.code}, key=len, reverse=True)
+_CODE = re.compile(r"WM\d+", re.IGNORECASE)
 
 
 def _named_mentions(db: Session, text: str | None) -> list[tuple[int, WealthProduct]]:
+    if not text:
+        return []
+    # WM010 不能同时命中 WM01。代码整段读取，中文产品名和别名仍可嵌在原话中。
+    positions = {}
+    for match in _CODE.finditer(text):
+        positions.setdefault(match[0].upper(), match.start())
     hits = []
-    for p in all_products(db):
-        pos = min((i for n in _names(p) if (i := (text or "").find(n)) >= 0), default=-1)
-        if pos >= 0:
-            hits.append((pos, p))
-    return sorted(hits, key=lambda x: x[0])
+    for code, name, aliases in db.execute(select(WealthProduct.code, WealthProduct.name, WealthProduct.aliases)):
+        indices = [i for n in (name.removesuffix("（虚构）"), *aliases) if (i := text.find(n)) >= 0]
+        if code in positions:
+            indices.append(positions[code])
+        if indices:
+            hits.append((min(indices), code))
+    if not hits:
+        return []
+    products = {p.code: p for p in db.scalars(select(WealthProduct).where(WealthProduct.code.in_([c for _, c in hits])))}
+    return [(pos, products[code]) for pos, code in sorted(hits)]
 
 
 def find_products(db: Session, text: str | None) -> list[WealthProduct]:
@@ -85,9 +95,12 @@ def find_products(db: Session, text: str | None) -> list[WealthProduct]:
 
 def _clean(db: Session, text: str) -> str:
     """找金额前先去掉产品名（「安享90天」里的 90）并隔开期限（「5万一年内」不能读成 51000）。"""
-    names = sorted({n for p in all_products(db) for n in _names(p)}, key=len, reverse=True)
-    for n in names:
-        text = text.replace(n, " ")
+    found = [p for _, p in _named_mentions(db, text)]
+    codes = {p.code for p in found}
+    text = _CODE.sub(lambda m: " " if m[0].upper() in codes else m[0], text)
+    names = {n for p in found for n in (p.name, p.name.removesuffix("（虚构）"), *p.aliases)}
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, " ")
     return _DURATION.sub(r" \1", strip_ordinal(text))
 
 
@@ -454,10 +467,11 @@ def _scores(cands: list[WealthProduct], level: int, horizon: int | None) -> dict
     1 个月内要用钱时流动性权重调到 0.35、收益降到 0.10。"""
     w_yield, w_risk, w_liq, w_term, w_fee = (0.10, 0.25, 0.35, 0.20, 0.10) if horizon is not None and horizon <= 30 else (
         0.25, 0.25, 0.20, 0.20, 0.10)
-    top = max((yield_ref(p)[2] for p in cands), default=0) or 1
+    yields = {p.code: yield_ref(p)[2] for p in cands}
+    top = max(yields.values(), default=0) or 1
     out = {}
     for p in cands:
-        y = max(yield_ref(p)[2], 0) / top if top > 0 else 0
+        y = max(yields[p.code], 0) / top if top > 0 else 0
         r = 1 - (level - p.risk_level) / 4
         if p.term_days:
             liq = max(0.0, 0.5 - p.term_days / 800)
@@ -681,31 +695,38 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
         ask = "请填写本笔拟投金额、必须保留金额（可填 0）和最早用款日（今天或以后），再筛选产品。"
         if suggestion := _suggest_budget(db, profile, budget, available, risk_limit, today):
             common["suggested_budget"] = suggestion
-        return ToolResult({"status": "need_budget", "message": ask},
-                          scrub({**common, "needs_budget": True, "items": [], "filtered": [], "reply": ask}))
+        return ToolResult({"status": "need_budget", "message": ask, "filtered_total": 0},
+                          scrub({**common, "needs_budget": True, "items": [], "filtered": [], "filtered_total": 0, "reply": ask}))
     _set_question(ctx, None)
     funds = min(amount, max(0, available - retain))
-    cands, filtered = [], []
+    cands, examples = [], {}
+    filtered_total = 0
     for p in all_products(db):
         if p.status != "on_sale":
-            filtered.append({"code": p.code, "name": p.name, "reason": "暂停销售"})
+            group, reason = "closed", "暂停销售"
         elif p.risk_level > profile.level:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"风险等级 {RISK_LABEL[p.risk_level]}，高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"})
+            group = f"risk-{p.risk_level}"
+            reason = f"风险等级 {RISK_LABEL[p.risk_level]}，高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"
         elif p.risk_level > risk_limit:
-            filtered.append({"code": p.code, "name": p.name, "reason": "你希望偏稳，已排除 R3 及以上"})
+            group, reason = "preference", "你希望偏稳，已排除 R3 及以上"
         elif p.min_purchase_fen > funds:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于"
-                                                       f"本次可投资预算 {fmt_yuan(funds)} 元"})
+            group = "minimum"
+            reason = f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于本次可投资预算 {fmt_yuan(funds)} 元"
         elif p.term_days > horizon:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"})
+            group, reason = "term", f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"
         elif p.term_days + p.settle_days > horizon:
             earliest = today + timedelta(days=p.term_days + p.settle_days)
-            filtered.append({"code": p.code, "name": p.name, "reason": f"预计最早 {earliest} 到账，晚于用款日 {due}"})
+            group, reason = "settlement", f"预计最早 {earliest} 到账，晚于用款日 {due}"
         elif p.redeem_fee_bp and p.redeem_fee_days > horizon - p.settle_days:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} "
-                                                       f"赎回费，不适合短期内要用的钱"})
+            group = "fee"
+            reason = f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} 赎回费，不适合短期内要用的钱"
         else:
             cands.append(p)
+            continue
+        filtered_total += 1
+        if group not in examples and len(examples) < 8:
+            examples[group] = {"code": p.code, "name": p.name, "reason": reason}
+    filtered = list(examples.values())
     scores = _scores(cands, profile.level, horizon)
     ranked = sorted(cands, key=lambda p: (-scores[p.code], p.code))[:3]
     items = [{**_product_view(p), "score": scores[p.code], "reasons": _why(p, profile.level, horizon, purpose)}
@@ -718,20 +739,20 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
                  f"排在前面的是{'、'.join(p.name for p in ranked[:2])}。")
     else:
         reply = f"按你的风险承受能力 {LEVEL_LABEL[profile.level]}和资金条件，暂时没有合适的在售产品。"
-    if filtered:
-        reply += f"另有 {len(filtered)} 款不符合条件，原因见卡片。"
+    if filtered_total:
+        reply += f"另有 {filtered_total} 款不符合条件，原因示例见卡片。"
     weights = ("流动性 35%、风险匹配 25%、期限 20%、收益 10%、费率 10%" if horizon is not None and horizon <= 30
                else "收益 25%、风险匹配 25%、流动性 20%、期限 20%、费率 10%")
     condition = (f"拟投 {fmt_yuan(amount)} 元，可支配 {fmt_yuan(available)} 元，须留 {fmt_yuan(retain)} 元，"
                  f"按 {fmt_yuan(funds)} 元筛选，最早用款日 {due}（{horizon} 天后，按模拟自然日估算到账）")
     condition += "，偏稳" * prefers_steady + (f"，用于{purpose}" if purpose else "")
-    card = scrub({**common, "items": items, "filtered": filtered, "diff": diff, "weights": weights, "reply": reply,
+    card = scrub({**common, "items": items, "filtered": filtered, "filtered_total": filtered_total, "diff": diff, "weights": weights, "reply": reply,
                   "funds_fen": funds, "condition": condition})
     preference = "偏稳" if prefers_steady else "按测评等级推荐"
     return ToolResult({"profile": LEVEL_LABEL[profile.level], "summary": reply, "diff": diff,
                        "preference": f"{preference}，推荐风险上限 R{risk_limit}",
                        "items": [{k: i[k] for k in ("name", "risk", "yield_label", "yield", "term", "score")} for i in items],
-                       "filtered": filtered,
+                       "filtered": filtered, "filtered_total": filtered_total,
                        "note": "推荐卡已展示。请按 summary 回复，避免保本、稳赚、最好、首选等用语。"
                                "用户要买就调用 wealth_subscribe_propose，"
                                "用户用序号或指示词指代产品时，请在产品参数中照抄原话。"}, card)
@@ -849,9 +870,7 @@ def compare(ctx: ToolContext, products_text: str) -> ToolResult:
 def _compare_products(ctx: ToolContext, matches: list[WealthProduct], requested_count: int) -> ToolResult:
     db = ctx.db
     if len(matches) < 2:
-        names = "、".join(p.name for p in all_products(db))
-        return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。",
-                           "products": names})
+        return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。"})
     data = compare_data(matches, latest_profile(db, ctx.user_id), include_trend=True)
     views = data["products"]
     names = [v["name"] for v in views]
@@ -1051,15 +1070,17 @@ def _pick_product(ctx: ToolContext, text: str | None, pool: list[WealthProduct] 
         found = [p for p in found if p.code in {q.code for q in pool}]
     if len(found) == 1:
         return found[0]
-    choices = pool if pool is not None else all_products(ctx.db)
-    names = "、".join(p.name.removesuffix("（虚构）") for p in (found or choices))
+    choices = found or pool or []
+    names = "、".join(p.name.removesuffix("（虚构）") for p in choices[:4])
+    if len(choices) > 4:
+        names += "等"
     if found:
         return ToolResult({"status": "need_product", "ask": f"要{verb}哪一款？{names}。"})
     if pool is not None and not pool:
         msg = "你目前没有可以赎回的理财持仓。"
         return ToolResult({"status": "not_applicable", "message": msg}, notice_card(msg))
     msg = (f"你没有持有这款产品。可以{verb}的有：{names}。" if pool is not None
-           else f"没有找到这款产品。可以{verb}的有：{names}。")
+           else "没有找到这款产品。请提供产品全名或代码，如「活钱宝」或「WM01」。")
     return ToolResult({"status": "product_not_found", "message": msg}, notice_card(msg, "warning"))
 
 

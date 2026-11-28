@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core_mock.wealth import PRODUCT_MENTION
 from ..models import Contact
 from ..money import parse_amount
 from .authorization_guidance import authorization_effect_query
@@ -344,7 +345,6 @@ def _card_intent(text: str) -> RuleIntent | None:
 
 
 # ---------- 理财（WS5）：测评、推荐、对比、持仓、申购、赎回。产品名、金额由 tools/wealth.py 的 rule_turn 从原话里取 ----------
-_WM_PRODUCT = re.compile(r"活钱宝|稳盈|年年盈|安享|稳健增利|增利|均衡配置|均衡混合|科技成长|WM0\d")
 _WM_ASSESS = re.compile(r"风险测评|风险评估|测评|风险承受|我的风险等级|评估.{0,4}风险")
 _WM_REDEEM = re.compile(r"赎回|卖(掉|出|了)|取出|提取|撤出")
 _WM_COMPARE = re.compile(r"对比|比较(?!基准|(?:稳妥|稳健|保守|安全|高|低|灵活|合适|稳)(?:的|吗|一点|一些|$))"
@@ -393,7 +393,7 @@ def _wealth_demonstrative_op(text: str, wealth_context: bool) -> str | None:
     if _WM_COMPARE.search(text) and (wealth_context or _wealth_comparison(text)):
         return "compare"
     if (_WM_BUY.search(text) and not _WM_REDEEM.search(text)
-            and (wealth_context or _WM_PRODUCT.search(text) or "理财" in text or "产品" in text)):
+            and (wealth_context or PRODUCT_MENTION.search(text) or "理财" in text or "产品" in text)):
         return "subscribe"
     return None
 
@@ -432,7 +432,7 @@ def strip_ordinal(text: str) -> str:
 
 
 def _wealth_intent(text: str, reference_op: str | None) -> RuleIntent | None:
-    product = _WM_PRODUCT.search(text)
+    product = PRODUCT_MENTION.search(text)
     indices = ordinal_indices(text)
     if _WM_ASSESS.search(text):
         return RuleIntent("wealth", {"op": "assess"})
@@ -524,11 +524,11 @@ def _wealth_comparison(text: str) -> bool:
     # 「业绩比较基准」是指标名；跨业务的序号（如两种还款方式）也不足以指向理财。
     if not _WM_COMPARE.search(text) or _OTHER_COMPARE_DOMAIN.search(text):
         return False
-    return bool(_WM_PRODUCT.search(text) or "理财" in text or "产品" in text or len(ordinal_mentions(text)) >= 2)
+    return bool(PRODUCT_MENTION.search(text) or "理财" in text or "产品" in text or len(ordinal_mentions(text)) >= 2)
 
 
 def _faq_defers_to_wealth(text: str) -> bool:
-    return _wealth_comparison(text) or len(set(_WM_PRODUCT.findall(text))) >= 2
+    return _wealth_comparison(text) or len(set(PRODUCT_MENTION.findall(text))) >= 2
 
 
 def _faq_intent(text: str) -> bool:

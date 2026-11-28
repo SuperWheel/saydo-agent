@@ -357,10 +357,12 @@ def test_other_domain_comparisons_match_main(phrase, expected):
 
 def test_mixed_comparison_carries_distinct_count_through_confirmation(client):
     set_profile(4)
-    sid = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")["session_id"]
-    pick = only(say(client, "第一个和WM01、WM02、WM03、WM04、WM01对比一下", sid))
+    rec = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")
+    sid, first = rec["session_id"], only(rec)["items"][0]["code"]
+    others = [code for code in ("WM01", "WM02", "WM03", "WM04", "WM05") if code != first][:4]
+    pick = only(say(client, "第一个和" + "、".join([*others, others[0]]) + "对比一下", sid))
     selected = pick["options"][0]["selection"]
-    assert selected["codes"] == ["WM06", "WM01", "WM02", "WM03"]
+    assert selected["codes"] == [first, *others[:3]]
     assert "5 款" in pick["question"] and "前 4 款" in pick["question"]
     result = say(client, "", sid, selection=selected)
     card = only(result)
