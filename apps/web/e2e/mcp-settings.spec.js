@@ -86,7 +86,7 @@ test.describe('设置 · MCP 连接', () => {
     expect(await scroller.evaluate((el) => el.scrollTop)).toBe(listTop)
     await page.goBack()
     await expect(sheet.getByTestId('mcp-list')).toBeHidden()
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
   })
 
   test('c 切到别的页签再回来、关掉设置再打开，都回到列表', async ({ page }) => {

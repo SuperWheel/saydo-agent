@@ -6,14 +6,17 @@
 去重表保存在进程内存中，部署必须使用单 worker。
 """
 
+import asyncio
 import logging
 import threading
 import time
+from contextvars import Context
 from dataclasses import dataclass, field
 from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import text
 from starlette.datastructures import QueryParams
 
 from . import TEXT_ONLY, ImReply, bind, im_turn
@@ -23,7 +26,7 @@ from .wxcrypto import MsgCrypt, WxError, check_signature, news_reply, parse_xml,
 from ..auth import links
 from ..config import Settings, get_settings
 from ..core_mock.seed import catch_up
-from ..db import new_session
+from ..db import is_database_busy, new_session, remaining_write_wait, write_wait_budget
 
 router = APIRouter()
 log = logging.getLogger("saydo.wechat_mp")
@@ -33,6 +36,8 @@ WELCOME = "欢迎关注言行 SayDo Agent。"
 BIND_PROMPT = "点开卡片用手机号登录完成绑定，链接 10 分钟内有效、只能打开一次。"
 HANDOFF_TITLE = "这项操作需要在言行 App 内确认"
 HANDOFF_DESCRIPTION = "点开卡片，这句话会自动带进言行 App，核对后点发送。链接 10 分钟内有效，只能打开一次。"
+RESTART_REPLY = "服务刚刚重启，这条消息没有处理完。请回到公众号重新发送一次。"
+RESTART_WRITE_SECONDS = 2
 
 
 @dataclass(frozen=True)
@@ -40,6 +45,7 @@ class _Reply:
     text: str
     article: dict[str, str] | None = None
     created_at: int = field(default_factory=lambda: int(time.time()))
+    result_token: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,10 +55,10 @@ class _ResultLink:
     user_id: int
 
 
-def _card(title: str, description: str, url: str, cover: str) -> _Reply:
+def _card(title: str, description: str, url: str, cover: str, *, result_token: str | None = None) -> _Reply:
     # 封面放在网页静态目录 public/covers（900×383，聊天里单条图文只显示中间裁出的方图）
     return _Reply(description, {"title": title, "description": description, "url": url,
-                                "picurl": links.site_url(f"/covers/cover-{cover}.png")})
+                                "picurl": links.site_url(f"/covers/cover-{cover}.png")}, result_token=result_token)
 
 
 def _error(openid: str, exc: Exception) -> _Reply:
@@ -79,16 +85,16 @@ class _Message:
     def _prepare(self) -> _Reply | _ResultLink:
         with new_session() as db:
             binding = bind(db, CHANNEL, self.openid, auto_bind=False)
-            if binding is None:
-                links.issue(db, purpose="bind", channel=CHANNEL, external_id=self.openid, token=self.token)
+            if binding is not None and self.subscribe:
+                prepared = _Reply(WELCOME + "你可以直接提问余额、账单和卡片状态。")
+            elif not links.issue_reserved(db, self.token, "result" if binding else "bind", CHANNEL, self.openid,
+                                          binding.user_id if binding else None):
+                prepared = _Reply(RESTART_REPLY)
+            elif binding is None:
                 title = "绑定手机号，开始使用言行" if self.subscribe else "请先绑定手机号"
                 lead = WELCOME if self.subscribe else "绑定手机号后才能查询账户。"
                 prepared = _card(title, lead + BIND_PROMPT, links.url(self.token), "bind")
-            elif self.subscribe:
-                prepared = _Reply(WELCOME + "你可以直接提问余额、账单和卡片状态。")
             else:
-                links.issue(db, purpose="result", channel=CHANNEL, external_id=self.openid,
-                            user_id=binding.user_id, token=self.token)
                 prepared = _ResultLink(self.token, links.url(self.token), binding.user_id)
             db.commit()
         links.release(self.token)
@@ -103,7 +109,8 @@ class _Message:
             return _Reply(WELCOME + "发送任意一条消息即可收到绑定手机号的卡片。")
         # 未绑定用户的后台任务会用这个令牌写绑定链接，点开就是绑定页；写库之前打开显示「生成中」
         links.reserve(self.token)
-        return _card("回复生成得有点慢，点开查看结果", "链接 10 分钟内有效，只能打开一次。", links.url(self.token), "result")
+        return _card("回复生成得有点慢，点开查看结果", "链接 10 分钟内有效，只能打开一次。", links.url(self.token), "result",
+                     result_token=self.token)
 
     def _turn(self, content: str, user_id: int) -> ImReply:
         with new_session() as db:
@@ -121,14 +128,20 @@ class _Message:
         with self._lock:
             self._completed = response
         if isinstance(prepared, _ResultLink):
-            try:
-                with new_session() as db:
-                    links.fill_result(db, prepared.token, full_text)
-                    db.commit()
-            except Exception as exc:
-                _error(self.openid, exc)
+            # 只填仍为空的结果，超时重试也保留已发布的提示或完整回复。
+            for attempt in range(2):
+                try:
+                    with write_wait_budget(background=True), new_session() as db:
+                        links.fill_result(db, prepared.token, full_text)
+                        db.commit()
+                    break
+                except Exception as exc:
+                    if attempt or not is_database_busy(exc):
+                        _error(self.openid, exc)
+                        break
         return response
 
+    @write_wait_budget(background=True)
     def answer(self, content: str) -> _Reply:
         prepared: _Reply | _ResultLink | None = None
         try:
@@ -150,13 +163,43 @@ class _Message:
         return self._finish(response, prepared, full_text)
 
 
-_window = ReplyWindow[_Reply](wait_s=4.5, hang_s=14, ttl_s=300)
+_window: ReplyWindow[_Reply] | None = None
 _messages: WeakValueDictionary[tuple[ReplyWindow[_Reply], str], _Message] = WeakValueDictionary()
 _messages_lock = threading.Lock()
 
 
+def startup() -> None:
+    global _window
+    _window = ReplyWindow(wait_s=4.5, hang_s=14, ttl_s=300)
+
+
 def window() -> ReplyWindow[_Reply]:
+    assert _window is not None
     return _window
+
+
+async def persist_interrupted_results() -> None:
+    deadline = time.monotonic() + RESTART_WRITE_SECONDS
+
+    def persist():
+        with write_wait_budget(background=True, timeout=max(0, deadline - time.monotonic())), new_session() as db:
+            tokens = [r.result_token for r in window().pending_fallbacks() if r.result_token is not None]
+            conn = db.connection()
+            if conn.dialect.name == "postgresql":
+                ms = max(1, int(1000 * remaining_write_wait()))
+                conn.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(ms)})
+            if remaining_write_wait() <= 0:
+                raise TimeoutError
+            links.interrupt_results(db, CHANNEL, tokens, RESTART_REPLY)
+            if remaining_write_wait() <= 0:
+                raise TimeoutError
+            db.commit()
+
+    try:
+        async with asyncio.timeout(RESTART_WRITE_SECONDS):
+            await asyncio.to_thread(persist)
+    except Exception as exc:
+        log.warning("停服时未能保存公众号重启提示：%s", type(exc).__name__)
 
 
 async def _dispatch(message: dict[str, str]) -> _Reply | None:
@@ -178,7 +221,7 @@ async def _dispatch(message: dict[str, str]) -> _Reply | None:
     with _messages_lock:
         # 排队的任务和进行中的回调持有强引用，完成后无需再保留令牌。
         state = _messages.setdefault((active_window, key), _Message(openid, subscribe=subscribe))
-    return await active_window.reply(key, lambda: state.answer(message.get("Content", "")), on_late=state.late_reply)
+    return await active_window.reply(key, lambda: Context().run(state.answer, message.get("Content", "")), on_late=state.late_reply)
 
 
 def _verified_settings(query: QueryParams) -> Settings:

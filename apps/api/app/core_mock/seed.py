@@ -12,10 +12,14 @@
 另外预埋了几处 M1/M2 演示要用的样本（注入备注、深夜大额、重复扣款、同名收款人、新收款人），按建库那天往前倒推放置。
 """
 
+import json
 import random
+from contextlib import closing
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from typing import NamedTuple
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import Engine, Index, delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -33,6 +37,13 @@ HISTORY_START = date(2024, 1, 1)
 CALENDAR_END = date(2027, 12, 31)
 SWEEP_DAY, SWEEP_KEEP_FEN = 11, 3_000_000  # 每月 11 日把超过 3 万的部分转存定期
 CALENDAR_FLAG = "calendar_through"  # 日历流水已经生成到哪一天（不含）
+
+# 删除上游行时，SQLite 用这些索引检查外键；避免按每笔旧流水扫描全库的分录。
+_RESET_INDEXES = (
+    Index("ix_ledger_entries_txn_id", LedgerEntry.txn_id),
+    Index("ix_transactions_account_id", Transaction.account_id),
+    Index("ix_transactions_contact_id", Transaction.contact_id),
+)
 
 CONTACTS = [
     # name, account_no, bank, aliases, relation, note, known（是否转过账）
@@ -72,7 +83,13 @@ def _spend(at, merchant, mcc, cat, fen, **extra) -> dict:
                 mcc=mcc, category=cat, contra_code="CLEARING:UNIONPAY", **extra)
 
 
-def _transfer_out(at, contact: Contact, fen, memo=None) -> dict:
+class _SeedContact(NamedTuple):
+    id: int  # 种子数据内的联系人序号，写入时换成数据库实际 ID
+    name: str
+    bank: str
+
+
+def _transfer_out(at, contact: Contact | _SeedContact, fen, memo=None) -> dict:
     return dict(at=at, direction="out", amount_fen=fen, counterparty=contact.name, contact_id=contact.id,
                 category="转账", memo=memo, contra_code=f"CLEARING:{contact.bank}")
 
@@ -86,7 +103,7 @@ def _signed(e: dict) -> int:
     return e["amount_fen"] if e["direction"] == "in" else -e["amount_fen"]
 
 
-def _day(day: date, mom: Contact) -> list[dict]:
+def _day(day: date, mom: Contact | _SeedContact) -> list[dict]:
     """某一天的日历流水，只由日期决定。"""
     rnd = random.Random(f"saydo:{day.isoformat()}")
     out = []
@@ -110,7 +127,7 @@ def _day(day: date, mom: Contact) -> list[dict]:
     return out
 
 
-def calendar(until: date, mom: Contact) -> list[dict]:
+def calendar(until: date, mom: Contact | _SeedContact) -> list[dict]:
     """日历流水：CALENDAR_START 到 until 前一天（不含 until），最晚到 CALENDAR_END。
 
     配平只看日历本身：从 3 万起算一个「日历余额」，每月 11 日把它超过 3 万的部分转存定期。
@@ -187,38 +204,65 @@ def historical_calendar(until: date) -> list[dict]:
     return sorted(out, key=lambda e: e["at"])
 
 
-def _seed_posts(db: Session, account: Account, events: list[dict], *, skip_unfunded: bool = False) -> int:
-    """批量写交易及双分录。跨日补账时跳过余额不足的支出。"""
+def _post_rows(events: list[dict], balance: int, *, skip_unfunded: bool = False) -> tuple[int, list[dict], list[dict]]:
+    """生成流水与双分录。流水序号从 1 开始，本方分录科目在落库时填入。"""
     rows, entries = [], []
-    balance = account.balance_fen
-    last_id = db.scalar(select(func.max(Transaction.id))) or 0
     for e in events:
         amount, at = e["amount_fen"], e["at"]
         if skip_unfunded and e["direction"] == "out" and balance < amount:
             continue
         if amount <= 0 or (e["direction"] == "out" and balance < amount):
             raise LedgerError("种子金额或余额不合法")
-        txn_id = last_id + len(rows) + 1
+        txn_id = len(rows) + 1
         balance += _signed(e)
+        stamp = at.isoformat(timespec="seconds").replace("-", "").replace(":", "").replace("T", "")
         rows.append({"contact_id": None, "merchant": None, "mcc": None, "memo": None, "channel": "app",
-                     "id": txn_id, "txn_no": f"T{at:%Y%m%d%H%M%S}S{txn_id:08d}", "account_id": account.id,
+                     "id": txn_id, "txn_no": f"T{stamp}S",
                      "created_at": at, **{k: v for k, v in e.items() if k not in ("at", "contra_code")}})
-        dep, contra = f"DEP:{account.id}", e["contra_code"]
-        dr, cr = (dep, contra) if e["direction"] == "out" else (contra, dep)
+        contra = e["contra_code"]
+        dr, cr = (None, contra) if e["direction"] == "out" else (contra, None)
         entries.extend([{"txn_id": txn_id, "account_code": dr, "dr_fen": amount, "cr_fen": 0},
                         {"txn_id": txn_id, "account_code": cr, "dr_fen": 0, "cr_fen": amount}])
-    if not rows:
-        return 0
-    db.execute(insert(Transaction).execution_options(render_nulls=True), rows)
-    db.execute(insert(LedgerEntry), entries)
-    account.balance_fen = balance
+    return balance, rows, entries
+
+
+def _write_posts(db: Session, account_id: int, rows: list[dict], entries: list[dict],
+                 *, contact_ids: list[int] | None = None) -> None:
+    last_id = db.scalar(select(func.max(Transaction.id))) or 0
+    transactions = []
+    for row in rows:
+        txn_id = last_id + row["id"]
+        contact_id = row["contact_id"]
+        if contact_ids is not None and contact_id is not None:
+            contact_id = contact_ids[contact_id]
+        transactions.append(dict(row, id=txn_id, txn_no=f"{row['txn_no']}{txn_id:08d}",
+                                 account_id=account_id, contact_id=contact_id))
+    db.execute(Transaction.__table__.insert(), transactions)
+    dep = f"DEP:{account_id}"
+    db.execute(LedgerEntry.__table__.insert(), [
+        dict(row, txn_id=last_id + row["txn_id"], account_code=dep if row["account_code"] is None else row["account_code"])
+        for row in entries
+    ])
+
+
+def _seed_posts(db: Session, account: Account, events: list[dict], *, skip_unfunded: bool = False) -> int:
+    """跨日补账用实际联系人 ID，余额不足时按原规则跳过支出。"""
+    balance, rows, entries = _post_rows(events, account.balance_fen, skip_unfunded=skip_unfunded)
+    if rows:
+        _write_posts(db, account.id, rows, entries)
+        account.balance_fen = balance
     return len(rows)
 
 
 def seed(db: Session) -> None:
+    # create_all 只在建表时创建索引，已有数据库在启动时补齐。
+    conn = db.connection()
+    for index in _RESET_INDEXES:
+        index.create(conn, checkfirst=True)
     if db.scalar(select(User.id).limit(1)) is not None:
+        seed_global(db)  # 已有演示库也补齐新版目录
+        db.commit()  # 同时保存补建的索引
         return
-    seed_global(db)
     db.add(User(id=1, name="李明", phone_masked="138****6688"))
     db.flush()
     seed_user(db, 1)
@@ -230,28 +274,81 @@ def calendar_flag(user_id: int) -> str:
     return f"calendar:{user_id}"
 
 
-def seed_user(db: Session, user_id: int) -> None:
-    """为已建的用户生成演示数据，由调用方统一提交事务。"""
-    today = now()
-    acct = Account(user_id=user_id, kind="debit", name="Ⅰ类借记卡", card_tail="6688", balance_fen=0)
-    db.add(acct)
-    contacts = [
-        Contact(user_id=user_id, name=n, account_no=no, bank=b, aliases=a, relation=r, note=note)
-        for n, no, b, a, r, note, _ in CONTACTS
-    ]
-    db.add_all(contacts)
-    intimacy = {"母亲": "父母", "妹妹": "兄弟姐妹", "爱人": "伴侣"}
-    for index, contact in enumerate(contacts):
-        contact.phone = "13912345678" if contact.relation == "母亲" else f"1380000{index + 1001}"
-        contact.intimacy = intimacy.get(contact.relation)
-        contact.intimacy_verified_at = today if contact.intimacy else None
+class _ProductTerms(NamedTuple):
+    code: str
+    sub_fee_bp: int
+    term_days: int
+    nav_model: dict
+    inception_on: date
+
+
+_PRODUCT_TERMS_QUERY = select(WealthProduct.code, WealthProduct.sub_fee_bp, WealthProduct.term_days,
+                              WealthProduct.nav_model, WealthProduct.inception_on)
+
+
+@dataclass
+class UserSeed:
+    today: datetime
+    presigned: bool
+    products: dict[str, _ProductTerms]
+    account: dict
+    contacts: list[dict]
+    consent: dict
+    transactions: list[dict]
+    entries: list[dict]
+    cards: list[dict]
+    risk: dict
+    holdings: list[dict]
+    agreements: list[dict]
+
+
+def _read_products(db: Session) -> dict[str, _ProductTerms]:
+    return {row.code: _ProductTerms(*row) for row in db.execute(_PRODUCT_TERMS_QUERY)}
+
+
+def _snapshot_products(db: Session) -> dict[str, _ProductTerms]:
+    bind = db.get_bind()
+    if db.in_transaction() or not isinstance(bind, Engine):
+        # 初始化演示库时，产品已写入当前事务，须读到未提交的产品。
+        return _read_products(db)
+    if bind.dialect.name != "sqlite":
+        with Session(bind) as reader:
+            return _read_products(reader)
+    # SQLite 的 ORM 事务会执行 BEGIN IMMEDIATE。目录只需一次 SELECT，用 DBAPI 读已提交快照。
+    with closing(bind.raw_connection()) as conn, closing(conn.cursor()) as cursor:
+        cursor.execute(str(_PRODUCT_TERMS_QUERY))
+        return {code: _ProductTerms(code, fee, term, json.loads(nav), date.fromisoformat(inception))
+                for code, fee, term, nav, inception in cursor}
+
+
+def prepare_user_seed(db: Session) -> UserSeed:
+    products = _snapshot_products(db)
+    return _generate_user_seed(now(), get_settings().payment_agreement_presigned, products)
+
+
+def seed_is_current(db: Session, data: UserSeed) -> bool:
+    """等锁期间可能跨日、快进或重建目录，写入前核对生成所用的条件。"""
+    return (data.today.date() == now().date() and data.presigned == get_settings().payment_agreement_presigned
+            and data.products == _read_products(db))
+
+
+def _generate_user_seed(today: datetime, presigned: bool, products: dict[str, _ProductTerms]) -> UserSeed:
+    """纯计算。流水、分录使用本次种子集内的序号引用彼此，以及所属账户和联系人。"""
     from ..payments import AGREEMENT_VERSION
 
-    presigned = get_settings().payment_agreement_presigned
-    db.add(PaymentConsent(user_id=user_id, agreement_version=AGREEMENT_VERSION if presigned else None,
-                          agreement_signed_at=today if presigned else None))
-    db.flush()
-    mom, sister, zw_colleague, zw_classmate, wife, _landlord = contacts
+    intimacy = {"母亲": "父母", "妹妹": "兄弟姐妹", "爱人": "伴侣"}
+    contacts = []
+    for index, (name, no, bank, aliases, relation, note, _) in enumerate(CONTACTS):
+        relationship = intimacy.get(relation)
+        contacts.append(dict(name=name, account_no=no, bank=bank, aliases=list(aliases), relation=relation, note=note,
+                             phone="13912345678" if relation == "母亲" else f"1380000{index + 1001}",
+                             intimacy=relationship, intimacy_verified_at=today if relationship else None,
+                             first_transfer_at=None))
+    mom, sister, zw_colleague, zw_classmate, wife, _landlord = (
+        _SeedContact(index, row["name"], row["bank"]) for index, row in enumerate(contacts)
+    )
+    consent = dict(agreement_version=AGREEMENT_VERSION if presigned else None,
+                   agreement_signed_at=today if presigned else None)
 
     events = calendar(today.date(), mom)  # 截止到昨天，今天的累计额度从 0 开始
 
@@ -281,9 +378,11 @@ def seed_user(db: Session, user_id: int) -> None:
 
     # 收款人主数据：转过账的收款人记录首次转账时间；赵磊从未转过，是新收款人
     opened_at = datetime.combine(CALENDAR_START - timedelta(days=1), time(0, 0))
-    for c, (*_, known) in zip(contacts, CONTACTS):
+    for index, (*_, known) in enumerate(CONTACTS):
         if known:
-            c.first_transfer_at = min((e["at"] for e in events if e.get("contact_id") == c.id), default=opened_at)
+            contacts[index]["first_transfer_at"] = min(
+                (e["at"] for e in events if e.get("contact_id") == index), default=opened_at
+            )
 
     posts = [dict(direction="in", amount_fen=opening, counterparty="期初余额",
                   contra_code="EQUITY:OPENING", category="期初", channel="system", at=opened_at), *events]
@@ -301,17 +400,47 @@ def seed_user(db: Session, user_id: int) -> None:
                   dict(at=datetime.combine(min(today.date(), CALENDAR_START), time()) - timedelta(seconds=1),
                        direction="out", amount_fen=historical_opening + running, counterparty="历史留存资金",
                        contra_code="EQUITY:HISTORY", category="期初", channel="system")]
-    _seed_posts(db, acct, posts)
-    _seed_cards(db, acct)
-    _seed_wealth(db, user_id, today)
-    _seed_agreements(db, acct, today)
-    day = today.date().isoformat()
+    balance, transactions, entries = _post_rows(posts, 0)
+    account = dict(kind="debit", name="Ⅰ类借记卡", card_tail="6688", balance_fen=balance)
+    risk, holdings = _wealth_rows(products, today)
+    return UserSeed(today, presigned, products, account, contacts, consent, transactions, entries,
+                    _card_rows(), risk, holdings, _agreement_rows(today))
+
+
+def seed_user(db: Session, user_id: int, data: UserSeed | None = None) -> None:
+    """为已建用户写入种子数据，由调用方统一提交事务。"""
+    seed_global(db)  # 旧演示库缺的目录产品在同一事务里补齐
+    if data is None:
+        data = prepare_user_seed(db)
+    # 先取账户和联系人实际主键，再把种子引用映射成真实外键。
+    account_id = db.scalar(insert(Account).returning(Account.id), dict(data.account, user_id=user_id))
+    inserted_contacts = db.execute(insert(Contact).returning(Contact.account_no, Contact.id),
+                                   [dict(row, user_id=user_id) for row in data.contacts])
+    ids_by_number = {number: contact_id for number, contact_id in inserted_contacts}
+    contact_ids = [ids_by_number[row["account_no"]] for row in data.contacts]
+    _write_posts(db, account_id, data.transactions, data.entries, contact_ids=contact_ids)
+
+    cards = []
+    for row in data.cards:
+        no = row["card_no"]
+        middle = int(no[6:-4]) + user_id - 1
+        cards.append(dict(row, user_id=user_id, card_no=f"{no[:6]}{middle:06d}{no[-4:]}",
+                          account_id=account_id if row["kind"] == "debit" else None))
+    db.execute(Card.__table__.insert(), cards)
+    db.execute(WealthHolding.__table__.insert(), [dict(row, user_id=user_id) for row in data.holdings])
+    db.execute(DebitAgreement.__table__.insert(), [dict(row, user_id=user_id, account_id=account_id)
+                                                 for row in data.agreements])
+    db.execute(insert(RiskProfile), dict(data.risk, user_id=user_id))
+    db.execute(insert(PaymentConsent), dict(data.consent, user_id=user_id))
+    day = data.today.date().isoformat()
     set_flag(db, calendar_flag(user_id), {"date": day, "seeded": day})
     db.flush()
 
 
-def reset_user(db: Session, user_id: int) -> None:
+def reset_user(db: Session, user_id: int, data: UserSeed | None = None) -> None:
     """按外键从子表到父表清理本人业务数据，保留用户、IM 绑定与审计链。"""
+    if data is None:
+        data = prepare_user_seed(db)
     from ..db import Base
     for table in reversed(Base.metadata.sorted_tables):
         if table.name.startswith("scene_") and "user_id" in table.c:
@@ -334,12 +463,12 @@ def reset_user(db: Session, user_id: int) -> None:
                   PaymentConsent, models.LimitCounter, models.BreakerTrip, models.SecurityEvent, models.ImHandoff,
                   models.PendingAction, models.AABill, models.ChatSession, Contact, Account):
         db.execute(delete(table).where(table.user_id == user_id))
-    seed_user(db, user_id)
+    seed_user(db, user_id, data)
 
 
-def catch_up(db: Session) -> int:
+def catch_up(db: Session, today: date | None = None) -> int:
     """跨日时按各用户的进度补账，返回所有用户本次新增的流水笔数。"""
-    today = now().date()
+    today = today or now().date()
     day = today.isoformat()
     if get_flag(db, CALENDAR_FLAG).get("date") == day:
         return 0
@@ -391,15 +520,12 @@ CARDS = [
 ]
 
 
-def _seed_cards(db: Session, acct: Account) -> None:
-    for kind, name, no, limits, credit, available in CARDS:
-        middle = int(no[6:-4]) + acct.user_id - 1
-        card_no = f"{no[:6]}{middle:06d}{no[-4:]}"
-        db.add(Card(user_id=acct.user_id, kind=kind, name=name, card_no=card_no, limits=limits,
-                    credit_limit_fen=credit, available_fen=available, account_id=acct.id if kind == "debit" else None))
+def _card_rows() -> list[dict]:
+    return [dict(kind=kind, name=name, card_no=no, limits=dict(limits), credit_limit_fen=credit, available_fen=available)
+            for kind, name, no, limits, credit, available in CARDS]
 
 
-# ---------- 理财（WS5）：7 款虚构产品覆盖 R1–R5；一条已过期的 C4 测评；3 笔持仓 ----------
+# ---------- 理财（WS5）：R1–R5 各 100 款虚构产品；一条已过期的 C4 测评；3 笔持仓 ----------
 # 演示用：测评已过期，推荐 / 申购前先引导重新测评；持仓里的均衡配置混合（R4）买入不满 30 天且净值回落，赎回会上浮 🔴
 
 WEALTH_HOLDINGS = [  # 产品、买入金额（分）、几天前买入
@@ -413,31 +539,32 @@ def seed_global(db: Session) -> None:
     """补齐全局理财产品，已存在的产品保留原成立日与参数。"""
     inception = (now() - timedelta(days=wm.INCEPTION_DAYS_AGO)).date()
     existing = set(db.scalars(select(WealthProduct.code)))
-    for (code, name, kind, risk, term, settle, min_fen, bench, sub_fee, red_fee, red_days, model, aliases,
-         intro) in wm.PRODUCTS:
-        if code in existing:
-            continue
-        db.add(WealthProduct(
-            code=code, name=name, kind=kind, risk_level=risk, term_days=term, settle_days=settle,
-            min_purchase_fen=min_fen, benchmark_low_bp=bench and bench[0], benchmark_high_bp=bench and bench[1],
-            sub_fee_bp=sub_fee, redeem_fee_bp=red_fee, redeem_fee_days=red_days, nav_model=model,
-            inception_on=inception, aliases=list(aliases), intro=intro))
-    db.flush()  # 持仓外键指向产品，先落产品
+    rows = [
+        dict(code=p.code, name=p.name, kind=p.kind, risk_level=p.risk, term_days=p.term, settle_days=p.settle,
+             min_purchase_fen=p.min_fen, benchmark_low_bp=p.benchmark and p.benchmark[0],
+             benchmark_high_bp=p.benchmark and p.benchmark[1], sub_fee_bp=p.buy_bp, redeem_fee_bp=p.redeem_bp,
+             redeem_fee_days=p.redeem_days, nav_model=p.model, inception_on=inception, aliases=list(p.aliases),
+             intro=p.intro, status=p.status)
+        for p in wm.PRODUCTS if p.code not in existing
+    ]
+    if rows:
+        db.execute(insert(WealthProduct).execution_options(render_nulls=True), rows)
 
 
-def _seed_wealth(db: Session, user_id: int, today: datetime) -> None:
-    products = {p.code: p for p in db.scalars(select(WealthProduct))}
+def _wealth_rows(products: dict[str, _ProductTerms], today: datetime) -> tuple[dict, list[dict]]:
     assessed = today - timedelta(days=400)
-    db.add(RiskProfile(user_id=user_id, level=4, score=79, version=wm.QUIZ_VERSION, assessed_at=assessed,
-                       expires_at=assessed + timedelta(days=wm.PROFILE_VALID_DAYS),
-                       answers={"q1": "b", "q2": "c", "q3": "d", "q4": "c", "q5": "d"}))
+    risk = dict(level=4, score=79, version=wm.QUIZ_VERSION, assessed_at=assessed,
+                expires_at=assessed + timedelta(days=wm.PROFILE_VALID_DAYS),
+                answers={"q1": "b", "q2": "c", "q3": "d", "q4": "c", "q5": "d"})
+    holdings = []
     for code, amount, days_ago in WEALTH_HOLDINGS:
         p, at = products[code], today - timedelta(days=days_ago)
         fee = wm.bp_of(amount, p.sub_fee_bp)
-        db.add(WealthHolding(
-            user_id=user_id, product_code=code, principal_fen=amount, purchased_at=at,
+        holdings.append(dict(
+            product_code=code, principal_fen=amount, purchased_at=at,
             units_c=wm.units_for(amount - fee, wm.nav_at(p.nav_model, p.inception_on, at.date())),
             matures_on=(at + timedelta(days=p.term_days)).date() if p.term_days else None))
+    return risk, holdings
 
 
 # ---------- 代扣 / 免密支付协议（WS6）：6 个订阅里 5 个在本行签了协议；QQ音乐走第三方支付平台，本行没有协议 ----------
@@ -451,7 +578,6 @@ AGREEMENTS = [  # 登记商户、协议号、类型
 ]
 
 
-def _seed_agreements(db: Session, acct: Account, today: datetime) -> None:
+def _agreement_rows(today: datetime) -> list[dict]:
     signed = today - timedelta(days=200)
-    db.add_all(DebitAgreement(user_id=acct.user_id, account_id=acct.id, merchant=m, agreement_no=no, kind=kind, signed_at=signed)
-               for m, no, kind in AGREEMENTS)
+    return [dict(merchant=merchant, agreement_no=no, kind=kind, signed_at=signed) for merchant, no, kind in AGREEMENTS]

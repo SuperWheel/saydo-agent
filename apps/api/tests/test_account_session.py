@@ -1,8 +1,10 @@
 """手机号登录、会话撤销和本人重置通过公开接口验证。"""
 
 import re
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
 
 import pytest
@@ -13,11 +15,13 @@ from app import audit
 from app.auth import login
 from app.config import get_settings
 from app.core_mock import ledger
+from app.core_mock.wealth import PRODUCTS
 from app.db import new_session
 from app.models import (Account, AuditLog, Card, Contact, DebitAgreement, ImBinding, PaymentConsent,
-                        SmsLogin, Transaction, User, WealthHolding)
+                        SmsLogin, Transaction, User, WealthHolding, WealthProduct)
 
 from .conftest import _make_client, enter
+from .test_seed_users import _assert_legacy_snapshot, _snapshot
 
 A = "13800001234"
 B = "13900005678"
@@ -162,6 +166,7 @@ def test_first_login_creates_seed_and_consumes_code(browser):
             assert db.scalar(count.where(model.user_id == uid)) == db.scalar(count.where(model.user_id == 1)) > 0
         txns = select(func.count(Transaction.id)).join(Account, Account.id == Transaction.account_id)
         assert db.scalar(txns.where(Account.user_id == uid)) == db.scalar(txns.where(Account.user_id == 1)) > 0
+        _assert_legacy_snapshot(_snapshot(db, uid))
         events = db.scalars(select(AuditLog).where(AuditLog.event_type.in_(["account_created", "login_succeeded"]))).all()
         assert len(events) == 2 and all(A not in str(log.payload) for log in events)
     assert submit(browser, code).status_code == 401
@@ -263,8 +268,12 @@ def test_personal_reset_preserves_sessions_and_only_revokes_own_entry(browser):
         spend(b["id"], 20_000)
         assert balance(browser) == "28,150.32"
         with new_session() as db:
-            db.add(ImBinding(channel="wecom", external_id="test-reset", user_id=a["id"]))
+            db.delete(db.get(WealthProduct, PRODUCTS[-1].code))  # 模拟旧演示库缺产品
+            db.add_all([ImBinding(channel="wecom", external_id="test-wecom", user_id=a["id"]),
+                        ImBinding(channel="wechat_mp", external_id="test-mp", user_id=a["id"])])
             db.commit()
+            session_ver, entry_ver = db.execute(select(User.session_ver, User.entry_ver).where(User.id == a["id"])).one()
+            logs = db.execute(select(AuditLog.id, AuditLog.hash).order_by(AuditLog.id)).all()
         del browser.headers["X-Entry-Token"]
         response = browser.post("/api/me/reset")
         assert response.status_code == 200 and response.json() == {"ok": True}
@@ -274,18 +283,92 @@ def test_personal_reset_preserves_sessions_and_only_revokes_own_entry(browser):
         assert rejected.json()["detail"] == "演示数据已重置，请重新完成人脸验证"
         enter(browser)
         assert balance(browser) == "28,650.32" and balance(b_browser) == "28,450.32"
+        assert len(browser.get("/api/wealth/products").json()["items"]) == len(PRODUCTS)
         with new_session() as db:
-            assert db.scalars(select(ImBinding.user_id).where(ImBinding.external_id == "test-reset")).one() == a["id"]
+            _assert_legacy_snapshot(_snapshot(db, a["id"]))
+            assert db.execute(select(User.session_ver, User.entry_ver).where(User.id == a["id"])).one() == (
+                session_ver, entry_ver + 1
+            )
+            assert db.execute(select(ImBinding.channel, ImBinding.external_id, ImBinding.user_id)
+                              .order_by(ImBinding.channel)).all() == [
+                ("wechat_mp", "test-mp", a["id"]), ("wecom", "test-wecom", a["id"])
+            ]
+            assert db.execute(select(AuditLog.id, AuditLog.hash).order_by(AuditLog.id).limit(len(logs))).all() == logs
             assert db.scalars(select(AuditLog.payload).where(AuditLog.event_type == "account_reset")).one() == {"user_id": a["id"]}
             assert audit.verify(db)["ok"]
     finally:
         b_browser.close()
 
 
+def test_seed_generation_releases_write_lock_for_login_and_reset(browser, monkeypatch, tmp_path):
+    generate = login.seed._generate_user_seed
+    probes = []
+
+    def probe(*args):
+        with closing(sqlite3.connect(tmp_path / "test.db", timeout=0, isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            probes.append(True)
+            other.rollback()
+        return generate(*args)
+
+    monkeypatch.setattr(login.seed, "_generate_user_seed", probe)
+    assert sign_in(browser)["created"]
+    assert browser.post("/api/me/reset").status_code == 200
+    assert len(probes) == 2
+
+
+def test_revoked_session_rejected_before_reset_generation(browser, monkeypatch):
+    sign_in(browser)
+    old_cookie = browser.cookies.get(COOKIE)
+    assert browser.post("/api/auth/logout").status_code == 200
+    browser.cookies.set(COOKIE, old_cookie)
+    monkeypatch.setattr(login.seed, "prepare_user_seed", lambda db: pytest.fail("已撤销的会话仍在生成种子"))
+    assert_login_required(browser.post("/api/me/reset"))
+
+
+def test_logout_during_reset_generation_prevents_write(browser, monkeypatch):
+    sign_in(browser)
+    original = login.seed.prepare_user_seed
+
+    def revoke_during_generation(db):
+        assert browser.post("/api/auth/logout").status_code == 200
+        return original(db)
+
+    monkeypatch.setattr(login.seed, "prepare_user_seed", revoke_during_generation)
+    assert_login_required(browser.post("/api/me/reset"))
+    with new_session() as db:
+        assert db.scalar(select(AuditLog.id).where(AuditLog.event_type == "account_reset")) is None
+
+
+def test_reset_failure_rolls_back_data_entry_version_and_audit(browser, monkeypatch):
+    uid = sign_in(browser)["user"]["id"]
+    spend(uid, 50_000)
+    with new_session() as db:
+        before = _snapshot(db, uid)
+        entry_ver = db.get(User, uid).entry_ver
+        logs = db.execute(select(AuditLog.id, AuditLog.hash).order_by(AuditLog.id)).all()
+
+    record = audit.record
+
+    def fail(db, trace_id, event_type, payload):
+        assert event_type == "account_reset"
+        record(db, trace_id, event_type, payload)
+        raise RuntimeError("重置提交失败")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "record", fail)
+        with pytest.raises(RuntimeError, match="重置提交失败"):
+            browser.post("/api/me/reset")
+    with new_session() as db:
+        assert _snapshot(db, uid) == before
+        assert db.get(User, uid).entry_ver == entry_ver
+        assert db.execute(select(AuditLog.id, AuditLog.hash).order_by(AuditLog.id)).all() == logs
+
+
 def test_seed_failure_rolls_back_account_and_code(browser, monkeypatch):
     code = get_code(browser)
 
-    def fail(db, user_id):
+    def fail(db, user_id, prepared):
         db.add(Account(user_id=user_id, kind="debit", name="测试账户", card_tail="0000", balance_fen=0))
         db.flush()
         raise RuntimeError("种子数据生成失败")

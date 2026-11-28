@@ -1062,7 +1062,7 @@ test.describe('订单弹层（5.5）', () => {
     await expect(sheet.getByTestId('order-list')).toBeVisible()
     await page.goBack()
     await expect(sheet).toBeHidden()
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
   })
 
   test('详情 404 空态；列表 500 错误态 → 重试', async ({ page }) => {

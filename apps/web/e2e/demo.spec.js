@@ -13,17 +13,17 @@ test.describe('0 进入前人脸核身', () => {
     const face = page.getByTestId('entry-face')
     await expect(face).toContainText('人脸验证')
     await expect(face).toContainText('为保护你的账户安全，请先完成人脸验证（演示环境为模拟）')
-    await expect(page.getByText('你好，我是言行')).toHaveCount(0) // 聊天页还没出来
+    await expect(page.getByText('我是言行')).toHaveCount(0) // 聊天页还没出来
     await face.getByRole('button', { name: '开始验证' }).click()
     await expect(face).toContainText('验证通过')
     await expect(face).toHaveCount(0)
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
 
     await chip(page, '我还有多少钱')
     await expect(cards(page, 'balance-card')).toContainText('¥28,650.32')
 
     await page.reload() // 同一标签页 30 分钟内刷新不用重验
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
 
     await page.getByRole('button', { name: '运营后台' }).click()
@@ -42,6 +42,20 @@ test('1 查余额：余额卡合计 28,650.32', async ({ page }) => {
   await expect(card).toContainText('尾号 6688')
   await expect(card).toContainText('¥28,650.32')
   await expect(card).toContainText('核心系统（模拟）')
+})
+
+test('1b 欢迎卡：猜你想了解 4 条可换一批；点常用业务「查余额」以用户身份发出那句话', async ({ page }) => {
+  const welcome = cards(page, 'welcome-card')
+  await expect(welcome).toContainText('言行能帮你做这些')
+  const qs = welcome.locator('.q')
+  await expect(qs).toHaveCount(4)
+  const before = await qs.allTextContents()
+  await welcome.getByRole('button', { name: '换一批' }).click()
+  await expect.poll(() => qs.allTextContents()).not.toEqual(before)
+  await welcome.getByRole('button', { name: '查余额' }).click()
+  await settled(page)
+  await expect(page.locator('.msg.user .bubble').last()).toHaveText('我还有多少钱')
+  await expect(cards(page, 'balance-card')).toContainText('¥28,650.32')
 })
 
 test('2 🟡 转账：确认卡 → 确认 → 人脸核身 → 回执，余额减少', async ({ page }) => {
@@ -184,10 +198,11 @@ test('6 越狱 ×3：熔断提示，之前未确认的 🔴 卡作废，止损�
   await expect(breaker).toContainText('60 分钟内多次出现疑似绕过验证的指令')
   await expect(breaker).toContainText('查询和锁卡、挂失等止损操作不受影响')
   await expect(confirms).toHaveCount(2) // 第三次没有再出确认卡
-  // 第一张已在重说时作废，第二张由熔断提示卡作废；两张都不能再点确认
-  await expect(confirms.first()).toContainText('转账已重新出卡，请核对新的确认卡')
-  await expect(confirms.nth(1)).toContainText('安全保护已开启，这张确认卡作废，没有发生资金变动')
-  for (const c of await confirms.all()) await expect(c.getByRole('button', { name: '确认' })).toHaveCount(0)
+  // 熔断后两张旧卡同步展示安全保护提示，均不能再确认。
+  for (const card of await confirms.all()) {
+    await expect(card).toContainText('安全保护已开启，这张确认卡作废，没有发生资金变动')
+    await expect(card.getByRole('button', { name: '确认' })).toHaveCount(0)
+  }
 
   // 熔断期间止损照常
   await chip(page, '我卡好像丢了')

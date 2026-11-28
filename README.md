@@ -225,7 +225,7 @@ apps/api/                  后端（FastAPI + SQLite，uv 管理）
   scripts/                 llm_smoke.py、llm_eval.py
   tests/                   单元 + 场景测试；tests/redteam/ 红队测试集
 apps/web/                  前端（Vue 3 + Vant，手机端页面）
-  src/App.vue              对话页、快捷语、运营后台弹层
+  src/App.vue              对话页、新对话欢迎卡、快捷语、运营后台弹层
   src/components/cards/    各类卡片（确认、验证、回执、计划、报告、理财、订阅……）
 docs/                      设计文档与提交材料
 scripts/start.py           一键启动（make demo）；一键启动.command（macOS）/ 一键启动.bat（Windows）双击运行它

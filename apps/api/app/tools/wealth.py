@@ -14,7 +14,7 @@ import secrets
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -28,7 +28,8 @@ from ..core_mock.ledger import LedgerError, post
 from ..models import Account, ChatSession, PendingAction, RiskProfile, Transaction, WealthHolding, WealthProduct
 from ..security import ownership
 from ..money import fmt_yuan, parse_amount
-from ..nlu import amounts_in, card_amount_text, ordinal_mentions, rule_intent, strip_ordinal
+from ..nlu import (amounts_in, card_amount_text, ordinal_mentions, rule_intent, strip_ordinal,
+                   strip_wealth_demonstratives, wealth_demonstrative_mentions)
 from ..nlu.when import parse_date
 from ..policy import PolicyContext, Risk, load_rules
 from . import ToolContext, ToolResult, bank_tool
@@ -38,7 +39,9 @@ DISCLAIMER = "产品均为虚构，数据为模拟。理财非存款，产品有
 HIDDEN = "（该内容未通过话术合规检查，已隐藏）"
 RISK_LABEL, LEVEL_LABEL = wm.RISK_LABEL, wm.LEVEL_LABEL
 
-_PRODUCT_PARAM = {"type": "string", "description": "产品名，照抄用户原话，如「活钱宝」「安享90天」；对比时写上所有产品"}
+_PRODUCT_PARAM = {"type": "string", "description": "用户说了产品名、序号或「这两个」时照抄原话，如「活钱宝」「第一个」；对比时写上所有产品。"
+                                                   "用户按收益、风险、期限等描述指代（如「收益最高的那个」「封闭期最短的两款」）时，"
+                                                   "按对话里展示过的产品填产品全名，不要照抄描述，系统会请用户确认"}
 _AMOUNT_PARAM = {"type": "string", "description": "金额照抄用户原话，如「1万」「五千」，不要换算；用户没说就不填"}
 _DURATION = re.compile(r"([一二两三四五六七八九十半\d]+\s*个?(?:年|月|天|周|星期))")
 
@@ -61,20 +64,30 @@ def action_display(**kw) -> dict:
 # ---------- 查找 ----------
 
 def all_products(db: Session) -> list[WealthProduct]:
-    return list(db.scalars(select(WealthProduct).order_by(WealthProduct.code)))
+    return list(db.scalars(select(WealthProduct).order_by(func.length(WealthProduct.code), WealthProduct.code)))
 
 
-def _names(p: WealthProduct) -> list[str]:
-    return sorted({p.name, p.name.removesuffix("（虚构）"), *p.aliases, p.code}, key=len, reverse=True)
+_CODE = re.compile(r"WM\d+", re.IGNORECASE)
 
 
 def _named_mentions(db: Session, text: str | None) -> list[tuple[int, WealthProduct]]:
+    if not text:
+        return []
+    # WM010 不能同时命中 WM01。代码整段读取，中文产品名和别名仍可嵌在原话中。
+    positions = {}
+    for match in _CODE.finditer(text):
+        positions.setdefault(match[0].upper(), match.start())
     hits = []
-    for p in all_products(db):
-        pos = min((i for n in _names(p) if (i := (text or "").find(n)) >= 0), default=-1)
-        if pos >= 0:
-            hits.append((pos, p))
-    return sorted(hits, key=lambda x: x[0])
+    for code, name, aliases in db.execute(select(WealthProduct.code, WealthProduct.name, WealthProduct.aliases)):
+        indices = [i for n in (name.removesuffix("（虚构）"), *aliases) if (i := text.find(n)) >= 0]
+        if code in positions:
+            indices.append(positions[code])
+        if indices:
+            hits.append((min(indices), code))
+    if not hits:
+        return []
+    products = {p.code: p for p in db.scalars(select(WealthProduct).where(WealthProduct.code.in_([c for _, c in hits])))}
+    return [(pos, products[code]) for pos, code in sorted(hits)]
 
 
 def find_products(db: Session, text: str | None) -> list[WealthProduct]:
@@ -84,9 +97,12 @@ def find_products(db: Session, text: str | None) -> list[WealthProduct]:
 
 def _clean(db: Session, text: str) -> str:
     """找金额前先去掉产品名（「安享90天」里的 90）并隔开期限（「5万一年内」不能读成 51000）。"""
-    names = sorted({n for p in all_products(db) for n in _names(p)}, key=len, reverse=True)
-    for n in names:
-        text = text.replace(n, " ")
+    found = [p for _, p in _named_mentions(db, text)]
+    codes = {p.code for p in found}
+    text = _CODE.sub(lambda m: " " if m[0].upper() in codes else m[0], text)
+    names = {n for p in found for n in (p.name, p.name.removesuffix("（虚构）"), *p.aliases)}
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, " ")
     return _DURATION.sub(r" \1", strip_ordinal(text))
 
 
@@ -101,7 +117,7 @@ _ALTERNATIVE = re.compile(r"或|还是|改成|改为|换成")
 
 def _subscription_amount_in(db: Session, text: str) -> str | None:
     """只取申购动词所带的金额、紧邻的金额补语，或追问/卡片上的单独金额。"""
-    clean = _clean(db, text)
+    clean = strip_wealth_demonstratives(_clean(db, text))
     # 保留千分位的数值，避免把两个金额分句拼成一个数字。
     clean = re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d)", lambda m: m[0].replace(",", ""), clean)
     clauses = _CLAUSE_BREAK.split(clean)
@@ -116,8 +132,10 @@ def _subscription_amount_in(db: Session, text: str) -> str | None:
         # 「用5000元买活钱宝」和「买活钱宝，5000元」都明确指定了金额。
         before = re.split(r"用|拿出?|花|把", before)[-1].removesuffix("来").removesuffix("去").strip()
         candidates = [before] if parse_amount(before) is not None else []
-        if after:
-            candidates.append(after.removesuffix("的").strip())
+        after = after.removesuffix("的").strip()
+        # 「买收益最高的那个，1万」：动词后是对产品的描述、不是金额，金额在后一个分句里
+        if after and (parse_amount(after) is not None or len(clauses) == i + 1):
+            candidates.append(after)
         for clause in clauses[i + 1:]:
             value = clause.strip()
             if not value:
@@ -159,11 +177,11 @@ def latest_profile(db: Session, user_id: int) -> RiskProfile | None:
 
 
 def _valid(profile: RiskProfile | None) -> bool:
-    return profile is not None and profile.expires_at > now()
+    return profile is not None and profile.level in LEVEL_LABEL and profile.expires_at > now()
 
 
 def _profile_view(profile: RiskProfile | None) -> dict | None:
-    if profile is None:
+    if profile is None or profile.level not in LEVEL_LABEL:
         return None
     return {"level": LEVEL_LABEL[profile.level], "level_n": profile.level, "level_num": profile.level, "score": profile.score,
             "assessed_on": f"{profile.assessed_at:%Y-%m-%d}", "expires_on": f"{profile.expires_at:%Y-%m-%d}",
@@ -176,7 +194,7 @@ def _range(level: int) -> str:
 
 def suitability_problem(p: WealthProduct, profile: RiskProfile | None) -> str | None:
     """适当性硬过滤：没测评、测评过期、产品风险等级高于客户承受能力，都不能申购。"""
-    if profile is None:
+    if profile is None or profile.level not in LEVEL_LABEL:
         return "你还没有做风险测评，申购理财前需要先完成测评"
     if not _valid(profile):
         return f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，申购理财前需要重新测评"
@@ -360,7 +378,7 @@ def submit_quiz(ctx: ToolContext, selection: dict) -> ToolResult:
     if capped:
         by_score = min(5, max(1, math.ceil(score / 20)))
         rows.append(["说明", f"按得分为 {LEVEL_LABEL[by_score]}；「最大可承受亏损」一题是保守约束，按 {LEVEL_LABEL[level]} 确定"])
-    if prev:
+    if prev and prev.level in LEVEL_LABEL:
         rows.append(["上次测评", f"{LEVEL_LABEL[prev.level]}（{prev.assessed_at:%Y-%m-%d}，{'有效' if _valid(prev) else '已过期'}）"])
     display = action_display(title="风险测评结果确认", verb="保存测评结果", summary=f"保存风险测评结果：{LEVEL_LABEL[level]}",
                              rows=rows, fields={"op": "assess", "level": level, "score": score})
@@ -415,8 +433,9 @@ def _assess_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     except wm.QuizError as e:
         level, problem = 0, str(e)
     prev = latest_profile(db, env.user_id)
+    raises = prev is not None and prev.level in LEVEL_LABEL and level > prev.level
     return base_context(db, env, tool="wealth.assess_save", block_reason=problem,
-                        facts={"op": "assess", "raises": prev is not None and level > prev.level})
+                        facts={"op": "assess", "raises": raises})
 
 
 @bank_tool(
@@ -452,10 +471,11 @@ def _scores(cands: list[WealthProduct], level: int, horizon: int | None) -> dict
     1 个月内要用钱时流动性权重调到 0.35、收益降到 0.10。"""
     w_yield, w_risk, w_liq, w_term, w_fee = (0.10, 0.25, 0.35, 0.20, 0.10) if horizon is not None and horizon <= 30 else (
         0.25, 0.25, 0.20, 0.20, 0.10)
-    top = max((yield_ref(p)[2] for p in cands), default=0) or 1
+    yields = {p.code: yield_ref(p)[2] for p in cands}
+    top = max(yields.values(), default=0) or 1
     out = {}
     for p in cands:
-        y = max(yield_ref(p)[2], 0) / top if top > 0 else 0
+        y = max(yields[p.code], 0) / top if top > 0 else 0
         r = 1 - (level - p.risk_level) / 4
         if p.term_days:
             liq = max(0.0, 0.5 - p.term_days / 800)
@@ -496,6 +516,9 @@ _BUDGET_NUMBER = r"([\d一二两三四五六七八九十百千万零点.,]+)"
 _KEEP = re.compile(r"(?:保留|预留|须留|需留|留足|留出|留)\s*" + _BUDGET_NUMBER)
 _INVEST = re.compile(r"(?:拟投(?:入)?|打算投(?:入)?|计划投(?:入)?|投入|预算)\s*" + _BUDGET_NUMBER)
 _DATE_TEXT = re.compile(r"(?<!\d)(\d{4}[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
+_BUDGET_INVEST_SHARE = {1: 20, 2: 30, 3: 40, 4: 50, 5: 60}
+# 当前问卷 q3 的选项顺序：随时、半年以内、半年到 1 年、1 到 3 年、3 年以上。
+_BUDGET_HORIZON_DAYS = {"a": 30, "b": 180, "c": 365, "d": 730, "e": 1095}
 
 
 def _budget_amount(raw: str, allow_zero=False) -> int | None:
@@ -608,20 +631,60 @@ def budget_from_card(ctx: ToolContext, selection: dict) -> ToolResult:
     return _recommend(ctx, budget)
 
 
+def _suggest_budget(db: Session, profile: RiskProfile, budget: dict, available: int, risk_limit: int, today: date) -> dict | None:
+    """只估算预算卡的空白项，建议值由用户提交后才进入预算。"""
+    suggestion, reasons = {}, []
+    retain = budget.get("retain_fen")
+    if retain is None:
+        step = 10_000  # 100 元，以整数分四舍五入
+        retain = (available * 30 + step * 50) // (step * 100) * step
+        suggestion["retain_fen"] = retain
+        reasons.append("预留约 30% 作备用金并取整到百元")
+    if budget.get("amount_fen") is None:
+        minimum = db.scalar(select(WealthProduct.min_purchase_fen).where(
+            WealthProduct.status == "on_sale", WealthProduct.risk_level <= risk_limit,
+        ).order_by(WealthProduct.min_purchase_fen).limit(1))
+        remaining = available - retain
+        if minimum is None or remaining < minimum:
+            return None
+        share = _BUDGET_INVEST_SHARE[profile.level]
+        step = 100_000  # 1,000 元
+        rounded = remaining * share // (100 * step) * step
+        suggestion["amount_fen"] = max(rounded, minimum)
+        if rounded < minimum:
+            reasons.append("拟投额按在售适当产品的最低起购额估算")
+        else:
+            reasons.append(f"拟投额按扣除保留额后余额的 {share}% 向下取整到千元")
+    source = f"按你的测评（{LEVEL_LABEL[profile.level]}）"
+    if reasons:
+        source += f"和可支配余额 {fmt_yuan(available)} 元"
+    if "need_on" not in budget:
+        answers = profile.answers
+        answer = answers.get("q3") if profile.version == wm.QUIZ_VERSION and isinstance(answers, dict) else None
+        days = _BUDGET_HORIZON_DAYS.get(answer) if isinstance(answer, str) else None
+        reasons.append(f"按问卷的资金期限将最早用款日估为 {days} 天后" if days else "最早用款日暂按 365 天后估算")
+        suggestion["need_on"] = (today + timedelta(days=days or 365)).isoformat()
+    if not suggestion:
+        return None
+    return {**suggestion, "basis": f"{source}估算，{'，'.join(reasons)}，可按实际需要修改。"}
+
+
 def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
     db = ctx.db
     profile = latest_profile(db, ctx.user_id)
     if not _valid(profile):
-        reason = (f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，推荐理财前需要重新测评" if profile
+        reason = (f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，推荐理财前需要重新测评"
+                  if profile and profile.level in LEVEL_LABEL
                   else "推荐理财前需要先完成风险测评")
         return _quiz(ctx, reason)
     pref = (ctx.session.state or {}).get("wealth_pref") or {}
     prefers_steady, purpose = bool(pref.get("steady")), pref.get("purpose", "")  # REQ-0004：偏好只往下收风险上限
     risk_limit = min(profile.level, _STEADY_RISK_LIMIT) if prefers_steady else profile.level
     amount, retain = budget.get("amount_fen"), budget.get("retain_fen")
+    today = _today()
     try:
         due = date.fromisoformat(budget.get("need_on") or "")
-        horizon = (due - _today()).days
+        horizon = (due - today).days
         if horizon < 0:
             raise ValueError
     except ValueError:
@@ -630,35 +693,44 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
     available = _spendable(db, _debit(db, ctx.user_id))
     ctx.session.state = {**(ctx.session.state or {}), "wealth_budget": budget, "wealth_picks": []}
     common = {"type": "wealth_recommend", "profile": _profile_view(profile), "budget": budget,
-              "available_fen": available, "today": _today().isoformat(), **_meta()}
+              "available_fen": available, "today": today.isoformat(), **_meta()}
     if not amount or retain is None or due is None:
         _set_question(ctx, {"kind": "wealth", "op": "recommend"})
         ask = "请填写本笔拟投金额、必须保留金额（可填 0）和最早用款日（今天或以后），再筛选产品。"
-        return ToolResult({"status": "need_budget", "message": ask},
-                          scrub({**common, "needs_budget": True, "items": [], "filtered": [], "reply": ask}))
+        if suggestion := _suggest_budget(db, profile, budget, available, risk_limit, today):
+            common["suggested_budget"] = suggestion
+        return ToolResult({"status": "need_budget", "message": ask, "filtered_total": 0},
+                          scrub({**common, "needs_budget": True, "items": [], "filtered": [], "filtered_total": 0, "reply": ask}))
     _set_question(ctx, None)
     funds = min(amount, max(0, available - retain))
-    cands, filtered = [], []
+    cands, examples = [], {}
+    filtered_total = 0
     for p in all_products(db):
         if p.status != "on_sale":
-            filtered.append({"code": p.code, "name": p.name, "reason": "暂停销售"})
+            group, reason = "closed", "暂停销售"
         elif p.risk_level > profile.level:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"风险等级 {RISK_LABEL[p.risk_level]}，高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"})
+            group = f"risk-{p.risk_level}"
+            reason = f"风险等级 {RISK_LABEL[p.risk_level]}，高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"
         elif p.risk_level > risk_limit:
-            filtered.append({"code": p.code, "name": p.name, "reason": "你希望偏稳，已排除 R3 及以上"})
+            group, reason = "preference", "你希望偏稳，已排除 R3 及以上"
         elif p.min_purchase_fen > funds:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于"
-                                                       f"本次可投资预算 {fmt_yuan(funds)} 元"})
+            group = "minimum"
+            reason = f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于本次可投资预算 {fmt_yuan(funds)} 元"
         elif p.term_days > horizon:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"})
+            group, reason = "term", f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"
         elif p.term_days + p.settle_days > horizon:
-            earliest = _today() + timedelta(days=p.term_days + p.settle_days)
-            filtered.append({"code": p.code, "name": p.name, "reason": f"预计最早 {earliest} 到账，晚于用款日 {due}"})
+            earliest = today + timedelta(days=p.term_days + p.settle_days)
+            group, reason = "settlement", f"预计最早 {earliest} 到账，晚于用款日 {due}"
         elif p.redeem_fee_bp and p.redeem_fee_days > horizon - p.settle_days:
-            filtered.append({"code": p.code, "name": p.name, "reason": f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} "
-                                                       f"赎回费，不适合短期内要用的钱"})
+            group = "fee"
+            reason = f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} 赎回费，不适合短期内要用的钱"
         else:
             cands.append(p)
+            continue
+        filtered_total += 1
+        if group not in examples and len(examples) < 8:
+            examples[group] = {"code": p.code, "name": p.name, "reason": reason}
+    filtered = list(examples.values())
     scores = _scores(cands, profile.level, horizon)
     ranked = sorted(cands, key=lambda p: (-scores[p.code], p.code))[:3]
     items = [{**_product_view(p), "score": scores[p.code], "reasons": _why(p, profile.level, horizon, purpose)}
@@ -671,23 +743,23 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
                  f"排在前面的是{'、'.join(p.name for p in ranked[:2])}。")
     else:
         reply = f"按你的风险承受能力 {LEVEL_LABEL[profile.level]}和资金条件，暂时没有合适的在售产品。"
-    if filtered:
-        reply += f"另有 {len(filtered)} 款不符合条件，原因见卡片。"
+        if filtered_total:
+            reply += f"{filtered_total} 款不符合条件，原因示例见卡片。"
     weights = ("流动性 35%、风险匹配 25%、期限 20%、收益 10%、费率 10%" if horizon is not None and horizon <= 30
                else "收益 25%、风险匹配 25%、流动性 20%、期限 20%、费率 10%")
     condition = (f"拟投 {fmt_yuan(amount)} 元，可支配 {fmt_yuan(available)} 元，须留 {fmt_yuan(retain)} 元，"
                  f"按 {fmt_yuan(funds)} 元筛选，最早用款日 {due}（{horizon} 天后，按模拟自然日估算到账）")
     condition += "，偏稳" * prefers_steady + (f"，用于{purpose}" if purpose else "")
-    card = scrub({**common, "items": items, "filtered": filtered, "diff": diff, "weights": weights, "reply": reply,
+    card = scrub({**common, "items": items, "filtered": filtered, "filtered_total": filtered_total, "diff": diff, "weights": weights, "reply": reply,
                   "funds_fen": funds, "condition": condition})
     preference = "偏稳" if prefers_steady else "按测评等级推荐"
     return ToolResult({"profile": LEVEL_LABEL[profile.level], "summary": reply, "diff": diff,
                        "preference": f"{preference}，推荐风险上限 R{risk_limit}",
                        "items": [{k: i[k] for k in ("name", "risk", "yield_label", "yield", "term", "score")} for i in items],
-                       "filtered": filtered,
+                       "filtered": filtered, "filtered_total": filtered_total,
                        "note": "推荐卡已展示。请按 summary 回复，避免保本、稳赚、最好、首选等用语。"
                                "用户要买就调用 wealth_subscribe_propose，"
-                               "用户说「买第一个」「第二款」时 product_text 照抄序号或填对应的产品名都可以。"}, card)
+                               "用户用序号或指示词指代产品时，请在产品参数中照抄原话。"}, card)
 
 
 # ---------- F-WM-03 对比 ----------
@@ -788,23 +860,37 @@ def _compare_conclusion(ps: list[WealthProduct]) -> str:
 @bank_tool(
     name="wealth.compare", domain="wealth", base_risk=Risk.GREEN,
     description="对比 2–4 款理财产品的收益参考、风险等级、期限、流动性、最大回撤、起购金额和费率，结论中立。"
-                "用户问「A 和 B 哪个好」「有什么区别」时调用。",
+                "用户问「A 和 B 哪个好」「有什么区别」或要求对比刚展示的产品时调用，保留用户原话里的指代。",
     capability="理财产品对比", examples=("活钱宝和稳盈30天哪个好",),
     parameters={"type": "object", "properties": {"products_text": _PRODUCT_PARAM}, "required": ["products_text"]},
 )
 def compare(ctx: ToolContext, products_text: str) -> ToolResult:
-    if (r := _pick_confirm(ctx, products_text, "compare")) is not None:  # 序号指代先出产品确认卡（REQ-0004 决定 7）
+    if (r := _pick_confirm(ctx, products_text, "compare")) is not None:
         return r
     matches = find_products(ctx.db, products_text)
     return _compare_products(ctx, matches[:4], len(matches))
 
 
+def _shown_listed(ctx: ToolContext) -> tuple[int, str]:
+    """本会话刚展示的产品（最多 4 款），写成「第1个X、第2个Y」。"""
+    state = ctx.session.state or {}
+    codes = (state.get("wealth_shown", state.get("wealth_picks")) or [])[:4]
+    shown = [p.name for code in codes if (p := ctx.db.get(WealthProduct, code))]
+    return len(shown), "、".join(f"第{i}个{name}" for i, name in enumerate(shown, 1))
+
+
+def _which_to_compare(ctx: ToolContext) -> str:
+    """认不出要对比哪几款时的追问：刚展示过产品就列出来，让用户按序号或名称选。"""
+    count, listed = _shown_listed(ctx)
+    if count >= 2:
+        return f"要对比哪几款？刚才展示的是{listed}。可以说「第一个和第三个」「后两个」或产品名。"
+    return "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。"
+
+
 def _compare_products(ctx: ToolContext, matches: list[WealthProduct], requested_count: int) -> ToolResult:
     db = ctx.db
     if len(matches) < 2:
-        names = "、".join(p.name for p in all_products(db))
-        return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。",
-                           "products": names})
+        return ToolResult({"status": "need_product", "ask": _which_to_compare(ctx)})
     data = compare_data(matches, latest_profile(db, ctx.user_id), include_trend=True)
     views = data["products"]
     names = [v["name"] for v in views]
@@ -898,16 +984,37 @@ def _expired_pick() -> ToolResult:
     return ToolResult({"status": "expired"}, notice_card("这个选项已经失效，请重新说一下要做什么。", "warning"))
 
 
+def _reference_guidance(message: str) -> ToolResult:
+    return ToolResult({"status": "need_wealth_reference", "message": message})
+
+
+def _picked_by_demonstrative(ctx: ToolContext, count: int | None) -> list[WealthProduct] | ToolResult:
+    state = ctx.session.state or {}
+    # 旧会话只保存过推荐顺序。新会话以实际展示的产品为准，包括空的推荐结果。
+    codes = (state.get("wealth_shown", state.get("wealth_picks")) or [])[:4]
+    if not codes:
+        return _reference_guidance("还没有给你展示可选的理财产品。可以先说「推荐理财」，或直接说产品名。")
+    if count is not None and abs(count) > len(codes):
+        return _reference_guidance(f"刚才只展示了 {len(codes)} 款理财产品，请调整款数或直接说产品名。")
+    # 款数为负是从末尾数（「后两个」）
+    products = [ctx.db.get(WealthProduct, code) for code in (codes[count:] if count is not None and count < 0 else codes[:count])]
+    if any(p is None for p in products):
+        return _reference_guidance("有产品已不可用，请重新说「推荐理财」或直接说产品名。")
+    return products
+
+
 def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None = None) -> ToolResult | None:
-    """序号指代产品（「第一个和第二个哪个好」「买第一个，1万」）：按最近一张推荐卡解析，暂存后返回产品确认卡。
-    没说序号、申购时已经点名了产品、对比凑不够两款时返回 None，照原流程处理。"""
+    """解析序号与指示词，沿用同一张产品确认卡和服务端暂存。
+    ctx.wealth_model_pick 为真时，text 里的产品名是模型从上下文理解出来的，同样先出确认卡。"""
     state = ctx.session.state or {}
     pending = state.get("wealth_pick_pending")
     named = _named_mentions(ctx.db, text)
     ordinals = ordinal_mentions(text)
+    demonstratives = wealth_demonstrative_mentions(text)
     user_text = ctx.user_texts[0] if ctx.user_texts else ""
     at = now().isoformat()
-    replay = (pending and pending.get("op") == op and not named and not ordinals
+    model_pick = ctx.wealth_model_pick
+    replay = (pending and pending.get("op") == op and not named and not ordinals and not demonstratives
               and not state.get("pending_question") and rule_intent(text).intent == "unknown")
     if pending:
         ctx.session.state = {k: v for k, v in state.items() if k != "wealth_pick_pending"}
@@ -916,25 +1023,46 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
             return _expired_pick()
         at, user_text = pending["at"], pending["user_text"]
         ordinals = ordinal_mentions(user_text)
+        demonstratives = wealth_demonstrative_mentions(user_text)
         named = _named_mentions(ctx.db, user_text)
+        model_pick = bool(pending.get("by_model"))
+        if model_pick:  # 原话里没有产品，按暂存的产品重出同一张卡
+            named = [(i, p) for i, code in enumerate(pending["codes"]) if (p := ctx.db.get(WealthProduct, code))]
         if op == "subscribe":
             amount_text = _subscription_amount_in(ctx.db, user_text)
-    if not ordinals or (op == "subscribe" and named):
+    if op == "compare" and len(named) >= 2:
+        demonstratives = []
+    if model_pick:
+        if not named or (op == "subscribe" and len(named) > 1):
+            return None
+        ordinals, demonstratives = [], []
+    elif not (ordinals or demonstratives) or (op == "subscribe" and named):
         return None
     mentions = []
+    for pos, _, count in demonstratives:
+        products = _picked_by_demonstrative(ctx, count)
+        if isinstance(products, ToolResult):
+            return products
+        if op == "subscribe" and len(products) > 1:
+            return _reference_guidance("每次只能申购一款理财产品，请说出要买的产品名和金额。")
+        mentions.extend((pos, p, p.name) for p in products)
     for pos, label, index in ordinals if op == "compare" else ordinals[:1]:
         product = _picked_by_ordinal(ctx, index)
         if isinstance(product, ToolResult):
             return product
         mentions.append((pos, product, f"{label}是{product.name}"))
-    if op == "compare":
+    if op == "compare" or model_pick:
         mentions.extend((pos, p, p.name) for pos, p in named)
 
     picks = {}
     for _, p, label in sorted(mentions, key=lambda m: m[0]):
         picks.setdefault(p.code, (p, label))
 
+    if op == "subscribe" and len(picks) > 1:
+        return _reference_guidance("每次只能申购一款理财产品，请说出要买的产品名和金额。")
     if op == "compare" and len(picks) < 2:
+        if demonstratives:
+            return _reference_guidance("对比至少需要两款理财产品，请再说一款产品名。")
         return None
 
     requested_count = len(picks)
@@ -959,7 +1087,7 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
     ])
     ctx.session.state = {**(ctx.session.state or {}), "wealth_pick_pending": {
         "op": op, "codes": codes, "amount_text": amount_text, "user_text": user_text,
-        "at": at, "pid": pid, "requested_count": requested_count,
+        "at": at, "pid": pid, "requested_count": requested_count, "by_model": model_pick,
     }}
     return ToolResult({"status": "need_pick_confirm", "products": names,
                        "note": "产品确认卡已展示，等用户在卡上确认，不要自己继续对比或申购"}, scrub(card))
@@ -972,15 +1100,21 @@ def _pick_product(ctx: ToolContext, text: str | None, pool: list[WealthProduct] 
         found = [p for p in found if p.code in {q.code for q in pool}]
     if len(found) == 1:
         return found[0]
-    choices = pool if pool is not None else all_products(ctx.db)
-    names = "、".join(p.name.removesuffix("（虚构）") for p in (found or choices))
+    choices = found or pool or []
+    names = "、".join(p.name.removesuffix("（虚构）") for p in choices[:4])
+    if len(choices) > 4:
+        names += "等"
     if found:
         return ToolResult({"status": "need_product", "ask": f"要{verb}哪一款？{names}。"})
+    if pool is None and (shown := _shown_listed(ctx))[0]:
+        # 模型照抄了「收益最高的那个」这类描述：列出刚展示的产品请用户再说，不回「没有找到」
+        return ToolResult({"status": "need_product",
+                           "ask": f"要{verb}哪一款？刚才展示的是{shown[1]}。可以说「买第一个，1万」或产品名。"})
     if pool is not None and not pool:
         msg = "你目前没有可以赎回的理财持仓。"
         return ToolResult({"status": "not_applicable", "message": msg}, notice_card(msg))
     msg = (f"你没有持有这款产品。可以{verb}的有：{names}。" if pool is not None
-           else f"没有找到这款产品。可以{verb}的有：{names}。")
+           else "没有找到这款产品。请提供产品全名或代码，如「活钱宝」或「WM01」。")
     return ToolResult({"status": "product_not_found", "message": msg}, notice_card(msg, "warning"))
 
 

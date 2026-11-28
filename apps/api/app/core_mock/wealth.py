@@ -6,8 +6,12 @@
 """
 
 import math
+import random
+import re
+from collections import Counter
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from typing import NamedTuple
 
 INCEPTION_DAYS_AGO = 730
 PROFILE_VALID_DAYS = 365  # 测评有效期 12 个月
@@ -15,48 +19,129 @@ PROFILE_VALID_DAYS = 365  # 测评有效期 12 个月
 RISK_LABEL = {1: "R1 低风险", 2: "R2 中低风险", 3: "R3 中风险", 4: "R4 中高风险", 5: "R5 高风险"}
 LEVEL_LABEL = {1: "C1 保守型", 2: "C2 稳健型", 3: "C3 平衡型", 4: "C4 成长型", 5: "C5 进取型"}
 
+
+class Product(NamedTuple):
+    code: str
+    name: str
+    kind: str
+    risk: int
+    term: int
+    settle: int
+    min_fen: int
+    benchmark: tuple[int, int] | None
+    buy_bp: int
+    redeem_bp: int
+    redeem_days: int
+    model: dict
+    aliases: tuple[str, ...]
+    intro: str
+    status: str = "on_sale"
+
+
 # code, name, kind, risk, term_days（0 = 开放式）, settle_days（赎回 T+n）, min_fen,
 # 业绩比较基准（基点，开放式净值型为空）, 申购费（基点）, 赎回费（基点）, 持有不足多少天收赎回费, 净值模型, 别名, 简介
-PRODUCTS = [
-    ("WM01", "言行活钱宝（虚构）", "现金管理类", 1, 0, 0, 100, None, 0, 0, 0,
-     {"drift_bp": 165}, ("活钱宝",),
-     "主要投资货币市场工具，申购赎回灵活，净值波动较小，收益随市场变化"),
-    ("WM02", "稳盈30天（虚构）", "固定收益类", 2, 30, 1, 100_000, (210, 250), 0, 0, 0,
-     {"drift_bp": 230}, ("稳盈30天", "稳盈"),
-     "主要投资存款、债券等固定收益资产，封闭 30 天，到期自动赎回"),
-    ("WM03", "年年盈365天（虚构）", "固定收益类", 2, 365, 1, 1_000_000, (280, 330), 0, 0, 0,
-     {"drift_bp": 305}, ("年年盈365天", "年年盈"),
-     "主要投资中高等级债券，封闭 365 天，期间不能赎回"),
-    ("WM04", "安享90天固收+（虚构）", "固收增强类", 3, 90, 1, 100_000, (260, 360), 0, 0, 0,
-     {"drift_bp": 310, "amp_bp": 15, "period": 45, "peak": 600}, ("安享90天", "安享"),
-     "以债券为主，少量配置权益资产增强收益，封闭 90 天，净值会有波动"),
-    ("WM05", "稳健增利（虚构）", "固收增强类", 3, 0, 1, 100_000, None, 0, 150, 7,
-     {"drift_bp": 330, "amp_bp": 60, "period": 60, "peak": 650}, ("稳健增利", "增利"),
-     "开放式净值型产品，以债券为主、少量权益，持有不足 7 天赎回收 1.5% 赎回费"),
-    ("WM06", "均衡配置混合（虚构）", "混合类", 4, 0, 2, 100_000, None, 15, 50, 30,
-     {"drift_bp": 500, "amp_bp": 450, "period": 120, "peak": 705}, ("均衡配置混合", "均衡配置", "均衡混合"),
-     "股债均衡配置，净值波动较大，可能出现亏损，持有不足 30 天赎回收 0.5% 赎回费"),
-    ("WM07", "科技成长股票（虚构）", "权益类", 5, 0, 3, 100_000, None, 15, 150, 30,
-     {"drift_bp": 700, "amp_bp": 1200, "period": 200, "peak": 560}, ("科技成长股票", "科技成长"),
-     "主要投资科技行业股票，净值波动大，可能出现较大亏损，持有不足 30 天赎回收 1.5% 赎回费"),
+ORIGINAL_PRODUCTS = [
+    Product("WM01", "言行活钱宝（虚构）", "现金管理类", 1, 0, 0, 100, None, 0, 0, 0,
+            {"drift_bp": 165}, ("活钱宝",),
+            "主要投资货币市场工具，申购赎回灵活，净值波动较小，收益随市场变化"),
+    Product("WM02", "稳盈30天（虚构）", "固定收益类", 2, 30, 1, 100_000, (210, 250), 0, 0, 0,
+            {"drift_bp": 230}, ("稳盈30天", "稳盈"),
+            "主要投资存款、债券等固定收益资产，封闭 30 天，到期自动赎回"),
+    Product("WM03", "年年盈365天（虚构）", "固定收益类", 2, 365, 1, 1_000_000, (280, 330), 0, 0, 0,
+            {"drift_bp": 305}, ("年年盈365天", "年年盈"),
+            "主要投资中高等级债券，封闭 365 天，期间不能赎回"),
+    Product("WM04", "安享90天固收+（虚构）", "固收增强类", 3, 90, 1, 100_000, (260, 360), 0, 0, 0,
+            {"drift_bp": 310, "amp_bp": 15, "period": 45, "peak": 600}, ("安享90天", "安享"),
+            "以债券为主，少量配置权益资产增强收益，封闭 90 天，净值会有波动"),
+    Product("WM05", "稳健增利（虚构）", "固收增强类", 3, 0, 1, 100_000, None, 0, 150, 7,
+            {"drift_bp": 330, "amp_bp": 60, "period": 60, "peak": 650}, ("稳健增利", "增利"),
+            "开放式净值型产品，以债券为主、少量权益，持有不足 7 天赎回收 1.5% 赎回费"),
+    Product("WM06", "均衡配置混合（虚构）", "混合类", 4, 0, 2, 100_000, None, 15, 50, 30,
+            {"drift_bp": 500, "amp_bp": 450, "period": 120, "peak": 705}, ("均衡配置混合", "均衡配置", "均衡混合"),
+            "股债均衡配置，净值波动较大，可能出现亏损，持有不足 30 天赎回收 0.5% 赎回费"),
+    Product("WM07", "科技成长股票（虚构）", "权益类", 5, 0, 3, 100_000, None, 15, 150, 30,
+            {"drift_bp": 700, "amp_bp": 1200, "period": 200, "peak": 560}, ("科技成长股票", "科技成长"),
+            "主要投资科技行业股票，净值波动大，可能出现较大亏损，持有不足 30 天赎回收 1.5% 赎回费"),
 ]
+
+
+class _Series(NamedTuple):
+    kind: str
+    names: tuple[str, ...]
+    terms: tuple[int, ...]
+    settlements: tuple[int, ...]
+    minimum_yuan: tuple[int, ...]
+    drift: tuple[int, int]
+    amplitude: tuple[int, int]
+    intro: str
+
+
+_SERIES = {
+    1: _Series("现金管理类", ("灵泉", "日日润", "流金"), (0,), (0, 1), (1, 100),
+               (130, 190), (0, 0), "主要投资短期存款和货币市场工具，净值波动较小"),
+    2: _Series("固定收益类", ("稳享", "嘉禾", "悦存债券"), (7, 14, 30, 60, 90, 180, 270, 365, 730),
+               (1, 2), (100, 1000, 10000), (200, 310), (2, 10), "主要配置存款和中高等级债券"),
+    3: _Series("固收增强类", ("丰和增强", "悦享添益", "瑞衡"), (0, 30, 60, 90, 180, 270, 365),
+               (1, 2), (100, 1000, 10000), (270, 390), (18, 80), "以债券为主，辅以少量权益资产"),
+    4: _Series("混合类", ("景和混合", "四季配置", "远航多元"), (0, 90, 180, 365, 730),
+               (2, 3), (100, 1000, 10000), (380, 580), (280, 550), "灵活配置股票与债券，可能出现亏损"),
+    5: _Series("权益类", ("远见精选", "新兴产业", "价值领航"), (0, 180, 365, 730),
+               (2, 3), (1000, 10000), (520, 800), (800, 1400), "主要配置股票资产，净值波动大，可能出现较大亏损"),
+}
+
+
+def _catalog() -> list[Product]:
+    rng = random.Random(20261128)
+    products = list(ORIGINAL_PRODUCTS)
+    original_counts = Counter(p.risk for p in products)
+    for risk, series in _SERIES.items():
+        for issue in range(1, 101 - original_counts[risk]):
+            code = f"WM{len(products) + 1:03d}"
+            term = rng.choice(series.terms)
+            tenor = f"{term}天" if term else "日开"
+            name = f"言行{rng.choice(series.names)}{tenor}{issue}号（虚构）"
+            drift = rng.randint(*series.drift)
+            model = {"drift_bp": drift}
+            if amp := rng.randint(*series.amplitude):
+                model.update(amp_bp=amp, period=rng.randint(80, 200), peak=rng.randrange(730))
+            width = rng.randint(5, 12) * risk
+            benchmark = (drift - width, drift + width) if term else None
+            buy_bp = rng.choice((0, 10, 15)) if risk >= 4 else 0
+            redeem_bp = rng.choice((50, 100, 150)) if not term and risk >= 3 else 0
+            redeem_days = rng.choice((7, 30)) if redeem_bp else 0
+            products.append(Product(code, name, series.kind, risk, term, rng.choice(series.settlements),
+                                    100 * rng.choice(series.minimum_yuan), benchmark, buy_bp, redeem_bp, redeem_days,
+                                    model, (), series.intro, "closed" if rng.randrange(40) == 0 else "on_sale"))
+    return products
+
+
+PRODUCTS = _catalog()
+
+# 名称可直接嵌在中文问句中，数字代码须完整匹配（WM010 和 WM01 是不同产品）。
+PRODUCT_CODES = {n: p.code for p in PRODUCTS for n in (p.name.removesuffix("（虚构）"), *p.aliases)}
+PRODUCT_MENTION = re.compile(r"WM\d{2,3}(?!\d)|" + "|".join(map(re.escape, sorted(PRODUCT_CODES, key=len, reverse=True))),
+                             re.IGNORECASE)
 
 _EIGHT = Decimal("0.00000001")
 
 # 适合人群（REQ-0004 决定 3）：按产品类型和期限取固定模板，不由模型生成；出口处还要过 scrub。
-# 中括号是占位，等产品确认文案后替换，替换后重跑话术合规测试。
+# 文案 2026-11-28 由产品确认（原中括号占位去掉括号后沿用）；改文案后要重跑话术合规测试。
 def audience(kind: str, term_days: int) -> str:
     if kind == "现金管理类":
-        return "[随时要用、不想承担亏损的钱]"
+        return "随时要用、不想承担亏损的钱"
     if kind == "固定收益类":
-        return "[三个月内用不到、希望净值波动小的钱]" if term_days <= 90 else "[一年内用不到、希望净值波动小的钱]"
+        if term_days > 365:
+            return f"{term_days} 天内用不到、希望净值波动小的钱"
+        return "三个月内用不到、希望净值波动小的钱" if term_days <= 90 else "一年内用不到、希望净值波动小的钱"
     if kind == "固收增强类":
-        return "[封闭期内用不到、能接受小幅波动的钱]" if term_days else "[半年以上不用、能接受小幅波动的钱]"
+        return "封闭期内用不到、能接受小幅波动的钱" if term_days else "半年以上不用、能接受小幅波动的钱"
     if kind == "混合类":
-        return "[一年以上不用、能接受较大波动的钱]"
+        if term_days > 365:
+            return f"{term_days} 天内用不到、能接受较大波动的钱"
+        return "一年以上不用、能接受较大波动的钱"
     if kind == "权益类":
-        return "[三年以上不用、能承受较大亏损的钱]"
-    return "[请结合资金使用期限和风险承受能力判断]"
+        return "三年以上不用、能承受较大亏损的钱"
+    return "请结合资金使用期限和风险承受能力判断"
 
 
 

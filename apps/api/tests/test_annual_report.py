@@ -14,7 +14,7 @@ from app.analytics import engine, recurring
 from app.analytics.periods import parse_period
 from app.core_mock.ledger import is_balanced, ledger_balance, post
 from app.core_mock.seed import SUBSCRIPTIONS, _mom, calendar, historical_calendar, seed
-from app.db import Base, init_engine, new_session
+from app.db import Base, dispose_engines, init_engine, new_session
 from app.models import Account, Contact, LedgerEntry, Transaction
 from app.money import fmt_yuan
 from app.nlu import rule_intent
@@ -240,11 +240,14 @@ def test_historical_calendar_is_deterministic_and_seasonal():
 def test_seed_rebuild_performance(tmp_path):
     samples = []
     for index in range(3):
-        Base.metadata.create_all(init_engine(f"sqlite:///{tmp_path / f'seed-{index}.db'}"))
-        with new_session() as db:
-            start = perf_counter()
-            seed(db)
-            samples.append(perf_counter() - start)
-            assert db.scalar(select(func.count()).select_from(Transaction)) > 3000
-            assert is_balanced(db) and ledger_balance(db, 1) == 2_865_032
+        try:
+            Base.metadata.create_all(init_engine(f"sqlite:///{tmp_path / f'seed-{index}.db'}"))
+            with new_session() as db:
+                start = perf_counter()
+                seed(db)
+                samples.append(perf_counter() - start)
+                assert db.scalar(select(func.count()).select_from(Transaction)) > 3000
+                assert is_balanced(db) and ledger_balance(db, 1) == 2_865_032
+        finally:
+            dispose_engines()
     assert median(samples) < 3.0, samples

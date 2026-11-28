@@ -86,6 +86,10 @@ test.describe('账号与链接', () => {
     await dialog.getByRole('button', { name: '确认重置' }).click()
     await expect(page.getByText('你的演示数据已恢复为初始状态')).toBeVisible()
     expect(resets).toBe(1)
+    // 重置后之前的进入凭证作废：回到人脸页，重新验证后是一段新对话
+    await expect(page.getByTestId('entry-face')).toContainText('演示数据已恢复，请重新完成人脸验证')
+    await passEntryFace(page)
+    await expect(page.getByTestId('welcome-card')).toHaveCount(1)
   })
 
   test('b2 设置里切到「模型」页签才要运营口令；未设口令时直接看到模型设置', async ({ page }) => {
@@ -188,6 +192,8 @@ test.describe('账号与链接', () => {
     await expect(page).toHaveURL(/\/$/) // 已消耗，地址改回首页
     await passEntryFace(page)
     await expect(page.getByPlaceholder(/说点什么/)).toHaveValue('给我妈转500，备注生活费')
+    await expect(page.getByText('我是言行')).toBeVisible() // 带任务进来：第一条只放问候气泡（REQ-0014）
+    await expect(page.getByTestId('welcome-card')).toHaveCount(0)
     await expect(page.locator('.top .sub')).toContainText('李明')
     expect(opens).toBe(1)
   })
@@ -207,5 +213,20 @@ test.describe('账号与链接', () => {
     await expect(landing.getByTestId('link-reply')).toHaveText('你的活期余额为 28,650.32 元。')
     await landing.getByRole('button', { name: '进入言行继续' }).click()
     await expect(page.getByTestId('entry-face')).toBeVisible()
+  })
+
+  test('g 结果链接：未登录先看结果，再点「进入言行继续」登录、过人脸，第一条只放问候气泡，不放欢迎卡', async ({ page }) => {
+    await mockAuth(page)
+    await page.route('**/api/link/r2', (route) => json(route, { purpose: 'result', status: 'ok', needs_login: false }))
+    await page.route('**/api/link/r2/open', (route) => json(route, { purpose: 'result', reply: { text: '你的活期余额为 28,650.32 元。' } }))
+    await page.goto('/l/r2')
+    const landing = page.getByTestId('link-landing')
+    await expect(landing.getByTestId('link-reply')).toHaveText('你的活期余额为 28,650.32 元。')
+    await landing.getByRole('button', { name: '进入言行继续' }).click()
+    await expect(page.getByTestId('login-phone').getByRole('heading', { name: '登录言行' })).toBeVisible()
+    await loginWithDemoCode(page)
+    await passEntryFace(page) // 等到问候气泡出现（欢迎数据已回来）
+    await expect(page.getByTestId('welcome-card')).toHaveCount(0)
+    await expect(page.locator('.top .sub')).toContainText('用户 1234')
   })
 })

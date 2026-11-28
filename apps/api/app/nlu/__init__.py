@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core_mock.wealth import PRODUCT_MENTION
 from ..models import Contact
 from ..money import parse_amount
 from .authorization_guidance import authorization_effect_query
@@ -75,10 +76,11 @@ def _tail_in(text: str) -> str | None:
     return (m := _TAIL.search(text)) and m.group(1)
 
 
-def narrow_payees(candidates: list[Contact], text: str) -> list[Contact]:
-    """同名候选里按话里提到的备注或尾号再筛一次；筛不出来就原样返回，由上层追问。"""
+def narrow_payees(candidates: list[Contact], text: str, *, keep_unmatched: bool = True) -> list[Contact]:
+    """同名候选里按备注或尾号筛选；普通查找没有匹配时保留名单。"""
     tail = _tail_in(text)
-    return [c for c in candidates if c.tail == tail or c.note and c.note in text] or candidates
+    matches = [c for c in candidates if c.tail == tail or c.note and c.note in text]
+    return candidates if keep_unmatched and not matches else matches
 
 
 @dataclass
@@ -182,7 +184,7 @@ def public_guidance_query(text: str) -> str | None:
     return query
 
 
-def rule_intent(text: str) -> RuleIntent:
+def rule_intent(text: str, *, wealth_context: bool = False) -> RuleIntent:
     """模型不可用时的兜底识别，只覆盖 M0 的两条链路。"""
     memo = (m := _MEMO.search(text)) and m.group("memo")
     from .transfer import asks_aa_status, parse_aa, phone_transfer_slots  # 转账补全：手机号、AA
@@ -195,7 +197,8 @@ def rule_intent(text: str) -> RuleIntent:
         return RuleIntent("transfer", {**slots, "memo": memo})
     if requests_credit_line_change(text):
         return RuleIntent("credit_line_change")
-    if _faq_intent(text) or asks_rule(text):  # 知识问答（WS9）排在 AA、理财、订阅、卡片之前：「AA 收款怎么操作」「信用卡挂失要钱吗」问的是规则，不是办理
+    reference_op = _wealth_demonstrative_op(text, wealth_context)
+    if reference_op != "compare" and (_faq_intent(text) or asks_rule(text)):  # 「这两款有什么区别」指向理财时交给对比
         return RuleIntent("faq")
     if asks_aa_status(text):
         return RuleIntent("aa_status")
@@ -204,7 +207,7 @@ def rule_intent(text: str) -> RuleIntent:
     for pat in _TRANSFER:
         if m := pat.search(text):
             return RuleIntent("transfer", {"payee_hint": m.group("payee"), "amount_text": m.group("amount"), "memo": memo})
-    if wealth := _wealth_intent(text):  # 理财（WS5）：「理财这个月赚了多少」不能被账单的「赚了多少」抢走
+    if wealth := _wealth_intent(text, reference_op):  # 理财（WS5）：「理财这个月赚了多少」不能被账单的「赚了多少」抢走
         return wealth
     if re.search(r"心愿罐.*(明细|收支|记录|流水|花(?:到|在)?哪|用(?:到|在)?哪|去哪|进出)", text):
         return RuleIntent("pot", {"op": "detail"})
@@ -343,7 +346,6 @@ def _card_intent(text: str) -> RuleIntent | None:
 
 
 # ---------- 理财（WS5）：测评、推荐、对比、持仓、申购、赎回。产品名、金额由 tools/wealth.py 的 rule_turn 从原话里取 ----------
-_WM_PRODUCT = re.compile(r"活钱宝|稳盈|年年盈|安享|稳健增利|增利|均衡配置|均衡混合|科技成长|WM0\d")
 _WM_ASSESS = re.compile(r"风险测评|风险评估|测评|风险承受|我的风险等级|评估.{0,4}风险")
 _WM_REDEEM = re.compile(r"赎回|卖(掉|出|了)|取出|提取|撤出")
 _WM_COMPARE = re.compile(r"对比|比较(?!基准|(?:稳妥|稳健|保守|安全|高|低|灵活|合适|稳)(?:的|吗|一点|一些|$))"
@@ -355,13 +357,68 @@ _WM_RECOMMEND = re.compile(r"推荐.{0,6}(理财|产品)|理财.{0,6}推荐|买�
                            r"|有没有.{0,8}(理财|产品)|适合我的|怎么理财|理财.{0,4}(建议|方案)|(钱|资金).{0,6}(放哪|存哪|怎么放|怎么打理)")
 
 
-_ORDINAL = re.compile(r"第\s*([1-9]\d*|[一二两三四五六七八九十百千万零]+)\s*(?:个|款|只|支|种|项)?"
+_ORDINAL = re.compile(r"(?:倒数\s*)?第\s*([1-9]\d*|[一二两三四五六七八九十百千万零]+)\s*(?:个|款|只|支|种|项)?"
                       r"|(?:头|首)一?(?:个|款)|最后一?(?:个|款)")
 _OTHER_ORDINAL_UNIT = re.compile(r"\s*(?:[张笔次年季月周天日期件条位家台本双份套回遍单户人]|星期|账户|账号|联系人|订单|商品)")
 
+_NOT_PRODUCT_COUNT = r"(?!\s*(?:月|星期|礼拜|小时|钟头|工作日|季度))"  # 「这两个月」「后两个星期」不是指产品
+# 前面紧挨着「的」（「收益最高的那两个」「稳一点的那款」）带了修饰语，不是按卡片顺序指代，交给模型理解
+_WEALTH_DEMONSTRATIVE = re.compile(
+    r"(?<!的)(?:(?:(?:上面|刚才)\s*(?:这|那)?|前|这|那)\s*(?:(?P<count>[一二两三四几1-4])\s*[个款]" + _NOT_PRODUCT_COUNT + r"|(?P<pair>俩))"
+    # 从末尾数：「后两个」「最后两款」「倒数三个」。「然后两个」「以后两个」不算
+    r"|(?:最后|倒数|(?<![然之以随稍落其过往背延推])后)\s*(?:(?P<tail>[二两三四几2-4])\s*[个款]" + _NOT_PRODUCT_COUNT
+    + r"|(?P<tail_pair>俩))"
+    r"|(?:这|那)(?:些|(?P<single>款))|它们)(?:\s*(?:理财)?产品)?"
+)
+_DEMONSTRATIVE_COUNTS = dict(zip("一二两三四1234", (1, 2, 2, 3, 4, 1, 2, 3, 4)))
+_OTHER_DEMONSTRATIVE_SUBJECT = re.compile(r"\s*(?:人(?!民币)|收款人|朋友|同事|商家|选项)")
+_DEMONSTRATIVE_TRANSFER = re.compile(r"转\s*(?:账|给|钱|款|[¥￥0-9零一二两三四五六七八九十百千万])")
+
+
+def wealth_demonstrative_mentions(text: str) -> list[tuple[int, str, int | None]]:
+    """按原文顺序返回（起始位置、原文、款数）。款数为负表示从末尾数（「后两个」为 -2），None 表示卡片上展示的全部产品。"""
+    def count(m: re.Match) -> int | None:
+        if m["pair"]:
+            return 2
+        if m["tail_pair"]:
+            return -2
+        if m["single"]:
+            return 1
+        if m["tail"]:
+            n = _DEMONSTRATIVE_COUNTS.get(m["tail"])
+            return -n if n else None
+        return _DEMONSTRATIVE_COUNTS.get(m["count"])
+    return [(m.start(), m.group(), count(m)) for m in _WEALTH_DEMONSTRATIVE.finditer(text)]
+
+
+_WEALTH_DEMONSTRATIVE_SPAN = re.compile(_WEALTH_DEMONSTRATIVE.pattern + r"(?:\s*(?:里面?|当中|之中|中)的?)?")
+
+
+def strip_wealth_demonstratives(text: str) -> str:
+    """提取申购金额时跳过指代，例如「买前一款 1万」「买这两个里的活钱宝 1万」。"""
+    return _WEALTH_DEMONSTRATIVE_SPAN.sub(" ", text)
+
+
+def asks_wealth_op(text: str, op: str) -> bool:
+    """原话里有对比 / 申购的动作（「对比……」「买……」）：是一次新的请求，不是对上一张产品确认卡说「继续」。"""
+    return bool((_WM_COMPARE if op == "compare" else _WM_BUY).search(text or ""))
+
+
+def _wealth_demonstrative_op(text: str, wealth_context: bool) -> str | None:
+    if ((mention := _WEALTH_DEMONSTRATIVE.search(text)) is None
+            or _OTHER_DEMONSTRATIVE_SUBJECT.match(text, mention.end())
+            or _OTHER_COMPARE_DOMAIN.search(text) or _DEMONSTRATIVE_TRANSFER.search(text)):
+        return None
+    if _WM_COMPARE.search(text) and (wealth_context or _wealth_comparison(text)):
+        return "compare"
+    if (_WM_BUY.search(text) and not _WM_REDEEM.search(text)
+            and (wealth_context or PRODUCT_MENTION.search(text) or "理财" in text or "产品" in text)):
+        return "subscribe"
+    return None
+
 
 def ordinal_mentions(text: str) -> list[tuple[int, str, int]]:
-    """按原文顺序返回（起始位置、原文、从 0 起的序号），「最后一个」记为 -1。"""
+    """按原文顺序返回（起始位置、原文、从 0 起的序号），「最后一个」「倒数第一个」记为 -1，「倒数第二个」记为 -2。"""
     mentions = []
     for match in _ORDINAL.finditer(text or ""):
         if _OTHER_ORDINAL_UNIT.match(text, match.end()):  # 第一笔交易、第一张卡、第一个季度
@@ -373,6 +430,8 @@ def ordinal_mentions(text: str) -> list[tuple[int, str, int]]:
                 index = fen // 100 - 1
             else:
                 continue
+            if match.group().startswith("倒数"):  # 「倒数第二个」从末尾数
+                index = -index - 1
         else:
             index = -1 if match.group().startswith("最后") else 0
         mentions.append((match.start(), match.group(), index))
@@ -393,16 +452,16 @@ def strip_ordinal(text: str) -> str:
     return _ORDINAL.sub(" ", text)
 
 
-def _wealth_intent(text: str) -> RuleIntent | None:
-    product = _WM_PRODUCT.search(text)
+def _wealth_intent(text: str, reference_op: str | None) -> RuleIntent | None:
+    product = PRODUCT_MENTION.search(text)
     indices = ordinal_indices(text)
     if _WM_ASSESS.search(text):
         return RuleIntent("wealth", {"op": "assess"})
     if _WM_REDEEM.search(text) and (product or "理财" in text or "赎回" in text):
         return RuleIntent("wealth", {"op": "redeem"})
-    if _wealth_comparison(text):
+    if reference_op == "compare" or _wealth_comparison(text):
         return RuleIntent("wealth", {"op": "compare"})
-    if indices and _WM_BUY.search(text) and not _WM_REDEEM.search(text):
+    if reference_op == "subscribe" or (indices and _WM_BUY.search(text) and not _WM_REDEEM.search(text)):
         return RuleIntent("wealth", {"op": "subscribe"})  # 推荐之后「买第一个」「第二款买1万」
     if _WM_HOLDINGS.search(text):
         return RuleIntent("wealth", {"op": "holdings"})
@@ -486,11 +545,11 @@ def _wealth_comparison(text: str) -> bool:
     # 「业绩比较基准」是指标名；跨业务的序号（如两种还款方式）也不足以指向理财。
     if not _WM_COMPARE.search(text) or _OTHER_COMPARE_DOMAIN.search(text):
         return False
-    return bool(_WM_PRODUCT.search(text) or "理财" in text or "产品" in text or len(ordinal_mentions(text)) >= 2)
+    return bool(PRODUCT_MENTION.search(text) or "理财" in text or "产品" in text or len(ordinal_mentions(text)) >= 2)
 
 
 def _faq_defers_to_wealth(text: str) -> bool:
-    return _wealth_comparison(text) or len(set(_WM_PRODUCT.findall(text))) >= 2
+    return _wealth_comparison(text) or len(set(PRODUCT_MENTION.findall(text))) >= 2
 
 
 def _faq_intent(text: str) -> bool:

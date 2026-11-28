@@ -13,13 +13,13 @@ from sqlalchemy import select
 from app import clock, payments
 from app.core_mock.ledger import post
 from app.db import new_session
-from app.models import Account, PendingAction, Transaction
+from app.models import Account, ChatSession, Contact, PendingAction, Transaction
 from app.nlu import fraud, resolve_payee
 from app.policy import PolicyContext, Risk, evaluate
 from app.tools import REGISTRY
 from app.tools.transfer import plan_aa, split_aa
 
-from .conftest import confirm, enter, say, text, tool
+from .conftest import confirm, confirm_only, enter, say, text, tool
 from .helpers import after_travel, factors, sms_code, verify
 from .test_flows import balance, ledger_ok, pass_auth
 
@@ -472,3 +472,114 @@ def test_same_name_without_detail_still_asks(client):
         assert len(resolve_payee(db, 1, "张伟")) == 2
         assert len(resolve_payee(db, 1, "张伟尾号9999")) == 2  # 尾号对不上：照旧追问，不替用户选
         assert resolve_payee(db, 1, "尾号9999") == []
+
+
+def test_namesake_ordinal_uses_display_order(client):
+    first = say(client, "给张伟转200")
+    options = first["cards"][0]["options"]
+    first_id, second_id = [o["selection"]["contact_id"] for o in options]
+    with new_session() as db:
+        db.get(Contact, first_id).first_transfer_at = None
+        db.get(Contact, second_id).first_transfer_at = clock.now()
+        db.commit()
+        assert [c.id for c in resolve_payee(db, 1, "张伟")] == [second_id, first_id]
+
+    card = say(client, "第 １ 位", first["session_id"])["cards"][0]
+    with new_session() as db:
+        assert db.get(PendingAction, card["action_id"]).args["contact_id"] == first_id
+
+
+@pytest.mark.parametrize("change", ["removed", "added", "account"])
+def test_namesake_list_change_requires_a_fresh_pick(client, change):
+    starting_balance = balance(client)
+    first = say(client, "给张伟转200")
+    sid = first["session_id"]
+    pick = first["cards"][0]["options"][0]["selection"]
+    with new_session() as db:
+        contact = db.get(Contact, pick["contact_id"])
+        if change == "removed":
+            contact.status = "deleted"
+        elif change == "added":
+            db.add(Contact(user_id=contact.user_id, name=contact.name, account_no="6234567891234567",
+                           bank=contact.bank, note="新同事"))
+        else:
+            contact.account_no = "623456789012" + contact.tail  # 尾号相同
+        db.commit()
+
+    retry = say(client, "", sid, selection=pick) if change == "account" else say(client, "第一个", sid)
+    card, = retry["cards"]
+    assert card["type"] == "clarify" and "重新选择" in card["question"]
+    assert len(card["options"]) == {"removed": 1, "added": 3, "account": 2}[change]
+    assert client.get("/admin/actions").json() == []
+    chosen = card["options"][0]["selection"]
+    assert chosen["question_id"] != pick["question_id"]
+    confirmed, = say(client, "", sid, selection=chosen)["cards"]
+    assert confirmed["type"] == "confirm" and confirmed["amount"] == "200.00"
+    with new_session() as db:
+        action = db.get(PendingAction, confirmed["action_id"])
+        assert action.args["contact_id"] == chosen["contact_id"]
+        assert action.args["account_no"] == db.get(Contact, chosen["contact_id"]).account_no
+    assert balance(client) == starting_balance
+
+
+def test_namesake_click_cannot_use_another_question_amount(client):
+    first = say(client, "给张伟转200")
+    sid = first["session_id"]
+    stale = first["cards"][0]["options"][0]["selection"]
+    other = say(client, "给张伟转300")
+    assert not any(c["type"] == "confirm" for c in say(client, "", other["session_id"], selection=stale)["cards"])
+    say(client, "给张伟转280", sid)
+    retry, = say(client, "", sid, selection=stale)["cards"]
+    assert retry["type"] == "clarify" and "已失效" in retry["question"]
+    assert client.get("/admin/actions").json() == []
+    card, = say(client, "第二个", sid)["cards"]
+    assert card["type"] == "confirm" and card["amount"] == "280.00" and card["fields"]["tail"] == "3307"
+
+
+def test_namesake_reselect_invalidates_previous_auth(client):
+    starting_balance = balance(client)
+    first = say(client, "给张伟转200")
+    sid = first["session_id"]
+    old, = say(client, "第一个", sid)["cards"]
+    auth = confirm_only(client, old).json()["card"]
+    reopened, = say(client, "给张伟转300", sid)["cards"]
+    assert reopened["type"] == "clarify" and reopened["void_action_ids"] == [old["action_id"]]
+    card, = say(client, "第二个", sid)["cards"]
+    assert card["type"] == "confirm" and card["digest"] != old["digest"] and card["amount"] == "300.00"
+    response = client.post(f"/api/auth/challenges/{auth['challenge_id']}/verify",
+                           json={"factor": "face", "value": f"face-ok:{auth['digest']}"})
+    assert response.status_code == 409 and balance(client) == starting_balance
+
+
+def test_namesake_query_does_not_consume_the_choice(client):
+    sid = say(client, "给张伟转200")["session_id"]
+    assert say(client, "查一下余额", sid)["cards"][0]["type"] == "balance"
+    assert say(client, "这个月给我妈转了多少", sid)["cards"][0]["type"] == "bill_txns"
+    assert client.get("/admin/actions").json() == []
+    assert say(client, "尾号3307的", sid)["cards"][0]["fields"]["tail"] == "3307"
+
+
+def test_legacy_namesake_question_requires_a_new_request(client):
+    first = say(client, "给张伟转200")
+    sid = first["session_id"]
+    with new_session() as db:
+        session = db.get(ChatSession, sid)
+        pq = session.state["pending_question"]
+        session.state = {**session.state, "pending_question": {k: pq[k] for k in ("kind", "contact_ids", "amount_fen", "memo")}}
+        db.commit()
+    card, = say(client, "第一个", sid)["cards"]
+    assert card["type"] == "notice" and "重新发起" in card["text"]
+    assert client.get("/admin/actions").json() == []
+
+
+def test_namesake_llm_cannot_choose_an_ordinal_without_a_snapshot(llm_client, fake):
+    model = fake(tool("transfer_propose", payee_hint="张伟", amount_text="200"),
+                 tool("transfer_propose", payee_hint="同事张伟", amount_text="200"))
+    first = say(llm_client, "给张伟转200")
+    sid = first["session_id"]
+    assert first["cards"][0]["type"] == "clarify"
+    assert "已取消" in say(llm_client, "都不是", sid)["reply"]["text"]
+    assert len(model.calls) == 1
+    retry, = say(llm_client, "第一个", sid)["cards"]
+    assert retry["type"] == "notice" and len(model.calls) == 2
+    assert llm_client.get("/admin/actions").json() == []

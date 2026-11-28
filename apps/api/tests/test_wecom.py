@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 import time
+import threading
 from datetime import timedelta
 
 import pytest
@@ -35,6 +36,8 @@ class FakeWS:
         self.inbox.put_nowait(item)
 
     async def send(self, raw: str):
+        if self.closed:
+            raise ConnectionError("closed")
         f = json.loads(raw)
         self.sent.append(f)
         rid = f["headers"]["req_id"]
@@ -65,6 +68,7 @@ class FakeWS:
             raise StopAsyncIteration
 
     async def close(self):
+        self.closed = True
         self.push(CLOSE)
 
     def of(self, cmd: str) -> list[dict]:
@@ -93,6 +97,7 @@ class FakeServer:
                 return item
 
             async def __aexit__(self, *exc):
+                await item.close()
                 return False
         return _Ctx()
 
@@ -104,8 +109,8 @@ def msg(text="我还有多少钱", *, userid="zhangsan", msgid="m1", req_id="cb1
     return {"cmd": "aibot_msg_callback", "headers": {"req_id": req_id}, "body": body}
 
 
-def make_bot(server, answer=None, **kw):
-    return wecom.WecomBot(bot_id="BOT123456", secret="s3cret", url="wss://fake", user_id=1, connect=server,
+def make_bot(server, answer=None, *, bot_id="BOT123456", **kw):
+    return wecom.WecomBot(bot_id=bot_id, secret="s3cret", url="wss://fake", user_id=1, connect=server,
                           answer=answer or (lambda user, text: f"echo:{user}:{text}"), backoff_min_s=0.01,
                           backoff_max_s=0.05, **kw)
 
@@ -123,7 +128,8 @@ def run_bot(bot, check, timeout=3.0):
         try:
             await until(check, timeout)
         finally:
-            await bot.stop()
+            bot.disconnect()
+            await wecom.shutdown(asyncio.get_running_loop().time() + timeout)
     asyncio.run(main())
 
 
@@ -168,12 +174,162 @@ def test_group_chat_non_text_and_duplicates_are_not_sent_to_agent():
     assert calls == ["查余额"]
 
 
+def test_stop_drains_active_wecom_message_and_rejects_new_work(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    ws = FakeWS([msg()])
+    received = []
+
+    def slow_answer(user, text):
+        received.append(text)
+        entered.set()
+        assert release.wait(5)
+        return "完成"
+
+    async def run():
+        bot = make_bot(FakeServer(ws), slow_answer)
+        monkeypatch.setattr(wecom, "from_settings", lambda _: bot)
+        wecom.restart(True)
+        stop = None
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            stop = asyncio.create_task(wecom.shutdown(asyncio.get_running_loop().time() + 2))
+            await bot._stop.wait()
+            ws.push(msg("新消息", msgid="m2"))
+            await asyncio.sleep(0.01)
+            assert not stop.done()
+        finally:
+            release.set()
+            if stop is None:
+                await wecom.shutdown(asyncio.get_running_loop().time() + 2)
+            else:
+                await stop
+        assert len(received) == len(ws.of("aibot_respond_msg")) == 1
+
+    asyncio.run(run())
+
+
+def test_shutdown_drains_message_left_over_from_config_restart(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def answer(user, text):
+        entered.set()
+        assert release.wait(5)
+        return "完成"
+
+    async def run():
+        old_bot = make_bot(FakeServer(FakeWS([msg()])), answer)
+        monkeypatch.setattr(wecom, "from_settings", lambda enabled: old_bot if enabled else None)
+        wecom.restart(True)
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            wecom.restart(False)
+            assert wecom.runtime_status()["state"] == "off"
+            shutdown = asyncio.create_task(wecom.shutdown(asyncio.get_running_loop().time() + 2))
+            await asyncio.sleep(0.02)
+            assert not shutdown.done()
+        finally:
+            release.set()
+            await wecom.shutdown(asyncio.get_running_loop().time() + 2)
+        await shutdown
+        assert not wecom._in_flight
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("disable_first", [False, True], ids=["hot_switch", "reenable_after_drain_timeout"])
+def test_new_connection_replies_while_retired_message_is_running(monkeypatch, caplog, disable_first):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_answer(user, text):
+        entered.set()
+        assert release.wait(5)
+        finished.set()
+        return "旧消息已处理"
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        old_ws, new_ws = FakeWS([msg()]), FakeWS()
+        old = make_bot(FakeServer(old_ws), slow_answer)
+        new = make_bot(FakeServer(new_ws), bot_id="新机器人")
+        monkeypatch.setattr(wecom, "from_settings", {"旧": old, "新": new, "关闭": None}.get)
+        try:
+            wecom.restart("旧")
+            assert await asyncio.to_thread(entered.wait, 2)
+            if disable_first:
+                wecom.restart("关闭")
+                assert await wecom.shutdown(loop.time() + 0.02) >= 1
+                await until(lambda: old_ws.closed)
+                assert "企业微信停服等候超时" in caplog.text
+            wecom.restart("新")
+            await until(lambda: new.subscribed == 1, timeout=1)
+            new_ws.push(msg("第二条", msgid="m2", req_id="cb2"))
+            await until(lambda: new_ws.of("aibot_respond_msg"), timeout=1)
+            reply = new_ws.of("aibot_respond_msg")[0]
+            assert reply["headers"]["req_id"] == "cb2" and "第二条" in reply["body"]["stream"]["content"]
+            assert not finished.is_set()
+        finally:
+            release.set()
+            await wecom.shutdown(loop.time() + 2)
+        assert finished.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["distinct_bot", "same_bot_takeover", "grace_expired"])
+def test_retired_bot_finishes_reply_on_original_socket(monkeypatch, caplog, mode):
+    entered, release = threading.Event(), threading.Event()
+    received = []
+
+    def slow_answer(user, text):
+        received.append(text)
+        entered.set()
+        assert release.wait(5)
+        return "原消息的回复"
+
+    async def run():
+        old_ws, new_ws = FakeWS([msg("第一条", req_id="cb-old")]), FakeWS()
+        old = make_bot(FakeServer(old_ws), slow_answer, bot_id="A")
+        new = make_bot(FakeServer(new_ws), bot_id="A" if mode == "same_bot_takeover" else "B")
+        monkeypatch.setattr(wecom, "from_settings", {"旧": old, "新": new}.get)
+        if mode == "grace_expired":
+            monkeypatch.setattr(wecom, "REPLY_GRACE_S", 0.05)
+        try:
+            wecom.restart("旧")
+            assert await asyncio.to_thread(entered.wait, 2)
+            wecom.restart("新")
+            old_ws.push(msg("旧连接不再读取", msgid="m2", req_id="unexpected"))
+            await until(lambda: new.subscribed == 1)
+            new_ws.push(msg("第二条", req_id="cb-new"))
+            await until(lambda: new_ws.of("aibot_respond_msg"))
+            if mode == "distinct_bot":
+                assert not old_ws.closed
+            else:
+                await until(lambda: old_ws.closed)
+            release.set()
+            await until(lambda: not old._handlers and old_ws.closed)
+            assert received == ["第一条"]
+            assert [frame["headers"]["req_id"] for frame in new_ws.of("aibot_respond_msg")] == ["cb-new"]
+            replies = old_ws.of("aibot_respond_msg")
+            if mode == "distinct_bot":
+                assert [(f["headers"]["req_id"], f["body"]["stream"]["content"]) for f in replies] == [
+                    ("cb-old", "原消息的回复")]
+            elif mode == "same_bot_takeover":
+                assert not replies and "原连接已被接管，丢弃该连接的回复" in caplog.text
+            else:
+                assert not replies and "等待原连接回复超时" in caplog.text
+        finally:
+            release.set()
+            await wecom.shutdown(asyncio.get_running_loop().time() + 2)
+
+    asyncio.run(run())
+
+
 def test_heartbeat_pings_with_official_format():
     ws = FakeWS()
     bot = make_bot(FakeServer(ws), heartbeat_s=0.01)
     run_bot(bot, lambda: len(ws.of("ping")) >= 3)
     assert all(set(f) == {"cmd", "headers"} and f["headers"]["req_id"] for f in ws.of("ping"))
-    assert not ws.closed  # 有回执就一直连着
+    assert bot.subscribed == 1  # 有回执就一直连着，直到主动停服
 
 
 def test_reconnects_after_connect_error_server_close_and_missing_pong():
@@ -380,7 +536,9 @@ def test_handoff_link_brings_request_into_app(client):
     """降权办理链接只能取回一次原话，用户核对发送之前没有待确认动作。"""
     token = turn("给赵磊转100").link.rsplit("/", 1)[1]
     path = f"/api/link/{token}/open"
-    assert client.post(path).json() == {"purpose": "handoff", "text": "给赵磊转100"}
+    opened = client.post(path).json()
+    assert {k: opened[k] for k in ("purpose", "text")} == {"purpose": "handoff", "text": "给赵磊转100"}
+    assert isinstance(opened["user_id"], int)
     assert client.post(path).status_code == 410
     with new_session() as db:
         assert db.scalars(select(PendingAction)).all() == []

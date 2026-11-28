@@ -14,7 +14,7 @@ from app.analytics.engine import KIND_SPEND, Txn
 from app.clock import now
 from app.core_mock.ledger import post
 from app.core_mock.seed import SUBSCRIPTIONS, seed
-from app.db import Base, init_engine, new_session
+from app.db import Base, dispose_engines, init_engine, new_session
 from app.models import Account, AuthChallenge, ChatSession, DebitAgreement, LedgerEntry, PendingAction, Transaction, User
 from app.money import fmt_yuan
 from app.tools import REGISTRY, model_tools
@@ -231,6 +231,7 @@ def test_detection_stable_whatever_the_seed_date(tmp_path, monkeypatch, days):
         assert {r.party for r in det.subscriptions} == SEED_SUBS and not det.ask
         assert [e["party"] for e in det.excluded] == ["自如房租"]
     finally:
+        dispose_engines()
         clock.reset()
 
 

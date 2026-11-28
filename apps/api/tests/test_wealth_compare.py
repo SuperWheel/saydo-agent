@@ -11,9 +11,9 @@ from time import monotonic
 import pytest
 from sqlalchemy import delete, func, select
 
-from app import main
 from app.auth import entry
 from app.clock import now
+from app.core_mock.wealth import PRODUCTS
 from app.db import new_session
 from app.models import PendingAction, RiskProfile, WealthProduct
 from app.tools import wealth
@@ -46,17 +46,16 @@ def test_recommend_steady_within_six_months(client):
             assert db.get(WealthProduct, item["code"]).term_days <= 180
             assert item["risk_n"] <= 2 and item["reasons"]
     assert card["condition"].endswith("（180 天后，按模拟自然日估算到账），偏稳")
-    filtered = {item["name"]: item["reason"] for item in card["filtered"]}
-    for name in ("安享90天固收+（虚构）", "稳健增利（虚构）", "均衡配置混合（虚构）"):
-        assert filtered[name] == "你希望偏稳，已排除 R3 及以上"
-    assert "高于你的风险承受能力 C4 成长型" in filtered["科技成长股票（虚构）"]
+    reasons = [item["reason"] for item in card["filtered"]]
+    assert "你希望偏稳，已排除 R3 及以上" in reasons
+    assert any("高于你的风险承受能力 C4 成长型" in reason for reason in reasons)
 
 
 def test_recommend_steady_preference_survives_budget_card_selection(client):
     set_profile(4)
     response = say(client, "有一笔钱半年内要用，推荐个稳一点的理财")
     form = recommend_card(response)
-    assert form["needs_budget"] is True and form["items"] == []
+    assert form["needs_budget"] is True and form["items"] == [] and form["filtered_total"] == 0
 
     due = (date.fromisoformat(form["today"]) + timedelta(days=180)).isoformat()
     selection = {"type": "wealth_budget", "amount": "20000", "retain": "0", "need_on": due}
@@ -82,8 +81,8 @@ def test_recommend_higher_yield_respects_customer_risk_level(client):
     assert card["items"] and all(item["risk_n"] <= 2 for item in card["items"])
     assert "偏稳" not in card["condition"]
     high_risk_reasons = [item["reason"] for item in card["filtered"]]
-    assert len(high_risk_reasons) == 4
-    assert all("高于你的风险承受能力 C2 稳健型" in reason for reason in high_risk_reasons)
+    assert 0 < len(high_risk_reasons) <= 8 < card["filtered_total"]
+    assert any("高于你的风险承受能力 C2 稳健型" in reason for reason in high_risk_reasons)
 
 
 def test_recommend_without_preference_preserves_ranking(client):
@@ -122,6 +121,9 @@ def test_recommend_model_tool_gets_preference_from_latest_user_text(llm_client, 
     assert card["condition"].endswith("，偏稳")
     payload = next(json.loads(message["content"]) for message in llm.calls[-1]["messages"]
                    if message["role"] == "tool")
+    assert payload["filtered"] == card["filtered"]
+    assert payload["filtered_total"] == card["filtered_total"] > len(card["filtered"])
+    assert "不符合条件" not in card["reply"]  # 有推荐时回复只说推荐结果
     assert payload["preference"] == "偏稳，推荐风险上限 R2"
 
 
@@ -132,7 +134,7 @@ def test_product_list_fit_catalog_and_read_only(client):
     assert expired.status_code == 200
     assert expired.json()["profile"]["valid"] is False
     unavailable = {"ok": None, "text": "完成风险测评后可知"}
-    assert [item["fit"] for item in expired.json()["items"]] == [unavailable] * 7
+    assert all(item["fit"] == unavailable for item in expired.json()["items"])
 
     with new_session() as db:
         db.execute(delete(RiskProfile))
@@ -143,7 +145,7 @@ def test_product_list_fit_catalog_and_read_only(client):
     no_profile = client.get(path)
     assert no_profile.status_code == 200
     assert no_profile.json()["profile"] is None
-    assert [item["fit"] for item in no_profile.json()["items"]] == [unavailable] * 7
+    assert all(item["fit"] == unavailable for item in no_profile.json()["items"])
 
     set_profile(3)
     response = client.get(path)
@@ -153,7 +155,7 @@ def test_product_list_fit_catalog_and_read_only(client):
     assert data["profile"]["level_num"] == 3 and data["profile"]["valid"] is True
     assert data["profile"]["expires_on"]
     items = {item["code"]: item for item in data["items"]}
-    assert [item["code"] for item in data["items"]] == [f"WM{i:02d}" for i in range(1, 8)]
+    assert list(items) == [p.code for p in PRODUCTS]
     fields = {"code", "name", "short", "aliases", "kind", "risk_level", "risk", "term_days", "term",
               "min_purchase_fen", "min_purchase", "yield_label", "yield", "on_sale", "fit"}
     assert all(set(item) == fields for item in items.values())
@@ -298,28 +300,23 @@ def test_compare_api_requires_entry(client):
 
 
 def test_compare_and_health_complete_concurrently(client, monkeypatch):
-    authenticated, health_in_calendar = Event(), Event()
-    check_entry, catch_up = entry.check, main.catch_up
+    authenticated, health_done = Event(), Event()
+    check_entry = entry.check
 
     def check_then_wait(*args, **kwargs):
         result = check_entry(*args, **kwargs)
         authenticated.set()  # 对比请求已经读取核身批次，此时持有事务。
-        assert health_in_calendar.wait(3)
+        assert health_done.wait(3)  # 健康检查不碰数据库、不等补账，必须在对比请求提交前返回
         return result
 
-    def calendar(db):
-        if authenticated.is_set():
-            health_in_calendar.set()
-        return catch_up(db)
-
     monkeypatch.setattr(entry, "check", check_then_wait)
-    monkeypatch.setattr(main, "catch_up", calendar)
     started = monotonic()
     codes = ["WM01", "WM02", "WM05", "WM06"]
     with ThreadPoolExecutor(max_workers=1) as pool:
         comparing = pool.submit(client.get, URL, params={"codes": ",".join(codes)})
         assert authenticated.wait(3)
         health = client.get("/api/health")
+        health_done.set()
         response = comparing.result(timeout=3)
     assert monotonic() - started < 3
     assert health.status_code == response.status_code == 200
@@ -388,7 +385,7 @@ def test_explicit_empty_comparison_supersedes_unconfirmed_pick(client):
     sid = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")["session_id"]
     old = only(say(client, "第一个和第二个哪个好", sid))["options"][0]["selection"]
     result = say(client, "帮我对比一下理财产品", sid)
-    assert result["cards"] == [] and "要对比哪两款产品" in result["reply"]["text"]
+    assert result["cards"] == [] and "要对比哪几款？刚才展示的是" in result["reply"]["text"]
     assert "失效" in only(say(client, "", sid, selection=old))["text"]
 
 

@@ -40,6 +40,7 @@ import McpGapCard from './cards/McpGapCard.vue'
 import DisclosureCard from './cards/DisclosureCard.vue'
 import CheckoutCard from './cards/CheckoutCard.vue'
 import TripCard from './cards/TripCard.vue'
+import WelcomeCard from './cards/WelcomeCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -83,6 +84,7 @@ const CARDS = {
   scene_checkout: CheckoutCard,
   trip: TripCard,
   trip_draft: TripCard,
+  welcome: WelcomeCard, // 新对话第一条消息里的欢迎卡（前端生成，不来自后端）
 }
 
 // REQ-0007 场景卡：后端对话出的是通用 clarify 卡，带 scene（food / shop / utility）和 scene_data（真实候选），

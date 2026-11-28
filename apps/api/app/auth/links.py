@@ -7,6 +7,8 @@ import time
 from datetime import timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from .. import clock, netinfo
@@ -66,6 +68,34 @@ def issue(db: Session, *, purpose: str, channel: str, external_id: str | None = 
     return token
 
 
+def _insert_once(db: Session):
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    return insert(OneTimeLink.__table__).on_conflict_do_nothing(index_elements=["token_hash"])
+
+
+def issue_reserved(db: Session, token: str, purpose: str, channel: str, external_id: str, user_id: int | None) -> bool:
+    """后台签发预留令牌；停服事务可能已经为同一个令牌写好了重启提示。"""
+    result = db.execute(_insert_once(db).values(token_hash=_digest(token), purpose=purpose, channel=channel,
+                        external_id=external_id, user_id=user_id, expires_at=clock.now() + timedelta(seconds=TTL_S)))
+    return result.rowcount == 1
+
+
+def interrupt_results(db: Session, channel: str, tokens: list[str], text: str) -> None:
+    """在一个事务里处理已发卡但尚未建行的令牌，以及已签发、仍待回填的结果链接。"""
+    now = clock.now()
+    with _reserved_lock:
+        stamp = time.monotonic()
+        reserved = [(token, _reserved[token] - stamp) for token in tokens if _reserved.get(token, 0) > stamp]
+    if reserved:
+        # 尚未开始处理的消息只写通用提示，不写账号数据，沿用卡片原有的到期时间。
+        db.execute(_insert_once(db), [
+            {"token_hash": _digest(token), "purpose": "result", "channel": channel, "payload": {"text": text},
+             "expires_at": now + timedelta(seconds=left)} for token, left in reserved])
+    db.execute(update(OneTimeLink).where(
+        OneTimeLink.channel == channel, OneTimeLink.purpose == "result", OneTimeLink.used_at.is_(None),
+        OneTimeLink.expires_at > now, OneTimeLink.payload.is_(None)).values(payload={"text": text}))
+
+
 def site_url(path: str) -> str:
     """网页的公开地址加上路径；本机演示时 127.0.0.1 换成局域网地址，手机才打得开。"""
     return netinfo.phone_url(get_settings().app_h5_url.rstrip("/")) + path
@@ -121,9 +151,11 @@ def revoke_for(db: Session, channel: str, external_id: str) -> int:
 
 
 def fill_result(db: Session, token: str, text: str) -> None:
-    """后台生成完整回复后填入结果，使用时间由打开链接的请求写入。"""
-    link = find(db, token)
-    if link is None or link.purpose != "result":
-        raise LinkGone
-    link.payload = {"text": text}
-    db.flush()
+    """完整回复和停服提示以先写入者为准，重复提交不会改变已发布的结果。"""
+    updated = db.execute(update(OneTimeLink).where(
+        OneTimeLink.token_hash == _digest(token), OneTimeLink.purpose == "result",
+        OneTimeLink.payload.is_(None)).values(payload={"text": text}))
+    if not updated.rowcount:
+        link = find(db, token)
+        if link is None or link.purpose != "result":
+            raise LinkGone
