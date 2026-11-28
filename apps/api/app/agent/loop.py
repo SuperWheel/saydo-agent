@@ -35,6 +35,7 @@ from ..tools.subscription import rule_turn as sub_rule_turn
 from ..tools.gateway import GatewayError, ToolViolation, run_read_tool
 from ..tools.transfer import aa_status, answer_payee_question, propose, propose_aa
 from ..tools.wealth import rule_turn as wealth_rule_turn
+from ..tools.wealth import redeem_from_card
 from ..tools.automation import edit_order, pick_option
 from ..tools import contact, payment, register_pot_tools, wealth
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
@@ -837,6 +838,8 @@ def _selection_turn(ctx: ToolContext, selection: dict) -> str:
         return _apply(ctx, budget_from_card(ctx, selection))
     if selection.get("type") == "wealth_buy":  # 理财产品详情卡上的「申购」：和说出来走同一个提议工具
         return buy_from_card(ctx, selection)
+    if selection.get("type") == "wealth_redeem":
+        return redeem_from_card(ctx, selection)
     if selection.get("type") == "wealth_pick_confirm":
         return pick_confirm_turn(ctx, selection)
     if selection.get("type") == "card_bind":  # 绑卡卡片上点选一张或输入后四位：和说「绑定尾号1234的卡」走同一个提议工具

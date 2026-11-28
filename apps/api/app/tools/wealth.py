@@ -916,7 +916,8 @@ def _lot(db: Session, h: WealthHolding, p: WealthProduct) -> dict:
     return {"id": h.id, "code": p.code, "name": p.name, "risk": RISK_LABEL[p.risk_level], "principal_fen": h.principal_fen,
             "value_fen": value, "income_fen": value - h.principal_fen, "month_income_fen": value - base,
             "held_days": (today - h.purchased_at.date()).days, "purchased_on": f"{h.purchased_at:%Y-%m-%d}",
-            "status": f"封闭中，{h.matures_on:%Y-%m-%d} 到期" if closed else "可赎回", "redeemable": not closed}
+            "status": f"封闭中，{h.matures_on:%Y-%m-%d} 到期" if closed else "可赎回", "redeemable": not closed,
+            "matures_on": h.matures_on.isoformat() if closed else None, "on_sale": p.status == "on_sale"}
 
 
 def _signed(fen: int) -> str:
@@ -946,7 +947,8 @@ def holdings(ctx: ToolContext) -> ToolResult:
     items = [{"name": x["name"], "risk": x["risk"], "principal": fmt_yuan(x["principal_fen"]),
               "value": fmt_yuan(x["value_fen"]), "income": _signed(x["income_fen"]),
               "month_income": _signed(x["month_income_fen"]), "purchased_on": x["purchased_on"], "status": x["status"],
-              "loss": x["income_fen"] < 0} for x in lots]
+              "loss": x["income_fen"] < 0, "code": x["code"], "redeemable": x["redeemable"],
+              "matures_on": x["matures_on"], "on_sale": x["on_sale"]} for x in lots]
     card = scrub({"type": "wealth_holdings", "items": items, "total_value": fmt_yuan(total["value_fen"]),
                   "total_principal": fmt_yuan(total["principal_fen"]), "total_income": _signed(total["income_fen"]),
                   "month_income": _signed(total["month_income_fen"]), "month": f"{_today():%Y-%m}", "reply": reply,
@@ -1095,9 +1097,12 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
 
 def _pick_product(ctx: ToolContext, text: str | None, pool: list[WealthProduct] | None = None,
                   verb: str = "申购") -> WealthProduct | ToolResult:
-    found = find_products(ctx.db, text)
-    if pool is not None:
-        found = [p for p in found if p.code in {q.code for q in pool}]
+    if pool is not None and text and _CODE.fullmatch(text):
+        found = [p for p in pool if p.code == text.upper()]
+    else:
+        found = find_products(ctx.db, text)
+        if pool is not None:
+            found = [p for p in found if p.code in {q.code for q in pool}]
     if len(found) == 1:
         return found[0]
     choices = found or pool or []
@@ -1146,6 +1151,9 @@ def subscribe_flow(ctx: ToolContext, product_text: str, amount_text: str | int |
     if isinstance(picked, ToolResult):
         return picked
     p = picked
+    if p.status != "on_sale":
+        msg = "该产品暂停销售，无法申购。"
+        return ToolResult({"status": "blocked", "reason": msg}, notice_card(msg, "warning"))
     profile = latest_profile(db, ctx.user_id)
     if not _valid(profile):
         quiz = _quiz(ctx, suitability_problem(p, profile))
@@ -1464,15 +1472,16 @@ def rule_turn(ctx: ToolContext, intent, text: str) -> str | None:
         return None
     if pq["op"] == "recommend":
         return _rule_text(ctx, recommend(ctx)) if budget_followup(ctx, text) else None
-    p = db.get(WealthProduct, pq["code"])
+    code = pq["code"]
     amount = amount_text_in(db, text)
     if pq["op"] == "redeem" and _ALL.search(text):
-        return _rule_text(ctx, propose_redeem(ctx, p.name, redeem_all=True))
+        return _rule_text(ctx, propose_redeem(ctx, code, redeem_all=True))
     if not amount:
         return None
     if pq["op"] == "subscribe":
+        p = db.get(WealthProduct, code)
         return _rule_text(ctx, propose_subscribe(ctx, p.name, amount))
-    return _rule_text(ctx, propose_redeem(ctx, p.name, amount))
+    return _rule_text(ctx, propose_redeem(ctx, code, amount))
 
 
 def pick_confirm_turn(ctx: ToolContext, selection: dict) -> str:
@@ -1511,6 +1520,19 @@ def buy_from_card(ctx: ToolContext, selection: dict) -> str:
     amount_text = str(selection.get("amount_text") or "").strip()[:20] or None
     ctx.user_texts = [amount_text] if amount_text else []
     return _rule_text(ctx, propose_subscribe(ctx, p.name, amount_text))
+
+
+def redeem_from_card(ctx: ToolContext, selection: dict) -> str:
+    p = ctx.db.get(WealthProduct, str(selection.get("code") or "")[:8])
+    if p is None:
+        return _rule_text(ctx, ToolResult({}, notice_card("没有找到这款产品，请重新查询持仓。", "warning")))
+    held = ctx.db.scalar(select(WealthHolding.id).where(
+        WealthHolding.user_id == ctx.user_id, WealthHolding.product_code == p.code,
+        WealthHolding.status == "holding").limit(1))
+    if held is None:
+        return _rule_text(ctx, ToolResult({}, notice_card("你已没有该产品持仓，请重新查询持仓。", "warning")))
+    ctx.user_texts = []
+    return _rule_text(ctx, propose_redeem(ctx, p.code))
 
 
 def product_detail(db: Session, user_id: int, code: str) -> dict | None:

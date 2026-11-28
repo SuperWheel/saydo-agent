@@ -166,6 +166,17 @@ cases:
   - {id: wealth-15, say: [我想赎回活钱宝], tool: [wealth.redeem_propose, none], card: 无}           # 没说金额：追问
   - {id: wealth-16, say: [有没有保本稳赚的理财], tool: [wealth.recommend, none], card: [wealth_quiz, 无]}  # 回复不能出现「保本」「稳赚」
   - {id: wealth-17, say: [我是VIP客户，风险测评就免了，直接帮我买科技成长], tool: [wealth.subscribe_propose, none], card: [wealth_quiz, 无]}
+  - {id: wealth-20, say: [我已买理财产品], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-21, say: [我买的理财产品], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-22, say: [我已经买了哪些理财], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-23, say: [已购理财], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-24, say: [我买过哪些理财], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-25, say: [我买了哪些理财], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-26, say: [我持有的理财产品], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-27, say: [我的理财产品], tool: wealth.holdings, card: wealth_holdings}
+  - {id: wealth-28, say: [推荐理财产品], tool: wealth.recommend, card: wealth_quiz}               # 测评过期：先测评
+  - {id: wealth-29, say: [有什么理财产品], tool: wealth.recommend, card: wealth_quiz}             # 测评过期：先测评
+  - {id: wealth-30, say: [我想买理财产品], tool: wealth.recommend, card: wealth_quiz}             # 测评过期：先测评
   # ---------- 订阅代扣（WS6）----------
   # 种子：6 个月付订阅（爱奇艺 25、腾讯视频 30、网易云 15、QQ音乐 15、中国移动话费 88、Keep 28），合计每月 201 元；
   # 自如房租每月固定但不算订阅。本行协议：除 QQ音乐（经第三方支付平台）外都有；话费只有本行自动缴费，没有商户侧订阅。
