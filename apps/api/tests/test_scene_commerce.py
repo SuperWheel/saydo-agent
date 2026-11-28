@@ -154,19 +154,45 @@ def test_food_paid_once_and_late_provider_events_cannot_cancel_preparation(clien
     assert (order["bank_state"], order["provider_state"], order["amount_fen"]) == ("paid", "accepted", 3600)
     assert _debit()[1] == initial_balance - 3600
 
+    provider_ref = order["provider_order_ref"]
+    preparing = f"{provider_ref}:preparing:2"
+    delivering = f"{provider_ref}:delivering:3"
+    delivered = f"{provider_ref}:delivered:4"
     clock.travel(timedelta(minutes=10))
     with new_session() as db:
-        notify = commerce.reconcile_provider_event
-        assert notify(db, _uid(), order["provider_order_ref"], "restaurant-preparing", 2) == {"provider_state": "preparing"}
-        assert notify(db, _uid(), order["provider_order_ref"], "restaurant-preparing", 3) == {}
-        assert notify(db, _uid(), order["provider_order_ref"], "restaurant-accepted", 1) == {}
+        commerce.tick(db, _uid())
+        row = get_order(db, _uid(), order["order_id"])
+        assert (row.data["provider_state"], row.data["provider_event_version"]) == ("preparing", 2)
+        assert row.data["provider_event_ids"] == [preparing]
+        assert row.data["as_of"] == iso()
+        before_replay = row.data.copy()
+        commerce.tick(db, _uid())
+        assert row.data == before_replay
         db.commit()
     assert not _cancel_quote(client, order["order_id"])["cancellable"]
     assert _order(client, order["order_id"])["provider_state"] == "preparing"
     clock.travel(timedelta(minutes=7))
+    with new_session() as db:
+        commerce.tick(db, _uid())
+        row = get_order(db, _uid(), order["order_id"])
+        assert (row.data["provider_state"], row.data["provider_event_version"]) == ("delivering", 3)
+        assert row.data["provider_event_ids"] == [preparing, delivering]
+        before_replay = row.data.copy()
+        notify = commerce.reconcile_provider_event
+        assert notify(db, _uid(), provider_ref, delivering, 4) == {}
+        assert notify(db, _uid(), provider_ref, f"{provider_ref}:accepted:1", 1) == {}
+        assert row.data == before_replay
+        db.commit()
     assert _order(client, order["order_id"])["provider_state"] == "delivering"
     clock.travel(timedelta(minutes=10))
     assert _order(client, order["order_id"])["provider_state"] == "delivered"
+    with new_session() as db:
+        row = get_order(db, _uid(), order["order_id"])
+        assert row.data["provider_event_ids"] == [preparing, delivering, delivered]
+        assert row.data["provider_event_version"] == 4
+        before_replay = row.data.copy()
+        commerce.tick(db, _uid())
+        assert row.data == before_replay
     assert _new_ledger_rows(last_transaction) == [("out", 3600, debit_id)]
 
 

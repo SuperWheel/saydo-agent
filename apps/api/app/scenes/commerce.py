@@ -14,7 +14,7 @@ from .. import clock
 from ..core_mock import shops
 from ..db import Base, get_db
 from ..routes import current_user_id, require_entry
-from .common import SceneOrder, check_grant, fail, get_order, iso, issue_quote, load_quote, require_module
+from .common import SceneOrder, check_grant, connection, fail, get_order, iso, issue_quote, load_quote, require_module
 
 router = APIRouter(prefix="/api/scene", dependencies=[Depends(require_entry)])
 
@@ -421,24 +421,59 @@ def reconcile(db: Session, uid: int, order: SceneOrder) -> dict:
             return {"refund_ready": True, "provider_state": "returned"}
         return {"refund_ready": True}
     if data["operation"] in _PURCHASES and data["bank_state"] == "paid":
-        state = _provider_state(order, clock.now())
-        if state != data["provider_state"]:
-            return {"provider_state": state}
+        return _deliver_fulfillment_event(db, uid, order, clock.now())
     return {}
 
 
-def reconcile_provider_event(db: Session, uid: int, provider_order_ref: str, event_id: str, version: int) -> dict:
+def reconcile_provider_event(db: Session, uid: int, provider_order_ref: str, event_id: str, version: int,
+                             *, at: datetime | None = None) -> dict:
     """按原单应用模拟机构通知。同一事件或过时版本不会再推进状态。"""
     _, _, order_id = provider_order_ref.partition(":")
     order = _purchase_order(db, uid, order_id)
     if order.data.get("provider_order_ref") != provider_order_ref:
         fail(404, "ORDER_NOT_FOUND", "未找到对应的机构原单", ref=provider_order_ref)
-    seen = order.data.get("provider_event_ids", [])
-    if event_id in seen or version <= order.data.get("provider_event_version", 0):
+    data = order.data
+    seen = data.get("provider_event_ids", [])
+    if event_id in seen or version <= data.get("provider_event_version", 0):
         return {}
-    updates = reconcile(db, uid, order)
-    order.data = order.data | updates | {"provider_event_ids": [*seen, event_id], "provider_event_version": version}
+    updates = {}
+    if data["bank_state"] == "paid":
+        observed_at = at or clock.now()
+        state = _provider_state(order, observed_at)
+        if state != data["provider_state"]:
+            updates = {"provider_state": state}
+            data = data | {"as_of": iso(observed_at)}
+    order.data = data | updates | {"provider_event_ids": [*seen, event_id], "provider_event_version": version}
     return updates
+
+
+def _deliver_fulfillment_event(db: Session, uid: int, order: SceneOrder, at: datetime) -> dict:
+    # 接单是第 1 版。每次重读仍投递最新到期里程碑，旧事件由对账入口去重。
+    steps = order.data.get("fulfillment_steps", [])
+    for index in range(len(steps) - 1, -1, -1):
+        step = steps[index]
+        if at >= _parse(step["at"]):
+            version = index + 2
+            provider_ref = order.data["provider_order_ref"]
+            event_id = f"{provider_ref}:{step['state']}:{version}"
+            return reconcile_provider_event(db, uid, provider_ref, event_id, version, at=at)
+    return {}
+
+
+def tick(db: Session, uid: int) -> None:
+    """用演示时钟投递已付款原单的模拟商家事件，由调用方提交事务。"""
+    modules = [module for module in ("food", "shop") if connection(db, uid, module).connected]
+    if not modules:
+        return
+    orders = db.scalars(select(SceneOrder).where(
+        SceneOrder.user_id == uid,
+        SceneOrder.data["domain"].as_string().in_(modules),
+        SceneOrder.data["operation"].as_string().in_(_PURCHASES),
+        SceneOrder.data["bank_state"].as_string() == "paid",
+    ).with_for_update())
+    at = clock.now()
+    for order in orders:
+        _deliver_fulfillment_event(db, uid, order, at)
 
 
 class _Input(BaseModel):
