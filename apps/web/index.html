@@ -13,9 +13,33 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="言行" />
+    <!-- 首屏加载页（REQ-0015）：JS、CSS 还没下载完时就显示，不依赖 JS、外部字体和图片。
+         外观与安卓 App 启动页一致（design.md 第 8 节）：bg #f2f4f7 铺满视口，正中 96×96 的 logo 红底版（圆角 230/1024，
+         与 android-shell 的 splash_icon.xml 相同），图标中心就在视口中心，和启动页图标重合。
+         Vue 等登录信息时的加载页（components/BootScreen.vue）用同一套 class，样式只写在这里一份。 -->
+    <style>
+      .sd-boot { position: fixed; inset: 0; z-index: 10; margin: 0; background: #f2f4f7; }
+      .sd-boot-icon { position: absolute; left: 50%; top: 50%; width: 96px; height: 96px; margin: -48px 0 0 -48px; display: block; }
+      .sd-boot-text {
+        position: absolute; left: 0; right: 0; top: calc(50% + 48px + 16px); margin: 0; text-align: center;
+        font: 400 14px/21px -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+        color: #697080;
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="sd-boot" role="status" aria-live="polite" data-testid="boot-loading">
+        <svg class="sd-boot-icon" viewBox="0 0 1024 1024" width="96" height="96" aria-hidden="true">
+          <defs><clipPath id="sd-boot-bubble"><path d="M352 255H672A160 160 0 0 1 832 415V540A160 160 0 0 1 672 700H366L270 768Q252 780 246 760L268 662A160 160 0 0 1 192 540V415A160 160 0 0 1 352 255Z" /></clipPath></defs>
+          <rect width="1024" height="1024" rx="230" fill="#c8102e" />
+          <path d="M352 255H672A160 160 0 0 1 832 415V540A160 160 0 0 1 672 700H366L270 768Q252 780 246 760L268 662A160 160 0 0 1 192 540V415A160 160 0 0 1 352 255Z" fill="#ffffff" />
+          <path clip-path="url(#sd-boot-bubble)" d="M150 640C420 650 700 580 860 400V820H150Z" fill="#e9ebef" />
+          <path d="M384 470L482 572L676 368" fill="none" stroke="#c8102e" stroke-width="88" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <p class="sd-boot-text">正在连接…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
