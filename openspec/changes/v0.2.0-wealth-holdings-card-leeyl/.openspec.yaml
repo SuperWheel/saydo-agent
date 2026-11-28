@@ -1,0 +1,10 @@
+pm:
+  title: 【缺陷】场景3 理财操作：说「我已买理财产品」弹出了产品推荐卡，应弹出已购理财卡，并能在卡上赎回、复购、查看产品详情
+  version: 0.2.0
+  creator: leeyl
+  creator_name: Leeyl
+  requirement: REQ-0016
+  prd: docs/prd/2026-11-29-v0.2.0-REQ-0016.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-29
