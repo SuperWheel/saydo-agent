@@ -1,9 +1,12 @@
 <script setup>
 // 企业微信设置：智能机器人的 Bot ID、Secret 写进仓库根目录的 .env，保存后后端当场重连，不用重启。
 // Secret 不会从后端回传，这里只显示「已填写」。教程截图在 public/wecom-guide/。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { showImagePreview, showToast } from 'vant'
 import { api } from '../api'
+import ServerManagedNote from './ServerManagedNote.vue'
+
+const serverManaged = inject('serverManaged', ref(false))
 
 const GUIDE = [
   { img: '/wecom-guide/1-entry.webp', title: '打开智能机器人',
@@ -79,6 +82,8 @@ function preview(i) {
       <span v-else-if="cfg.last_error" class="err">{{ cfg.last_error }}</span>
     </div>
 
+    <ServerManagedNote v-if="serverManaged" names="WECOM_BOT_ID、WECOM_BOT_SECRET" />
+
     <van-collapse v-model="guideOpen" :border="false">
       <van-collapse-item title="配置教程（3 步，约 2 分钟）" name="guide">
         <div v-for="(g, i) in GUIDE" :key="g.img" class="step">
@@ -95,6 +100,7 @@ function preview(i) {
       </van-collapse-item>
     </van-collapse>
 
+    <template v-if="!serverManaged">
     <div class="section">机器人凭证</div>
     <van-cell-group inset>
       <van-field v-model="botId" label="Bot ID" autocomplete="off" clearable
@@ -115,6 +121,7 @@ function preview(i) {
 
     <div v-for="w in cfg.warnings" :key="w" class="warn"><IconText :text="`⚠️ ${w}`" /></div>
     <div class="foot">保存位置：{{ cfg.env_file }}。Secret 只保存在本机，不会显示、不进审计日志。同一个机器人只能有一个连接，别在两台电脑上同时用同一套凭证。</div>
+    </template>
   </div>
   <van-loading v-else class="loading" />
 </template>

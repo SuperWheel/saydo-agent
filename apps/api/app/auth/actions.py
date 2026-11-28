@@ -18,10 +18,10 @@ from ..cards import auth_card, confirm_card, notice_card, receipt_card
 from ..clock import now
 from ..config import get_settings
 from ..flags import kill_switch_on
-from ..models import Account, AuthChallenge, LimitCounter, PendingAction
+from ..models import Account, AuthChallenge, LimitCounter, PendingAction, WealthHolding
 from ..payments import agreement_card, agreement_valid, invite_after
 from ..policy import Decision, PolicyContext, Risk, evaluate, load_rules
-from ..security import breaker
+from ..security import breaker, ownership
 from ..tools import REGISTRY, ToolContext, ToolResult
 from ..tools.gateway import GatewayError, execute_write
 from .tokens import compute_digest, issue_execution_token, otp_for
@@ -193,11 +193,22 @@ def create_action(db: Session, *, user_id: int, session_id: str | None, trace_id
 
 # ---------- 确认与认证 ----------
 
-def _load(db: Session, action_id: str, user_id: int) -> PendingAction:
-    expire_stale(db, user_id)
-    a = db.scalars(select(PendingAction).where(PendingAction.id == action_id).with_for_update()).first()
-    if a is None or a.user_id != user_id:
+def _load(db: Session, action_id: str, user_id: int, *, check_targets: bool = False) -> PendingAction:
+    stmt = ownership.owned_query(PendingAction, user_id).where(PendingAction.id == action_id).with_for_update()
+    a = db.scalar(stmt)
+    if a is None:
+        ownership.record_denied(db, user_id, PendingAction, action_id)
         raise ActionError(404, "动作不存在")
+    if check_targets:
+        try:
+            ownership.check_references(db, user_id, a.args)
+            if a.tool == "wealth.redeem":
+                for holding_id, _ in a.args.get("lots", []):
+                    ownership.require_link(db, WealthHolding, holding_id, user_id)
+        except ownership.OwnershipError as e:
+            ownership.record_denied(db, user_id, e.model, e.record_id)
+            raise ActionError(404, "记录不存在") from e
+    expire_stale(db, user_id)
     return a
 
 
@@ -252,7 +263,7 @@ def _auth_outcome(a: PendingAction, ch: AuthChallenge, message: str | None = Non
 
 
 def confirm(db: Session, *, action_id: str, digest: str, user_id: int) -> Outcome:
-    a = _load(db, action_id, user_id)
+    a = _load(db, action_id, user_id, check_targets=True)
     if REGISTRY[a.tool].needs_payment_agreement and not agreement_valid(db, user_id):
         raise ActionError(409, "需先同意支付服务协议")
     if a.status == "expired":
@@ -284,10 +295,11 @@ def confirm(db: Session, *, action_id: str, digest: str, user_id: int) -> Outcom
 
 
 def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, user_id: int) -> Outcome:
-    ch = db.get(AuthChallenge, challenge_id)
+    ch = ownership.owned(db, AuthChallenge, challenge_id, user_id)
     if ch is None:
+        ownership.record_denied(db, user_id, AuthChallenge, challenge_id)
         raise ActionError(404, "认证不存在")
-    a = _load(db, ch.action_id, user_id)
+    a = _load(db, ch.action_id, user_id, check_targets=True)
     if a.status == "expired":
         return Outcome("expired", notice_card(f"验证超时，本次{a.display['verb']}已取消，{_unchanged(a)}。", "warning"))
     if a.status != "awaiting_auth" or ch.status != "pending":

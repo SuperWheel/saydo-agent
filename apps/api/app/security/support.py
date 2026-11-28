@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..clock import now
 from ..models import BreakerTrip, SecurityEvent
-from . import breaker
+from . import breaker, ownership
 from .breaker import SUPPORT_OPERATOR, BreakerError, load_config
 
 AGENT = "小言"  # 模拟坐席的名字
@@ -40,8 +40,10 @@ OUTCOMES = {"released": "核实通过，已解除", "rejected": "用户否认本
 
 
 def _trip(db: Session, trip_id: str, user_id: int) -> BreakerTrip:
-    trip = db.get(BreakerTrip, trip_id)
-    if trip is None or trip.user_id != user_id:  # 别人的熔断当作不存在
+    trip = ownership.owned(db, BreakerTrip, trip_id, user_id)
+    if trip is None:  # 别人的熔断当作不存在
+        ownership.record_denied(db, user_id, BreakerTrip, trip_id)
+        db.commit()
         raise BreakerError(404, "熔断记录不存在")
     if not breaker._active(trip):
         raise BreakerError(409, "这次安全保护已经解除或到期，可以直接继续办理")

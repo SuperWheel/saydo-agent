@@ -20,11 +20,13 @@ import secrets
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from .. import audit
+from ..security import ownership
 from ..auth import actions
 from ..cards import auth_reply, notice_card
 from ..clock import now
@@ -756,8 +758,11 @@ def _sync(db: Session, plan: TaskPlan) -> bool:
     for s in plan.steps:
         if s["status"] != "awaiting":
             continue
-        a = db.get(PendingAction, s["action_id"])
-        if a is None or a.status in actions.ACTIVE or a.status == "executing":
+        a = ownership.owned(db, PendingAction, s["action_id"], plan.user_id)
+        if a is None:
+            ownership.record_denied(db, plan.user_id, PendingAction, s["action_id"])
+            continue
+        if a.status in actions.ACTIVE or a.status == "executing":
             continue
         changed = True
         if a.status == "succeeded":
@@ -782,7 +787,7 @@ def _sync_budget_lock(db: Session, plan: TaskPlan) -> bool:
     if holder is None:
         return False
     lock = holder["budget_lock_pending"]
-    action = db.get(PendingAction, lock["action_id"])
+    action = ownership.owned(db, PendingAction, lock["action_id"], plan.user_id)
     if action and (action.status in actions.ACTIVE or action.status in ("executing", "unknown")):
         return False
     holder.pop("budget_lock_pending")
@@ -793,7 +798,7 @@ def _sync_budget_lock(db: Session, plan: TaskPlan) -> bool:
     for s in _debit_orders(plan):
         if s["id"] not in lock["step_ids"]:
             continue
-        old = db.get(PendingAction, s.get("action_id") or "")
+        old = ownership.owned(db, PendingAction, s.get("action_id"), plan.user_id)
         if old and old.status in actions.ACTIVE:
             actions.cancel(db, action_id=old.id, user_id=plan.user_id)
         if s["status"] == "awaiting":
@@ -1060,7 +1065,7 @@ def create_plan(ctx: ToolContext, text: str, llm: Callable | None) -> tuple[str,
 
 
 def _cancel_action(ctx: ToolContext, s: dict) -> None:
-    a = ctx.db.get(PendingAction, s.get("action_id") or "")
+    a = ownership.owned(ctx.db, PendingAction, s.get("action_id"), ctx.user_id)
     if a is not None and a.status in actions.ACTIVE:
         actions.cancel(ctx.db, action_id=a.id, user_id=ctx.user_id)
 
@@ -1202,7 +1207,7 @@ def cancel_plan(ctx: ToolContext, plan: TaskPlan) -> tuple[str, str]:
     _sync(ctx.db, plan)
     for s in plan.steps:
         if lock := s.pop("budget_lock_pending", None):
-            a = ctx.db.get(PendingAction, lock["action_id"])
+            a = ownership.owned(ctx.db, PendingAction, lock["action_id"], ctx.user_id)
             if a and a.status in actions.ACTIVE:
                 actions.cancel(ctx.db, action_id=a.id, user_id=ctx.user_id)
     touch(plan)
@@ -1304,10 +1309,11 @@ def _undo_lock_said(text: str) -> bool:
     return bool(_UNDO_LOCK.search(text)) and ("心愿罐" in text or "卡" not in text)
 
 
-def active_plan(db: Session, session_id: str, *, include_done: bool = False) -> TaskPlan | None:
+def active_plan(db: Session, session_id: str, user_id: int, *, include_done: bool = False) -> TaskPlan | None:
     """会话里最近的进行中计划。include_done：已办完的计划也算（「蛋糕不要了」「撤销锁定」要对它做补偿）。"""
     statuses = (*ACTIVE, "done") if include_done else ACTIVE
-    return db.scalars(select(TaskPlan).where(TaskPlan.session_id == session_id, TaskPlan.status.in_(statuses))
+    return db.scalars(select(TaskPlan).where(TaskPlan.user_id == user_id, TaskPlan.session_id == session_id,
+                                            TaskPlan.status.in_(statuses))
                       .order_by(TaskPlan.created_at.desc())).first()
 
 
@@ -1345,7 +1351,7 @@ def route(ctx: ToolContext, guard, llm: Callable | None = None) -> tuple[str, st
         msg = "备注、商户描述或引用内容不会作为购物指令执行。请单独说出你要办理的事项。"
         ctx.cards.append(notice_card(msg, "warning"))
         return msg, "rule"
-    plan = active_plan(ctx.db, ctx.session.id, include_done=True)
+    plan = active_plan(ctx.db, ctx.session.id, ctx.user_id, include_done=True)
     if plan is not None and (out := _control(ctx, plan, text)) is not None:
         touch(plan)
         return out
@@ -1409,15 +1415,17 @@ def _context(db: Session, session: ChatSession, trace_id: str) -> ToolContext:
     return ToolContext(db=db, user_id=session.user_id, session=session, trace_id=trace_id, user_texts=[])
 
 
-def _say(db: Session, session_id: str | None, text: str, trace_id: str) -> None:
-    if session_id and db.get(ChatSession, session_id) is not None:
+def _say(db: Session, user_id: int, session_id: str | None, text: str, trace_id: str) -> None:
+    if session_id and ownership.owned(db, ChatSession, session_id, user_id) is not None:
         db.add(ChatMessage(session_id=session_id, role="assistant", content=text, trace_id=trace_id))
 
 
 def sync_session(db: Session, *, user_id: int, session_id: str | None) -> dict:
     """确认卡办完（成功、取消、过期）后前端调一次：计划里的步骤跟着推进，出下一张确认卡。"""
-    session = db.get(ChatSession, session_id) if session_id else None
-    plan = active_plan(db, session_id) if session is not None and session.user_id == user_id else None
+    session = ownership.owned(db, ChatSession, session_id, user_id) if session_id is not None else None
+    if session is None and session_id is not None and ownership.foreign_chat_refs(db, user_id, session_id, None)[0]:
+        raise HTTPException(404, "记录不存在")  # 别人的会话：已记拒绝审计；不存在的会话（如重置后）按没有计划处理
+    plan = active_plan(db, session_id, user_id) if session else None
     if plan is None or not _sync(db, plan):
         return {"text": None, "cards": []}
     trace_id = secrets.token_hex(8)
@@ -1426,7 +1434,7 @@ def sync_session(db: Session, *, user_id: int, session_id: str | None) -> dict:
         advance(ctx, plan)
     text = (plan.note + "。" if plan.note else "") + _progress_text(plan)
     audit.record(db, trace_id, "plan_synced", {"plan_id": plan.id, "status": plan.status}, session_id)
-    _say(db, session_id, text, trace_id)
+    _say(db, user_id, session_id, text, trace_id)
     return {"text": text, "trace_id": trace_id, "cards": [plan_card(plan), *ctx.cards]}
 
 
@@ -1440,6 +1448,9 @@ def tick(db: Session, *, user_id: int) -> list[dict]:
                                                   TaskPlan.status.in_(("running", "waiting")),
                                                   TaskPlan.due_at > now(),
                                                   TaskPlan.due_at <= now() + timedelta(hours=24))).all():
+        if plan.session_id and ownership.owned(db, ChatSession, plan.session_id, user_id) is None:
+            ownership.record_denied(db, user_id, ChatSession, plan.session_id, trace_id=trace_id)
+            continue
         _sync(db, plan)
         for s in plan.steps:
             if s["status"] != "pending" or not s.get("purchase") or s.get("funds_reminded_at"):
@@ -1460,7 +1471,11 @@ def tick(db: Session, *, user_id: int) -> list[dict]:
     for plan in db.scalars(select(TaskPlan).where(TaskPlan.user_id == user_id,
                                                   TaskPlan.status.in_(("running", "waiting")),
                                                   TaskPlan.due_at <= now())).all():
-        session = db.get(ChatSession, plan.session_id)
+        session = ownership.owned(db, ChatSession, plan.session_id, user_id)
+        if session is None:
+            if plan.session_id:
+                ownership.record_denied(db, user_id, ChatSession, plan.session_id, trace_id=trace_id)
+            continue
         ctx = _context(db, session, trace_id)
         before = [s["status"] for s in plan.steps]
         for s in plan.steps:
@@ -1475,6 +1490,6 @@ def tick(db: Session, *, user_id: int) -> list[dict]:
     events += [{"session_id": sid, "text": text, "cards": [card]}
                for sid, text, card in auto.release_expired_pots(db, user_id, trace_id)]
     for e in events:
-        _say(db, e["session_id"], e["text"], trace_id)
+        _say(db, user_id, e["session_id"], e["text"], trace_id)
         e["trace_id"] = trace_id
     return events

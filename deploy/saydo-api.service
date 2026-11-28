@@ -1,0 +1,42 @@
+[Unit]
+Description=SayDo FastAPI backend
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=saydo
+Group=saydo
+WorkingDirectory=/opt/saydo/apps/api
+EnvironmentFile=/etc/saydo/saydo.env
+Environment=PYTHONUNBUFFERED=1
+
+# 公众号 MsgId 去重表保存在进程内存中，必须使用单个 worker。
+# 关闭 uvicorn 访问日志，避免 /api/link/<token> 的令牌写入 journald。
+# 虚拟环境归构建用户 saydo-build，运行用户 saydo 只能读不能改。
+ExecStart=/var/lib/saydo-build/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+UMask=0027
+
+NoNewPrivileges=true
+# 后台「模型配置」等页面会写仓库根目录的 .env，公网服务的只读文件系统会拒绝写入。
+# 凭据只在 /etc/saydo/saydo.env 中修改，保存后重启 saydo-api。
+ProtectSystem=strict
+# SQLite 数据目录由 saydo 拥有，权限为 0750。
+ReadWritePaths=/opt/saydo/data
+# 自由分析沙箱通过 tempfile 创建临时文件。
+PrivateTmp=true
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

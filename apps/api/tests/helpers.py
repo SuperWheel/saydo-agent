@@ -31,11 +31,11 @@ def after_travel(balance_text: str) -> str:
     from datetime import date
 
     from app.clock import now
-    from app.core_mock.seed import CALENDAR_FLAG, _mom, _signed, calendar
+    from app.core_mock.seed import _mom, _signed, calendar, calendar_flag
     from app.money import fmt_yuan
 
     with new_session() as db:
-        seeded, mom = date.fromisoformat(get_flag(db, CALENDAR_FLAG)["seeded"]), _mom(db)
+        seeded, mom = date.fromisoformat(get_flag(db, calendar_flag(1))["seeded"]), _mom(db)
         delta = sum(_signed(e) for e in calendar(now().date(), mom) if e["at"].date() >= seeded)
     return fmt_yuan(round(float(balance_text.replace(",", "")) * 100) + delta)
 

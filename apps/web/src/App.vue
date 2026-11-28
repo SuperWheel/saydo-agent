@@ -1,11 +1,14 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { showToast } from 'vant'
-import { adminPassword, api, entryPass, onAdminPasswordNeeded } from './api'
+import { adminPassword, api, entryPass, onAdminPasswordNeeded, onLoginLost } from './api'
 import { icon } from './icons'
 import AuditTimeline from './components/AuditTimeline.vue'
 import CardHost from './components/CardHost.vue'
 import EntryFace from './components/EntryFace.vue'
+import LoginPhone from './components/LoginPhone.vue'
+import LinkLanding from './components/LinkLanding.vue'
+import AccountSettings from './components/AccountSettings.vue'
 import ModelSettings from './components/ModelSettings.vue'
 import WecomSettings from './components/WecomSettings.vue'
 import KnowledgeSettings from './components/KnowledgeSettings.vue'
@@ -19,9 +22,8 @@ const QUICK = ['我还有多少钱', '给我妈转500，备注生活费', '再�
 QUICK.push('下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐', '蛋糕不要了', '撤销锁定', '每月15号给我妈转500') // 跨场景（WS7）
 QUICK.push('我的联系人', '开通免密支付', '我的心愿罐') // 联系人管理、免密支付授权、心愿罐管理
 
-const messages = ref([
-  { id: 0, role: 'assistant', text: '你好，我是言行。可以帮你查余额、转账和 AA 收款、分析账单、管理银行卡、理财、订阅扣费，还能一句话办好订花订蛋糕这类多步的事。转账、锁卡这类操作我会先出示确认卡，由你确认后才执行。', source: 'template', cards: [] },
-])
+const WELCOME = { id: 0, role: 'assistant', text: '你好，我是言行。可以帮你查余额、转账和 AA 收款、分析账单、管理银行卡、理财、订阅扣费，还能一句话办好订花订蛋糕这类多步的事。转账、锁卡这类操作我会先出示确认卡，由你确认后才执行。', source: 'template', cards: [] }
+const messages = ref([{ ...WELCOME }])
 const input = ref('')
 const sending = ref(false)
 const sessionId = ref(null)
@@ -32,10 +34,11 @@ const auditOpen = ref(false)
 const auditTab = ref('replay')
 const auditTrace = ref(null)
 const settingsOpen = ref(false)
-const settingsTab = ref('model')
+const settingsTab = ref('account')
 const pwOpen = ref(false)
 const pwInput = ref('')
 const waited = ref(0) // 本轮已等待秒数：模型慢的时候让用户知道还在处理
+const handoffFrom = ref('') // 原话带入提示：公众号 / 企业微信；点关闭或发送后清空
 let pwResolve = null
 let waitTimer
 let seq = 1
@@ -44,8 +47,29 @@ let seq = 1
 // 凭证过期、后端说无效（重置演示数据）都回到人脸页；聊天记录留在内存里，验证后接着聊
 const entered = ref(!!entryPass.get())
 const entryNotice = ref('')
-const fromHandoff = ref(new URLSearchParams(location.search).has('r')) // 企业微信引导链接打开的，人脸页上提示一句
+const fromHandoff = ref(new URLSearchParams(location.search).has('r')) // 企业微信引导链接或一次性办理链接打开的，人脸页上提示一句
 let entryTimer
+let faceOptional = false // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
+
+// 登录（决定 4）：启动时 GET /api/me。401 + X-Login-Required → 登录页；200 → 已登录，auth_mode=demo 是本机演示模式；
+// 404、其他错误或网络错误也按演示模式处理（后端还没有账号接口时照原流程走）
+const booting = ref(true)
+const authMode = ref('demo') // session | demo
+const loggedIn = ref(false)
+const me = ref(null) // { id, display_name, phone_tail }
+const loginRequested = ref(false) // 打开绑定链接时还没登录：先登录，登录后自动绑定
+const loginNotice = ref('')
+// 线上（AUTH_MODE=session）的模型、企业微信、知识检索配置由服务器环境文件管理，设置页只读
+provide('serverManaged', computed(() => authMode.value === 'session'))
+const showLogin = computed(() => loginRequested.value || (authMode.value === 'session' && !loggedIn.value))
+let booted = false
+let convUserId = null // 当前对话属于哪个用户：换了账号就清空对话
+
+// 一次性链接（决定 2）：/l/<token>。GET 只查看不消耗，POST 才消耗；处理完把地址改回 /，刷新不会重复消耗
+const linkView = ref(null) // { state: loading | bound | result | pending | invalid | error, token?, text?, displayName?, message? }
+const pendingBind = ref(null) // 等登录完成后要绑定的链接令牌
+const pendingHandoff = ref(null) // 办理链接带来的原话：过了人脸再填进输入框
+let pendingOpen = null // 办理 / 结果链接打开时会话失效，登录后再打开一次
 
 function armEntryExpiry() {
   clearTimeout(entryTimer)
@@ -63,11 +87,173 @@ function lockEntry(reason) {
 }
 entryPass.onLost((detail) => lockEntry(detail || '请重新完成人脸验证'))
 
+// 清掉进入凭证（换了账号、退出登录、会话失效）：下次进入要重新过人脸
+function dropEntry() {
+  entryPass.clear()
+  clearTimeout(entryTimer)
+  entered.value = faceOptional
+}
+
+function closeSheets() {
+  auditOpen.value = false
+  settingsOpen.value = false
+  if (pwOpen.value) { pwOpen.value = false; pwResolve?.(false) }
+}
+
+function resetConversation() {
+  sessionId.value = null
+  messages.value = [{ ...WELCOME }]
+}
+
+// 任何接口返回 401 + X-Login-Required：会话没了，回到登录页（聊天记录先留着，同一账号重新登录后接着聊）
+onLoginLost(() => {
+  dropEntry()
+  closeSheets()
+  loggedIn.value = false
+  me.value = null
+  authMode.value = 'session'
+  if (booted) loginNotice.value = '登录已过期，请重新登录。'
+})
+
+async function loadMe() {
+  try {
+    const r = await api.me()
+    me.value = r.user || null
+    authMode.value = r.auth_mode === 'session' ? 'session' : 'demo'
+    loggedIn.value = authMode.value === 'session' && !!r.user
+  } catch (e) {
+    if (e.loginRequired) { authMode.value = 'session'; loggedIn.value = false; me.value = null; return }
+    authMode.value = 'demo' // 404（后端还没有账号接口）、其他错误、网络错误：按本机演示模式走原流程
+    me.value = null
+  }
+}
+
+async function onLoggedIn(user) {
+  if (convUserId !== user.id) resetConversation()
+  convUserId = user.id
+  me.value = user
+  authMode.value = 'session'
+  loggedIn.value = true
+  loginRequested.value = false
+  loginNotice.value = ''
+  dropEntry() // 进入凭证按用户签发：登录后重新过人脸
+  if (pendingBind.value) { await bindLink(pendingBind.value); return }
+  if (pendingOpen) { const t = pendingOpen; pendingOpen = null; await openLinkPost(t) }
+}
+
+function onLogout() {
+  closeSheets()
+  dropEntry()
+  loggedIn.value = false
+  me.value = null
+  authMode.value = 'session'
+  convUserId = null
+  handoffFrom.value = ''
+  resetConversation()
+}
+
+function onMineReset() {
+  settingsOpen.value = false
+  resetConversation()
+  showToast('你的演示数据已恢复为初始状态')
+}
+
+// ---- 一次性链接 ----
+function linkToken() {
+  const m = location.pathname.match(/^\/l\/([^/]+)\/?$/)
+  if (!m) return null
+  try { return decodeURIComponent(m[1]) } catch { return m[1] }
+}
+const leaveLinkUrl = () => history.replaceState(null, '', '/')
+
+function linkInvalid(reason) { // reason：GET 给出的 expired / used / invalid，落地页据此换标题；POST 410 不区分
+  leaveLinkUrl()
+  linkView.value = { state: 'invalid', reason }
+}
+
+async function openLink(token) {
+  linkView.value = { state: 'loading', token }
+  let info
+  try {
+    info = await api.linkInfo(token)
+  } catch (e) {
+    if (e.status === 404 || e.status === 410) return linkInvalid()
+    linkView.value = { state: 'error', token, message: '链接信息读取失败，请稍后刷新重试。' }
+    return
+  }
+  if (info.status === 'pending') { linkView.value = { state: 'pending', token }; return }
+  if (info.status !== 'ok' || !['bind', 'handoff', 'result'].includes(info.purpose)) return linkInvalid(info.status)
+  if (info.purpose === 'bind') {
+    // 只看本页是否已登录：已登录就直接绑定，会话其实已失效时 bind 返回 401 + X-Login-Required，下面的 bindLink 会转去登录
+    if (authMode.value !== 'demo' && !loggedIn.value) {
+      pendingBind.value = token // 先登录，登录成功后（不需要人脸）再绑定
+      loginRequested.value = true
+      linkView.value = null
+      return
+    }
+    await bindLink(token)
+    return
+  }
+  await openLinkPost(token)
+}
+
+async function bindLink(token) {
+  linkView.value = { state: 'loading', token }
+  try {
+    const r = await api.linkBind(token)
+    pendingBind.value = null
+    leaveLinkUrl()
+    linkView.value = { state: 'bound', displayName: r.display_name || me.value?.display_name }
+  } catch (e) {
+    if (e.loginRequired) { pendingBind.value = token; linkView.value = null; return } // 已回到登录页
+    pendingBind.value = null
+    if (e.status === 410) return linkInvalid()
+    linkView.value = { state: 'error', token, message: `绑定没有完成：${e.message}` }
+  }
+}
+
+// 办理链接：服务端写该绑定用户的会话，返回原话，过人脸后填进输入框；结果链接：在落地页显示完整回复
+async function openLinkPost(token) {
+  linkView.value = { state: 'loading', token }
+  const before = me.value?.id
+  let r
+  try {
+    r = await api.linkOpen(token)
+  } catch (e) {
+    if (e.status === 409 && e.data?.pending) { linkView.value = { state: 'pending', token }; return }
+    if (e.status === 410) return linkInvalid()
+    if (e.loginRequired) { pendingOpen = token; linkView.value = null; return }
+    linkView.value = { state: 'error', token, message: `链接没有打开：${e.message}` }
+    return
+  }
+  leaveLinkUrl()
+  if (r.purpose === 'result') {
+    linkView.value = { state: 'result', text: r.reply?.text || '' }
+    return
+  }
+  await loadMe() // 服务端刚写了会话 cookie
+  if (!before || me.value?.id !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
+    if (convUserId !== me.value?.id) resetConversation()
+    convUserId = me.value?.id ?? null
+    dropEntry()
+  }
+  pendingHandoff.value = r.text || ''
+  fromHandoff.value = true
+  linkView.value = null
+  if (entered.value && !showLogin.value) { armEntryExpiry(); await takeHandoff() }
+}
+
+function leaveLink() {
+  leaveLinkUrl()
+  linkView.value = null
+  if (entered.value && !showLogin.value) armEntryExpiry()
+}
+
 async function onEntered() {
   entered.value = true
   entryNotice.value = ''
   armEntryExpiry()
-  await takeHandoff() // 企业微信引导链接：过了人脸再带入那句话
+  await takeHandoff() // 引导链接 / 办理链接：过了人脸再带入那句话
   fromHandoff.value = false
 }
 
@@ -198,18 +384,28 @@ const waitText = computed(() => {
 onUnmounted(() => { clearInterval(waitTimer); clearTimeout(entryTimer); window.removeEventListener('popstate', onPopState) })
 
 onMounted(async () => {
-  try {
-    const h = await api.health()
-    llm.value = h.llm
-    if (h.entry_face_required === false) entered.value = true // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
-  } catch { llm.value = null }
-  if (!entered.value) return
+  const [, h] = await Promise.all([loadMe(), api.health().catch(() => null)])
+  llm.value = h?.llm ?? null
+  if (h?.entry_face_required === false) { faceOptional = true; entered.value = true } // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
+  convUserId = me.value?.id ?? null
+  booting.value = false
+  booted = true
+  const token = linkToken()
+  if (token) { await openLink(token); return }
+  if (!entered.value || showLogin.value) return
   armEntryExpiry()
   await takeHandoff()
 })
 
-// 从企业微信的引导链接（?r=转交码）打开：把用户在企业微信里说的那句话填进输入框，核对后自己点发送
+// 一次性办理链接带来的原话，或企业微信旧引导链接（?r=转交码）：把那句话填进输入框，核对后自己点发送
 async function takeHandoff() {
+  if (pendingHandoff.value !== null) {
+    input.value = pendingHandoff.value
+    pendingHandoff.value = null
+    handoffFrom.value = '公众号'
+    inputRef.value?.focus()
+    return
+  }
   const code = new URLSearchParams(location.search).get('r')
   if (!code) return
   const u = new URL(location.href) // 只去掉 r（刷新页面不重复带入），?compare= 等其他参数和 hash 保留
@@ -217,7 +413,7 @@ async function takeHandoff() {
   history.replaceState(history.state, '', `${u.pathname}${u.search}${u.hash}`)
   try {
     input.value = (await api.handoff(code)).text
-    showToast('已带入你在企业微信里的请求，核对后点发送')
+    handoffFrom.value = '企业微信'
     inputRef.value?.focus()
   } catch (e) {
     showToast(e.message)
@@ -252,6 +448,7 @@ async function send(text, selection) {
   if ((!t && !selection) || sending.value) return
   if (t) push({ role: 'user', text: t })
   input.value = ''
+  handoffFrom.value = ''
   sending.value = true
   waited.value = 0
   waitTimer = setInterval(() => { waited.value += 1 }, 1000)
@@ -261,7 +458,7 @@ async function send(text, selection) {
     push({ role: 'assistant', text: r.reply.text, source: r.reply.source, workflow: r.reply.workflow,
            ms: r.reply.elapsed_ms, cards: r.cards, trace: r.trace_id })
   } catch (e) {
-    if (!entered.value) { // 核身过期 / 演示数据重置，已回到人脸页：撤回这句，验证后原话还在输入框里
+    if (!entered.value || showLogin.value) { // 核身过期 / 演示数据重置 / 会话失效，已回到人脸页或登录页：撤回这句，验证后原话还在输入框里
       if (t) { messages.value.pop(); input.value = t }
       return
     }
@@ -298,6 +495,9 @@ function onModify() {
   nextTick(() => inputRef.value?.focus())
 }
 
+// 口令框被返回键关掉（不经过 before-close）时按取消处理；已确认的那次 resolve 过，再调一次无影响
+watch(pwOpen, (v) => { if (!v) { pwResolve?.(false); pwResolve = null } })
+
 // 运营后台和模型设置都走 /admin：设了口令（ADMIN_PASSWORD）时先输口令，本标签页内记住
 async function unlockAdmin() {
   try { await api.llmConfig(); return true } catch (e) { if (e.status !== 401) return true }
@@ -324,9 +524,14 @@ async function submitPassword(action) {
   return true
 }
 
-async function openSettings() {
-  if (await unlockAdmin()) settingsOpen.value = true
+// 设置：「账号」页签谁都能看；模型、企业微信、知识检索走 /admin，切过去时才要运营口令，口令不对或取消就留在「账号」
+async function openSettings(tab = 'account') {
+  if (tab !== 'account' && !(await unlockAdmin())) return
+  settingsTab.value = tab
+  settingsOpen.value = true
 }
+
+const beforeSettingsTab = (name) => (name === 'account' ? true : unlockAdmin())
 
 async function onSettingsChanged() {
   try { llm.value = (await api.health()).llm } catch { /* 下次刷新再取 */ }
@@ -366,16 +571,20 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
 
 <template>
   <div class="phone">
-    <EntryFace v-if="!entered" :notice="entryNotice" :handoff="fromHandoff" @passed="onEntered" />
+    <div v-if="booting" class="boot" aria-busy="true" />
+    <LinkLanding v-else-if="linkView" :view="linkView" @home="leaveLink" @refresh="openLink(linkView.token)" />
+    <LoginPhone v-else-if="showLogin" :notice="loginNotice" :purpose="pendingBind ? 'bind' : 'login'" @logged-in="onLoggedIn" />
+    <EntryFace v-else-if="!entered" :notice="entryNotice" :handoff="fromHandoff" @passed="onEntered" />
     <template v-else>
     <header class="top" :inert="compareCodes !== null">
       <div class="name">言行 <small>AI 银行助手</small></div>
       <div class="sub">
         <van-tag type="danger" plain size="mini">演示环境 · 模拟数据</van-tag>
-        <span v-if="llm" class="model" @click="openSettings">{{ llm.ready ? `模型 ${llm.model}` : '未配置模型 · 去设置' }}</span>
+        <span v-if="me?.display_name" class="who" data-testid="account-name">{{ me.display_name }}</span>
+        <span v-if="llm" class="model" @click="openSettings('model')">{{ llm.ready ? `模型 ${llm.model}` : '未配置模型 · 去设置' }}</span>
       </div>
       <div class="tools">
-        <van-button size="mini" plain :icon="icon('settings', 'setting-o')" @click="openSettings">设置</van-button>
+        <van-button size="mini" plain :icon="icon('settings', 'setting-o')" @click="openSettings()">设置</van-button>
         <van-button size="mini" plain :icon="icon('console', 'records-o')" @click="openAudit()">运营后台</van-button>
       </div>
     </header>
@@ -391,6 +600,13 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
       </div>
       <div v-if="sending" class="msg assistant"><div class="bubble typing"><van-loading size="16" /> {{ waitText }}</div></div>
     </main>
+
+    <div v-if="handoffFrom" class="handoff-tip" role="status" data-testid="handoff-tip" :inert="compareCodes !== null">
+      <span class="handoff-text">已带入你在{{ handoffFrom }}里说的话，核对后点发送。</span>
+      <button type="button" class="handoff-close" aria-label="关闭提示" @click="handoffFrom = ''">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+      </button>
+    </div>
 
     <footer class="bottom" :inert="compareCodes !== null">
       <div class="quick">
@@ -431,7 +647,11 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
 
     <van-popup v-model:show="settingsOpen" position="bottom" round class="sheet-pop" :style="{ height: '82%', background: 'var(--bg)' }" teleport="body">
       <div class="audit-head settings-head sheet-head" data-testid="sheet-head"><b class="sheet-title">设置</b></div>
-      <van-tabs v-model:active="settingsTab" shrink class="sheet-tabs settings-tabs">
+      <van-tabs v-model:active="settingsTab" shrink class="sheet-tabs settings-tabs" :before-change="beforeSettingsTab">
+        <van-tab title="账号" name="account">
+          <AccountSettings v-if="settingsOpen && settingsTab === 'account'" :me="me" :auth-mode="authMode"
+                           @reset="onMineReset" @logout="onLogout" />
+        </van-tab>
         <van-tab title="模型" name="model">
           <ModelSettings v-if="settingsOpen && settingsTab === 'model'" @changed="onSettingsChanged" />
         </van-tab>
@@ -473,6 +693,8 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
 .name small { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; margin-left: 6px; letter-spacing: 0; }
 .sub { grid-area: sub; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sub .van-tag { flex-shrink: 0; }
+.boot { flex: 1; background: var(--surface); }
+.who { flex-shrink: 0; font-size: var(--fs-xs); color: var(--ink-2); white-space: nowrap; }
 .model { font-size: var(--fs-2xs); color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { grid-area: tools; display: flex; gap: 6px; }
 .tools .van-button { height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius-pill); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-xs); }
@@ -491,6 +713,17 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
 .tag.det .dot { background: var(--green); }
 .tag.ai .dot { background: var(--info); }
 .replay { color: var(--brand); cursor: pointer; white-space: pre; }
+/* 原话带入提示：sd-callout（info-soft 底、info 字），放在白色输入区外面、聊天区底部的灰底上 */
+.handoff-tip {
+  flex: none; display: flex; align-items: center; gap: var(--space-2); margin: 0 var(--space-4) var(--space-3);
+  padding: var(--space-2) 6px var(--space-2) var(--space-3); border-radius: var(--radius-sm);
+  background: var(--info-soft); color: var(--info); font-size: var(--fs-sm); line-height: 20px;
+}
+.handoff-text { flex: 1; min-width: 0; }
+.handoff-close {
+  flex: none; width: 28px; height: 28px; padding: 0; border: 0; background: none; color: inherit;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
 .bottom {
   background: var(--surface); box-shadow: 0 -1px 0 var(--line);
   padding: 10px 0 calc(10px + env(safe-area-inset-bottom));

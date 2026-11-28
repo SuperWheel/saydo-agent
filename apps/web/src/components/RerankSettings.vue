@@ -2,11 +2,13 @@
 // 知识检索 · 重排模型卡片（可选）：硅基流动（Qwen3-Reranker-4B）/ 千问（qwen3-rerank），密钥写进仓库根目录的 .env，保存后立即生效。
 // 重排把检索出的前 10 条候选逐条打相关性分，按分数重排，最高分过门槛才算查到。不配置或停用时不重排。
 // 密钥不会从后端回传，这里只显示「已填写 · 尾号 ab12」。状态变了就 emit('changed')，外层卡片头部跟着更新。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../api'
+import ServerManagedNote from './ServerManagedNote.vue'
 
 const emit = defineEmits(['changed'])
+const serverManaged = inject('serverManaged', ref(false))
 const cfg = ref(null)
 watch(cfg, (c) => c && emit('changed', c))
 const provider = ref('siliconflow')
@@ -84,9 +86,10 @@ const testText = computed(() => {
     </div>
 
     <div class="section">重排模型（选一个）</div>
-    <van-radio-group v-model="provider">
+    <ServerManagedNote v-if="serverManaged" names="RERANK_PROVIDER 和对应的密钥" />
+    <van-radio-group v-model="provider" :disabled="serverManaged">
       <van-cell-group inset>
-        <van-cell v-for="p in cfg.providers" :key="p.id" clickable @click="provider = p.id">
+        <van-cell v-for="p in cfg.providers" :key="p.id" :clickable="!serverManaged" @click="serverManaged || (provider = p.id)">
           <template #title>
             <span>{{ p.label }}</span><small v-if="p.model" class="model">{{ p.model }}</small>
           </template>
@@ -99,7 +102,7 @@ const testText = computed(() => {
       </van-cell-group>
     </van-radio-group>
 
-    <van-cell-group inset class="group">
+    <van-cell-group v-if="!serverManaged" inset class="group">
       <van-field v-model="apiKey" type="password" autocomplete="off" label="密钥" clearable
                  :placeholder="current?.has_key ? '留空则沿用已填写的密钥' : `粘贴${current?.label}的 API Key`" />
       <van-field v-model="model" label="模型" autocomplete="off" clearable
@@ -109,16 +112,18 @@ const testText = computed(() => {
     </van-cell-group>
 
     <div class="actions">
-      <van-button type="danger" round block :loading="saving" :disabled="!dirty" @click="save()">保存并生效</van-button>
+      <van-button v-if="!serverManaged" type="danger" round block :loading="saving" :disabled="!dirty" @click="save()">保存并生效</van-button>
       <van-button round block plain :loading="testing" :disabled="!cfg.ready || dirty" @click="test">测试连接</van-button>
-      <van-button v-if="cfg.provider" round block plain :loading="saving" @click="save(true)">停用，不重排</van-button>
+      <van-button v-if="cfg.provider && !serverManaged" round block plain :loading="saving" @click="save(true)">停用，不重排</van-button>
     </div>
     <div v-if="testResult" class="result" :class="testResult.ok ? 'ok' : 'none'">{{ testText }}</div>
 
     <div class="hint">重排在服务端调接口，提问先脱敏（卡号、手机号打码）再发；每问多一次网络请求（Qwen3-Reranker-4B 实测单题检索中位约 0.9 秒），
       超过时限没返回或出错时，这一问不重排、照常作答。千问 qwen3-rerank 按百炼文档接入，还没用真实密钥测过，门槛也没校准。</div>
+    <template v-if="!serverManaged">
     <div v-for="w in cfg.warnings" :key="w" class="warn"><IconText :text="`⚠️ ${w}`" /></div>
     <div class="foot">保存位置：{{ cfg.env_file }}。密钥只保存在本机，不会显示、不进审计日志。</div>
+    </template>
   </div>
   <van-loading v-else class="loading" />
 </template>

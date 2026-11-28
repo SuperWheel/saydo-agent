@@ -22,6 +22,7 @@ from ..clock import now
 from ..core_mock import cards as core
 from ..core_mock.ledger import LedgerError
 from ..flags import kill_switch_on
+from ..security import ownership
 from ..models import Account, Card, CardReveal, PendingAction, User
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amount_from_user, card_amount_text
@@ -205,8 +206,9 @@ REVEAL_MAX_ATTEMPTS = 3
 
 
 def _owned(db: Session, user_id: int, card_id: int) -> Card:
-    card = db.get(Card, card_id)
-    if card is None or card.user_id != user_id or card.status == "unbound":
+    card = ownership.owned(db, Card, card_id, user_id)
+    if card is None or card.status == "unbound":
+        ownership.record_denied(db, user_id, Card, card_id)
         raise ActionError(404, "没有这张卡")
     return card
 
@@ -229,7 +231,10 @@ def card_detail(db: Session, user_id: int, card_id: int) -> dict:
     if c.kind == "credit":
         money = [["信用额度", f"¥{fmt_yuan(c.credit_limit_fen or 0)}"], ["可用额度", f"¥{fmt_yuan(c.available_fen or 0)}"]]
     elif c.kind == "debit":
-        acct = c.account_id and db.get(Account, c.account_id)
+        acct = c.account_id and ownership.owned(db, Account, c.account_id, user_id)
+        if c.account_id and acct is None:
+            ownership.record_denied(db, user_id, Card, card_id)
+            raise ActionError(404, "没有这张卡")
         balance = acct.balance_fen if acct else bound.balance_fen if bound else None
         money = [["账户余额", "—" if balance is None else f"¥{fmt_yuan(balance)}"]]
     else:
@@ -266,8 +271,9 @@ def start_reveal(db: Session, user_id: int, card_id: int) -> dict:
 
 def reveal_number(db: Session, user_id: int, challenge_id: str, value: str) -> dict:
     """校验模拟人脸断言（绑定这次挑战的摘要），通过后返回一次完整卡号。审计只记尾号，不记卡号。"""
-    rv = db.get(CardReveal, challenge_id)
-    if rv is None or rv.user_id != user_id:
+    rv = ownership.owned(db, CardReveal, challenge_id, user_id)
+    if rv is None:
+        ownership.record_denied(db, user_id, CardReveal, challenge_id)
         raise ActionError(404, "验证不存在")
     if rv.status != "pending":
         raise ActionError(409, "这次验证已经用过，请重新点小眼睛")
@@ -771,7 +777,7 @@ def set_limit(db: Session, args: dict, *, idempotency_key: str, user_id: int) ->
     policy_context=_card_context("card.virtual_create"), description="开立限额虚拟卡。只能由工具网关凭执行令牌调用。",
 )
 def create_virtual(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    card = db.scalars(select(Card).where(Card.idempotency_key == idempotency_key)).first()
+    card = ownership.replay(db, Card, idempotency_key, user_id)
     if card is None:  # 幂等：同一个动作只开一张卡
         funding = db.get(Card, args["funding_card_id"])
         if funding is None or funding.user_id != user_id or funding.status != "active":
@@ -794,7 +800,7 @@ def create_virtual(db: Session, args: dict, *, idempotency_key: str, user_id: in
     policy_context=_card_context("card.bind"), description="绑定新银行卡。只能由工具网关凭执行令牌调用。",
 )
 def bind_card(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    card = db.scalars(select(Card).where(Card.idempotency_key == idempotency_key)).first()
+    card = ownership.replay(db, Card, idempotency_key, user_id)
     if card is None:  # 幂等：同一个动作只绑一次
         if problem := _bind_problem(db, args, user_id):
             raise LedgerError(problem)
