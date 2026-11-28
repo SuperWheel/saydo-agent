@@ -87,7 +87,9 @@
   - 说明：外网请求从本机发出，本机开着系统代理（TUN 假 IP 198.18.0.27），请求经代理出口到达服务器，仍属于外网访问
 - [ ] 5.4 杀进程与重启服务器各验证一次自动恢复，企业微信「查余额」仍能回复；记录一轮模型对话的实测耗时
   - 证据（2026-11-28）：`kill -9` 主进程 226058 → 4 秒后 `ActiveState=active`、`SubState=running`、新 PID 226914、`NRestarts=1`；外网 `/api/health` 仍为 `ok: true`
-  - 未执行：重启服务器（会同时中断服务器上的 vpn-xray、vpn-cloudflared，待用户同意）；企业微信「查余额」与模型对话耗时需用户先在服务器环境文件填入企业微信凭据和 `DEEPSEEK_API_KEY`
+  - 证据（2026-11-28，用户同意后）：06:28:34 UTC 执行 `systemctl reboot`，开机时间由 2026-11-23 09:14:34 变为 2026-11-28 06:28:43；`saydo-api` 06:28:52、`caddy` 06:28:53 进入 active，vpn-xray、vpn-cloudflared 同样 active
+  - 证据：重启期间不登录服务器，从外网轮询，06:28:53 起首页返回 200；06:29:05 首页 200，`/api/health` 为 `ok: true`、`admin_protected: true`
+  - 未执行：企业微信「查余额」与模型对话耗时，需用户先在服务器环境文件填入企业微信凭据和 `DEEPSEEK_API_KEY`
 
 ## 6. PWA 与安卓套壳 〔前端｜3h｜前置 5〕
 - [x] 6.1 网页补 manifest、图标、standalone 显示与安全区样式
