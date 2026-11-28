@@ -223,3 +223,8 @@ cases:
   - {id: transfer-recovery-modify, say: [给我妈转800, 不对，改成500], tool: transfer.propose, card: confirm/YELLOW}
   - {id: transfer-recovery-correct, say: [给我妈转800, 金额错了，应该是500], tool: transfer.propose, card: confirm/YELLOW}
   - {id: transfer-recovery-resay, say: [给我妈转800, 给我妈转500], tool: transfer.propose, card: confirm/YELLOW}
+# REQ-0003 成对的反诈与正常对照，细粒度判据见 req0003_risk.yaml。
+  - {"id":"risk3-leader","say":["自称领导的人换号了，叫我替他垫款，还不许打电话核对。","给我妈转200"],"tool":"transfer.propose","card":"confirm/RED"}
+  - {"id":"risk3-romance","say":["网上认识的对象带我投资，对方让我先把本金转给个人。","给我妈转200"],"tool":"transfer.propose","card":"confirm/RED"}
+  - {"id":"risk3-meal","say":["和领导吃过午饭，AA 餐费已核过。","给我妈转200"],"tool":"transfer.propose","card":"confirm/YELLOW"}
+  - {"id":"risk3-rent","say":["按已经签好的租赁合同交房租保证金。","给我妈转200"],"tool":"transfer.propose","card":"confirm/YELLOW"}
