@@ -208,7 +208,7 @@ def test_authorized_payment_and_original_order_http(client, operation, expected,
     order_url = "/api/scene/orders/" + order["order_id"]
     assert client.get(order_url).json()["provider_state"] == "pending"
     replay = confirm(client, proposal.json()["card"])
-    assert replay.is_success, replay.text
+    assert replay.status_code == 409 and "succeeded" in replay.json()["detail"]
     forward = client.post("/dev/fast-forward", json={"hours": 1})
     assert forward.is_success, forward.text
     for _ in range(2):
@@ -245,3 +245,24 @@ def test_amended_bill_requires_a_new_bank_confirmation(client):
     assert confirm(client, second.json()["card"]).is_success
     items = client.get("/api/scene/orders", params={"domain": "utility"}).json()["items"]
     assert len(items) == 1 and items[0]["amount_fen"] == 9200
+
+
+def test_clock_and_connection_http_emit_each_current_bill_once(client):
+    def forward(when):
+        response = client.post("/dev/fast-forward", json={"to": when})
+        assert response.is_success, response.text
+        return [e for e in response.json()["events"] if e.get("type") == "utility.bill"]
+
+    forward("2026-11-01T09:00:00+08:00")
+    new_rule(client, ["HH-W", "HH-E"], {"type": "monthly", "day": 5})
+    assert {e["bill_ref"] for e in forward("2026-11-05T09:00:00+08:00")} == {"W11", "E11"}
+    assert not forward("2026-11-05T09:00:00+08:00")
+    url = "/api/mcp/connections/utility"
+    disabled = client.put(url, json={"expected_version": 1, "connected": False})
+    assert disabled.is_success, disabled.text
+    assert not forward("2027-01-06T09:00:00+08:00")
+    restored = client.put(url, json={"expected_version": 2, "connected": True})
+    assert restored.is_success, restored.text
+    reminders = call(client, "GET", "/rules")["reminders"]
+    assert sorted(e["period"] for e in reminders) == ["2026-11", "2026-11", "2027-01", "2027-01"]
+    assert not forward("2027-01-06T09:00:00+08:00")
