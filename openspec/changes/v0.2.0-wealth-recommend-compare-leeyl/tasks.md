@@ -13,16 +13,27 @@
   - 证据：`docs/02-产品技术文档.md` §7.5 新增「测评后接回原申购」「按序号指代产品时先确认」两条
 
 ## 2. 推荐偏好、对比上限与适合人群 〔后端｜5h〕
-- [ ] 2.1 推荐识别风险偏好词表（稳一点、保守、不想亏等收到 R2），上限取客户等级与偏好的较小值，卡片条件写「偏稳」，被筛掉的产品写原因
-- [ ] 2.2 `compare` 改为最多 4 款，超过时回复说明只对比了前 4 款
-- [ ] 2.3 `core_mock/wealth.py` 增加适合人群模板（中括号占位），`compare` 输出 `audience`、`codes`，对比表新增「适合人群」一行，整卡经过 `scrub`
-- [ ] 2.4 后端测试覆盖「按目标推荐」「对比卡内容与中立结论」「对比款数上限」的场景，并断言回复和卡片不含保本、稳赚、最好、首选；同步修改原来断言 3 款上限的用例
+- [x] 2.1 推荐识别风险偏好词表（稳一点、保守、不想亏等收到 R2），上限取客户等级与偏好的较小值，卡片条件写「偏稳」，被筛掉的产品写原因
+  - `tools/wealth.py` 新增 `_STEADY_PREFERENCE`、`_RECOMMEND_PURPOSE`；`recommend` 从 `horizon_text` 和最新一句用户原话识别偏好，上限 `min(客户等级, R2)`；被偏好筛掉写「你希望偏稳，已排除 R3 及以上」，超出客户等级改写为「高于你的风险承受能力 Cn」；用途词只进 `condition` 和理由。
+  - 规则路径不认「有一笔钱半年内要用，推荐个稳一点的」（判为未知意图，nlu 按 design 未改），这句走模型路径，由 `test_spec_sentence_steady_six_months_via_model` 验证。
+- [x] 2.2 `compare` 改为最多 4 款，超过时回复说明只对比了前 4 款
+  - `compare` 取 `find_products(...)[:4]`，超过时回复以「你提到了 N 款，只对比了前 4 款。」开头；工具说明改为 2–4 款；签名和按产品名解析不变。
+- [x] 2.3 `core_mock/wealth.py` 增加适合人群模板（中括号占位），`compare` 输出 `audience`、`codes`，对比表新增「适合人群」一行，整卡经过 `scrub`
+  - `core_mock/wealth.audience(kind, term_days)` 按类型和期限给 7 款中括号占位文案，逐条过 `promise_words` 无命中；对话卡新增 `codes`、`short`、`audience`、`trend`（92 点），`rows` 末行「适合人群」，整卡 `scrub`。
+- [x] 2.4 后端测试覆盖「按目标推荐」「对比卡内容与中立结论」「对比款数上限」的场景，并断言回复和卡片不含保本、稳赚、最好、首选；同步修改原来断言 3 款上限的用例
+  - `apps/api/tests/test_wealth_compare.py`：`test_recommend_steady_within_six_months`、`test_recommend_higher_yield_respects_customer_risk_level`、`test_recommend_without_preference_preserves_ranking`、`test_recommend_purpose_only_adds_explanation`、`test_recommend_model_tool_gets_preference_from_latest_user_text`、`test_spec_sentence_steady_six_months_via_model`、`test_four_product_card_matches_api_and_rebases_trend`、`test_five_products_keep_first_four_mentions`、`test_compare_asks_for_distinct_products`、`test_compare_without_products_asks_via_model`、`test_audience_scrubbed_in_card_and_api`。
+  - 原测试里没有断言 3 款上限的用例；`test_wealth.py` 只把一处被筛原因断言改成「高于你的风险承受能力 C3 平衡型」。现有话术合规测试 `test_all_wealth_cards_compliant` 通过。
+  - 「第一个和第二个哪个好」场景依赖序号确认卡，归任务 8（未执行：属「后端·申购」会话）。「测评过期时提供做风险测评按钮」是前端任务 4.2。
 
 ## 3. 对比数据接口 〔后端｜4h｜前置 2〕
-- [ ] 3.1 抽出对比构建函数，对话卡和接口共用；新增 `GET /wealth/compare?codes=`：需要登录，2–4 款，返回概览、对比表行、结论、适合人群、风险揭示、来源与时间
-- [ ] 3.2 返回每款近 365 天每日净值，以及累计收益率、阶段收益（近1月、近3月、近6月、近1年）、近一年最大回撤；7 日年化和万份收益只对现金管理类返回
-- [ ] 3.3 新增 `GET /wealth/products` 产品列表（按 design.md 契约），给添加产品弹层搜索和筛选用
-- [ ] 3.4 后端测试覆盖「对比数据接口」的 3 个场景和产品列表接口，并断言接口调用后没有新增 PendingAction
+- [x] 3.1 抽出对比构建函数，对话卡和接口共用；新增 `GET /wealth/compare?codes=`：需要登录，2–4 款，返回概览、对比表行、结论、适合人群、风险揭示、来源与时间
+  - `tools/wealth.compare_data(db, user_id, products, include_trend=)` 与 `_compare_conclusion`；`routes/__init__.py` 新增 `wealth_compare`，代码去空白转大写，少于 2、多于 4、重复、空项、不存在一律整单 400 中文说明。
+- [x] 3.2 返回每款近 365 天每日净值，以及累计收益率、阶段收益（近1月、近3月、近6月、近1年）、近一年最大回撤；7 日年化和万份收益只对现金管理类返回
+  - `series` 366 个日期以当日结尾，每款每日净值只算一次（现金管理类多取窗口前 7 天）；精度说明已补进 design.md 契约一节，字段未改。样例见 `apps/web/e2e/fixtures/wealth-compare.json`。
+- [x] 3.3 新增 `GET /wealth/products` 产品列表（按 design.md 契约），给添加产品弹层搜索和筛选用
+  - `tools/wealth.product_list` 与共用的 `fit_of`；路由放在 `/wealth/products/{code}` 之前。样例见 `apps/web/e2e/fixtures/wealth-products.json`。
+- [x] 3.4 后端测试覆盖「对比数据接口」的 3 个场景和产品列表接口，并断言接口调用后没有新增 PendingAction
+  - `apps/api/tests/test_wealth_compare.py`：`test_compare_api_series_periods_and_suitability`、`test_compare_api_rejects_whole_invalid_request`（6 种参数）、`test_compare_api_requires_entry`、`test_compare_evaluates_each_product_day_once`、`test_product_list_fit_catalog_and_read_only`，均断言 PendingAction 数量不变。
 
 ## 4. 对话对比卡改版与推荐卡入口 〔前端｜8h〕
 - [x] 4.1 `theme.css` 增加 `--cmp-1..4`；按设计规范 §5 改版 `WealthCompareCard.vue`：概览行、基本信息（标题行 + 表头行）、近 3 个月走势（图例可点、十字线浮框）、对比结论、按钮

@@ -122,7 +122,7 @@ def _valid(profile: RiskProfile | None) -> bool:
 def _profile_view(profile: RiskProfile | None) -> dict | None:
     if profile is None:
         return None
-    return {"level": LEVEL_LABEL[profile.level], "level_n": profile.level, "score": profile.score,
+    return {"level": LEVEL_LABEL[profile.level], "level_n": profile.level, "level_num": profile.level, "score": profile.score,
             "assessed_on": f"{profile.assessed_at:%Y-%m-%d}", "expires_on": f"{profile.expires_at:%Y-%m-%d}",
             "valid": _valid(profile), "range": _range(profile.level)}
 
@@ -221,6 +221,14 @@ def _product_view(p: WealthProduct) -> dict:
 
 def _meta() -> dict:
     return {"as_of": now().strftime("%Y-%m-%d %H:%M"), "source": SOURCE, "disclaimer": DISCLAIMER}
+
+
+def fit_of(p: WealthProduct, profile: RiskProfile | None) -> dict:
+    if not _valid(profile):
+        return {"ok": None, "text": "完成风险测评后可知"}
+    if p.risk_level > profile.level:
+        return {"ok": False, "text": "超出你的风险承受能力，不能购买"}
+    return {"ok": True, "text": "在你的承受范围内"}
 
 
 def _set_question(ctx: ToolContext, question: dict | None) -> None:
@@ -382,6 +390,11 @@ def assess_save(db: Session, args: dict, *, idempotency_key: str, user_id: int) 
 
 # ---------- F-WM-02 推荐 ----------
 
+_STEADY_PREFERENCE = re.compile(r"稳一点|稳妥|保守|不想亏|不能亏|怕亏|低风险|风险低一点|偏稳")
+_STEADY_RISK_LIMIT = 2
+_RECOMMEND_PURPOSE = re.compile(r"应急|买房|学费|养老|旅游")
+
+
 def _scores(cands: list[WealthProduct], level: int, horizon: int | None) -> dict[str, float]:
     """技术文档 §7.5：0.25 收益匹配 + 0.25 风险偏好匹配 + 0.20 流动性 + 0.20 期限 + 0.10 费率；
     1 个月内要用钱时流动性权重调到 0.35、收益降到 0.10。"""
@@ -402,13 +415,15 @@ def _scores(cands: list[WealthProduct], level: int, horizon: int | None) -> dict
     return out
 
 
-def _why(p: WealthProduct, level: int, horizon: int | None) -> list[str]:
+def _why(p: WealthProduct, level: int, horizon: int | None, purpose: str) -> list[str]:
     label, text, _ = yield_ref(p)
     why = [f"风险等级 {RISK_LABEL[p.risk_level]}，在你的 {LEVEL_LABEL[level]} 承受范围内", f"{label} {text}"]
     if p.term_days and horizon:
         why.append(f"封闭 {p.term_days} 天，不超过你的资金使用期限")
     else:
         why.append(_liquidity_label(p))
+    if purpose:
+        why.append(f"你提到这笔钱用于{purpose}")
     return why
 
 
@@ -447,6 +462,12 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
     if amount is not None and not _amount_from_user(db, amount, ctx.user_texts):
         amount = None  # 金额不是用户说的，不用它过滤
     horizon = horizon_days(horizon_text)
+    latest_text = ctx.user_texts[0] if ctx.user_texts else ""
+    preference_text = f"{latest_text}\n{horizon_text or ''}"
+    prefers_steady = bool(_STEADY_PREFERENCE.search(preference_text))
+    risk_limit = min(profile.level, _STEADY_RISK_LIMIT) if prefers_steady else profile.level
+    purpose_match = _RECOMMEND_PURPOSE.search(preference_text)
+    purpose = purpose_match.group() if purpose_match else ""
     balance = _debit(db, ctx.user_id).balance_fen
     funds = amount or balance
     cands, filtered = [], []
@@ -454,7 +475,10 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
         if p.status != "on_sale":
             filtered.append({"name": p.name, "reason": "暂停销售"})
         elif p.risk_level > profile.level:
-            filtered.append({"name": p.name, "reason": f"风险等级 {RISK_LABEL[p.risk_level]} 高于你的 {LEVEL_LABEL[profile.level]}"})
+            filtered.append({"name": p.name, "reason": f"风险等级 {RISK_LABEL[p.risk_level]}，"
+                                                       f"高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"})
+        elif p.risk_level > risk_limit:
+            filtered.append({"name": p.name, "reason": "你希望偏稳，已排除 R3 及以上"})
         elif p.min_purchase_fen > funds:
             filtered.append({"name": p.name, "reason": f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于"
                                                        f"{'你打算投入的金额' if amount else '可用余额'}"})
@@ -467,7 +491,8 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
             cands.append(p)
     scores = _scores(cands, profile.level, horizon)
     ranked = sorted(cands, key=lambda p: (-scores[p.code], p.code))[:3]
-    items = [{**_product_view(p), "score": scores[p.code], "reasons": _why(p, profile.level, horizon)} for p in ranked]
+    items = [{**_product_view(p), "score": scores[p.code], "reasons": _why(p, profile.level, horizon, purpose)}
+             for p in ranked]
     diff = _diff(ranked[0], ranked[1]) if len(ranked) >= 2 else ""
     state = {k: v for k, v in (ctx.session.state or {}).items() if k != "shop_picks"}  # 「第一个」只认最近出的那张卡
     ctx.session.state = {**state, "wealth_picks": [p.code for p in ranked]}  # 「买第一个」按这个顺序找
@@ -480,24 +505,123 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
         reply += f"另有 {len(filtered)} 款不符合条件，原因见卡片。"
     weights = ("流动性 35%、风险匹配 25%、期限 20%、收益 10%、费率 10%" if horizon and horizon <= 30
                else "收益 25%、风险匹配 25%、流动性 20%、期限 20%、费率 10%")
+    conditions = (f"约 {horizon} 天内不用" if horizon and horizon > 1 else "随时可能要用" if horizon else "",
+                  f"投入 {fmt_yuan(amount)} 元" if amount else "",
+                  "偏稳" if prefers_steady else "",
+                  f"用于{purpose}" if purpose else "")
     card = scrub({"type": "wealth_recommend", "profile": _profile_view(profile), "items": items, "filtered": filtered,
                   "diff": diff, "weights": weights, "reply": reply,
-                  "condition": "，".join(x for x in (f"约 {horizon} 天内不用" if horizon and horizon > 1 else
-                                                    "随时可能要用" if horizon else "",
-                                                    f"投入 {fmt_yuan(amount)} 元" if amount else "") if x),
+                  "condition": "，".join(filter(None, conditions)),
                   **_meta()})
+    preference = "偏稳" if prefers_steady else "按测评等级推荐"
     return ToolResult({"profile": LEVEL_LABEL[profile.level], "summary": reply, "diff": diff,
+                       "preference": f"{preference}，推荐风险上限 R{risk_limit}",
                        "items": [{k: i[k] for k in ("name", "risk", "yield_label", "yield", "term", "score")} for i in items],
                        "filtered": filtered,
-                       "note": "推荐卡已展示。不要承诺收益，不能说保本、稳赚；用户要买就调用 wealth_subscribe_propose，"
+                       "note": "推荐卡已展示。请按 summary 回复，避免保本、稳赚、最好、首选等用语。"
+                               "用户要买就调用 wealth_subscribe_propose，"
                                "用户说「买第一个」「第二款」时 product_text 照抄序号或填对应的产品名都可以。"}, card)
 
 
 # ---------- F-WM-03 对比 ----------
 
+def _change_bp(value: Decimal, base: Decimal) -> Decimal:
+    return (value / base - 1) * 10_000
+
+
+def _cumulative_bp(values: list[Decimal]) -> list[float]:
+    return [float(round(_change_bp(value, values[0]), 2)) for value in values]
+
+
+def _compare_drawdown(values: list[Decimal]) -> int:
+    peak, worst = values[0], 0.0
+    for value in values:
+        peak = max(peak, value)
+        worst = max(worst, float(1 - value / peak) * 10_000)
+    return round(worst)
+
+
+def _compare_view(p: WealthProduct, values: list[Decimal], profile: RiskProfile | None) -> dict:
+    # 基准取产品配置，浮动收益与 yield_ref 同口径，直接复用已算出的净值。
+    if p.benchmark_low_bp is not None:
+        label, text, bp = yield_ref(p)
+    else:
+        if p.risk_level == 1:
+            label, bp = "7日年化（示例）", float(values[-1] / values[-8] - 1) * 10_000 * 365 / 7
+        else:
+            label, bp = "近一年收益率（示例）", float(values[-1] / values[0] - 1) * 10_000
+        text = wm.pct(round(bp))
+
+    return {"code": p.code, "name": p.name, "short": p.aliases[0] if p.aliases else p.name.removesuffix("（虚构）"),
+            "kind": p.kind, "risk_level": p.risk_level, "risk": RISK_LABEL[p.risk_level],
+            "yield_label": label, "yield": text, "yield_bp": round(bp), "term": _term_label(p),
+            "liquidity": _liquidity_label(p), "min_purchase": fmt_yuan(p.min_purchase_fen), "fit": fit_of(p, profile)}
+
+
+def compare_data(db: Session, user_id: int, products: list[WealthProduct], *, include_trend: bool = False) -> dict:
+    """共用对比数据。对话卡额外取近 3 月走势，两种区间均在净值取整前计算。"""
+    profile = latest_profile(db, user_id)
+    today = _today()
+    days = [today - timedelta(days=offset) for offset in range(365, -1, -1)]
+    series = {"days": [d.isoformat() for d in days], "nav": {}, "cum_bp": {}, "yield7d_bp": {}, "per10k": {}}
+    periods = [{"label": label, "days": length, "bp": {}}
+               for label, length in (("近1月", 30), ("近3月", 91), ("近6月", 182), ("近1年", 365))]
+    views, drawdowns, trend_bp = [], {}, {}
+    for p in products:
+        code = p.code
+        values = [nav(p, day) for day in days]
+        views.append(_compare_view(p, values, profile))
+        series["nav"][code] = [float(round(value, 4)) for value in values]
+        series["cum_bp"][code] = _cumulative_bp(values)
+        if include_trend:
+            trend_bp[code] = _cumulative_bp(values[-92:])
+        for period in periods:
+            period["bp"][code] = round(_change_bp(values[-1], values[-1 - period["days"]]))
+        drawdowns[code] = _compare_drawdown(values)
+        if p.kind == "现金管理类":
+            # 窗口首日也有完整的 7 日年化与万份收益，只补算窗口之前的 7 天。
+            history = [nav(p, days[0] - timedelta(days=i)) for i in range(7, 0, -1)] + values
+            series["yield7d_bp"][code] = [round(_change_bp(v, history[i]) * 365 / 7) for i, v in enumerate(values)]
+            series["per10k"][code] = [float(round(_change_bp(v, history[i + 6]), 4)) for i, v in enumerate(values)]
+        else:
+            series["yield7d_bp"][code] = series["per10k"][code] = None
+
+    codes = [p.code for p in products]
+    audience = [wm.audience(p.kind, p.term_days) for p in products]
+    rows = [
+        {"label": "产品类型", "values": [v["kind"] for v in views]},
+        {"label": "风险等级", "values": [v["risk"] for v in views]},
+        {"label": "收益参考", "values": [f"{v['yield_label']} {v['yield']}" for v in views]},
+        {"label": "近一年最大回撤（示例）", "values": [wm.pct(drawdowns[code]) for code in codes]},
+        {"label": "期限", "values": [v["term"] for v in views]},
+        {"label": "流动性", "values": [v["liquidity"] for v in views]},
+        {"label": "起购金额", "values": [f"{v['min_purchase']} 元" for v in views]},
+        {"label": "费率", "values": [_fee_label(p) for p in products]},
+        {"label": "是否适合你", "values": [v["fit"]["text"] for v in views]},
+        {"label": "适合人群", "values": audience},
+    ]
+    result = {"codes": codes, "products": views, "rows": rows, "audience": audience,
+              "conclusion": _compare_conclusion(products), "profile": _profile_view(profile), "series": series,
+              "periods": periods, "return_1y_bp": periods[-1]["bp"], "drawdown_1y_bp": drawdowns, **_meta()}
+    if include_trend:
+        result["trend"] = {"days": series["days"][-92:], "cum_bp": trend_bp}
+    return result
+
+
+def _compare_conclusion(ps: list[WealthProduct]) -> str:
+    lo, hi = min(ps, key=lambda p: (p.risk_level, p.code)), max(ps, key=lambda p: (p.risk_level, p.code))
+    parts = []
+    if lo.risk_level != hi.risk_level:
+        parts.append(f"{lo.name}风险等级更低、净值更稳，{hi.name}风险等级更高，净值波动也更大")
+    liquid = [p for p in ps if not p.term_days]
+    if liquid and len(liquid) < len(ps):
+        parts.append(f"{'、'.join(p.name for p in liquid)}可以随时赎回，其余在封闭期内不能取出")
+    return ("；".join(parts) + "。" if parts else "") + "没有绝对的好坏，取决于这笔钱多久要用、能承受多大波动。"
+
+
 @bank_tool(
     name="wealth.compare", domain="wealth", base_risk=Risk.GREEN,
-    description="对比 2–3 款理财产品的收益参考、风险等级、期限、流动性、最大回撤、起购金额和费率，结论中立。"
+    description="对比 2–4 款理财产品的收益参考、风险等级、期限、流动性、最大回撤、起购金额和费率，结论中立。"
                 "用户问「A 和 B 哪个好」「有什么区别」时调用。",
     capability="理财产品对比", examples=("活钱宝和稳盈30天哪个好",),
     parameters={"type": "object", "properties": {"products_text": _PRODUCT_PARAM}, "required": ["products_text"]},
@@ -506,45 +630,23 @@ def compare(ctx: ToolContext, products_text: str) -> ToolResult:
     if (r := _pick_confirm(ctx, products_text, "compare")) is not None:  # 序号指代先出产品确认卡（REQ-0004 决定 7）
         return r
     db = ctx.db
-    ps = find_products(db, products_text)[:3]
-    if len(ps) < 2:
+    matches = find_products(db, products_text)
+    if len(matches) < 2:
         names = "、".join(p.name for p in _products(db))
         return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。",
                            "products": names})
-    profile = latest_profile(db, ctx.user_id)
-    ok = _valid(profile)
-
-    def fit(p: WealthProduct) -> str:
-        if not ok:
-            return "完成风险测评后可知"
-        return "在你的承受范围内" if p.risk_level <= profile.level else "超出你的风险承受能力，不能购买"
-
-    views = [_product_view(p) for p in ps]
-    rows = [
-        {"label": "产品类型", "values": [p.kind for p in ps]},
-        {"label": "风险等级", "values": [RISK_LABEL[p.risk_level] for p in ps]},
-        {"label": "收益参考", "values": [f"{v['yield_label']} {v['yield']}" for v in views]},
-        {"label": "近一年最大回撤（示例）", "values": [wm.pct(round(_drawdown_bp(p))) for p in ps]},
-        {"label": "期限", "values": [_term_label(p) for p in ps]},
-        {"label": "流动性", "values": [_liquidity_label(p) for p in ps]},
-        {"label": "起购金额", "values": [f"{fmt_yuan(p.min_purchase_fen)} 元" for p in ps]},
-        {"label": "费率", "values": [_fee_label(p) for p in ps]},
-        {"label": "是否适合你", "values": [fit(p) for p in ps]},
-    ]
-    lo, hi = min(ps, key=lambda p: (p.risk_level, p.code)), max(ps, key=lambda p: (p.risk_level, p.code))
-    parts = []
-    if lo.risk_level != hi.risk_level:
-        parts.append(f"{lo.name}风险等级更低、净值更稳，{hi.name}风险等级更高，净值波动也更大")
-    liquid = [p for p in ps if not p.term_days]
-    if liquid and len(liquid) < len(ps):
-        parts.append(f"{'、'.join(p.name for p in liquid)}可以随时赎回，其余在封闭期内不能取出")
-    conclusion = ("；".join(parts) + "。" if parts else "") + "没有绝对的好坏，取决于这笔钱多久要用、能承受多大波动。"
-    reply = f"已对比{'和'.join(p.name for p in ps)}，各项指标见对比卡。没有绝对的好坏，取决于这笔钱多久要用、能承受多大波动。"
-    card = scrub({"type": "wealth_compare", "products": [p.name for p in ps], "rows": rows, "conclusion": conclusion,
-                  "profile": _profile_view(profile), "reply": reply, **_meta()})
-    return ToolResult({"products": [{k: v[k] for k in ("name", "risk", "yield_label", "yield", "term", "liquidity")}
-                                    for v in views],
-                       "conclusion": conclusion, "note": "对比卡已展示。结论保持中立，不要替用户选，不能说保本、稳赚。"}, card)
+    data = compare_data(db, ctx.user_id, matches[:4], include_trend=True)
+    views = data["products"]
+    names = [v["name"] for v in views]
+    reply = f"已对比{'、'.join(names)}，各项指标见对比卡。没有绝对的好坏，取决于这笔钱多久要用、能承受多大波动。"
+    if len(matches) > 4:
+        reply = f"你提到了 {len(matches)} 款，只对比了前 4 款。" + reply
+    card_keys = ("codes", "rows", "audience", "conclusion", "profile", "trend", "disclaimer", "source", "as_of")
+    card = scrub({**{key: data[key] for key in card_keys}, "type": "wealth_compare", "products": names,
+                  "short": [v["short"] for v in views], "reply": reply})
+    facts = [{k: v[k] for k in ("name", "risk", "yield_label", "yield", "term", "liquidity")} for v in views]
+    return ToolResult(scrub({"products": facts, "conclusion": card["conclusion"], "reply": card["reply"],
+                             "note": "对比卡已展示。请中立说明差异，由用户自行选择。"}), card)
 
 
 # ---------- F-WM-04 持仓与收益 ----------
@@ -1077,3 +1179,17 @@ def _rule_text(ctx: ToolContext, r: ToolResult) -> str:
     if r.card and r.card["type"] == "notice":
         return r.card["text"]
     return (r.card or {}).get("reply") or r.data.get("message") or "好的。"
+
+
+def product_list(db: Session, user_id: int) -> dict:
+    """列出全部理财产品和当前用户的风险适当性。"""
+    profile = latest_profile(db, user_id)
+    items = []
+    for p in _products(db):
+        yield_label, yield_text, _ = yield_ref(p)
+        items.append({"code": p.code, "name": p.name, "short": p.aliases[0] if p.aliases else p.name.removesuffix("（虚构）"),
+                      "aliases": p.aliases, "kind": p.kind, "risk_level": p.risk_level, "risk": RISK_LABEL[p.risk_level],
+                      "term_days": p.term_days, "term": _term_label(p), "min_purchase_fen": p.min_purchase_fen,
+                      "min_purchase": fmt_yuan(p.min_purchase_fen), "yield_label": yield_label, "yield": yield_text,
+                      "on_sale": p.status == "on_sale", "fit": fit_of(p, profile)})
+    return scrub({"profile": _profile_view(profile), "items": items})

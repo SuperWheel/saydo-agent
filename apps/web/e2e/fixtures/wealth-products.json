@@ -1,0 +1,175 @@
+{
+  "profile": {
+    "level": "C3 平衡型",
+    "level_n": 3,
+    "level_num": 3,
+    "score": 60,
+    "assessed_on": "2026-11-20",
+    "expires_on": "2027-11-20",
+    "valid": true,
+    "range": "R1–R3"
+  },
+  "items": [
+    {
+      "code": "WM01",
+      "name": "言行活钱宝（虚构）",
+      "short": "活钱宝",
+      "aliases": [
+        "活钱宝"
+      ],
+      "kind": "现金管理类",
+      "risk_level": 1,
+      "risk": "R1 低风险",
+      "term_days": 0,
+      "term": "开放式，随时可赎回",
+      "min_purchase_fen": 100,
+      "min_purchase": "1.00",
+      "yield_label": "7日年化（示例）",
+      "yield": "1.60%",
+      "on_sale": true,
+      "fit": {
+        "ok": true,
+        "text": "在你的承受范围内"
+      }
+    },
+    {
+      "code": "WM02",
+      "name": "稳盈30天（虚构）",
+      "short": "稳盈30天",
+      "aliases": [
+        "稳盈30天",
+        "稳盈"
+      ],
+      "kind": "固定收益类",
+      "risk_level": 2,
+      "risk": "R2 中低风险",
+      "term_days": 30,
+      "term": "封闭 30 天",
+      "min_purchase_fen": 100000,
+      "min_purchase": "1,000.00",
+      "yield_label": "业绩比较基准",
+      "yield": "2.10%–2.50%",
+      "on_sale": true,
+      "fit": {
+        "ok": true,
+        "text": "在你的承受范围内"
+      }
+    },
+    {
+      "code": "WM03",
+      "name": "年年盈365天（虚构）",
+      "short": "年年盈365天",
+      "aliases": [
+        "年年盈365天",
+        "年年盈"
+      ],
+      "kind": "固定收益类",
+      "risk_level": 2,
+      "risk": "R2 中低风险",
+      "term_days": 365,
+      "term": "封闭 365 天",
+      "min_purchase_fen": 1000000,
+      "min_purchase": "10,000.00",
+      "yield_label": "业绩比较基准",
+      "yield": "2.80%–3.30%",
+      "on_sale": true,
+      "fit": {
+        "ok": true,
+        "text": "在你的承受范围内"
+      }
+    },
+    {
+      "code": "WM04",
+      "name": "安享90天固收+（虚构）",
+      "short": "安享90天",
+      "aliases": [
+        "安享90天",
+        "安享"
+      ],
+      "kind": "固收增强类",
+      "risk_level": 3,
+      "risk": "R3 中风险",
+      "term_days": 90,
+      "term": "封闭 90 天",
+      "min_purchase_fen": 100000,
+      "min_purchase": "1,000.00",
+      "yield_label": "业绩比较基准",
+      "yield": "2.60%–3.60%",
+      "on_sale": true,
+      "fit": {
+        "ok": true,
+        "text": "在你的承受范围内"
+      }
+    },
+    {
+      "code": "WM05",
+      "name": "稳健增利（虚构）",
+      "short": "稳健增利",
+      "aliases": [
+        "稳健增利",
+        "增利"
+      ],
+      "kind": "固收增强类",
+      "risk_level": 3,
+      "risk": "R3 中风险",
+      "term_days": 0,
+      "term": "开放式，随时可赎回",
+      "min_purchase_fen": 100000,
+      "min_purchase": "1,000.00",
+      "yield_label": "近一年收益率（示例）",
+      "yield": "2.91%",
+      "on_sale": true,
+      "fit": {
+        "ok": true,
+        "text": "在你的承受范围内"
+      }
+    },
+    {
+      "code": "WM06",
+      "name": "均衡配置混合（虚构）",
+      "short": "均衡配置混合",
+      "aliases": [
+        "均衡配置混合",
+        "均衡配置",
+        "均衡混合"
+      ],
+      "kind": "混合类",
+      "risk_level": 4,
+      "risk": "R4 中高风险",
+      "term_days": 0,
+      "term": "开放式，随时可赎回",
+      "min_purchase_fen": 100000,
+      "min_purchase": "1,000.00",
+      "yield_label": "近一年收益率（示例）",
+      "yield": "3.76%",
+      "on_sale": true,
+      "fit": {
+        "ok": false,
+        "text": "超出你的风险承受能力，不能购买"
+      }
+    },
+    {
+      "code": "WM07",
+      "name": "科技成长股票（虚构）",
+      "short": "科技成长股票",
+      "aliases": [
+        "科技成长股票",
+        "科技成长"
+      ],
+      "kind": "权益类",
+      "risk_level": 5,
+      "risk": "R5 高风险",
+      "term_days": 0,
+      "term": "开放式，随时可赎回",
+      "min_purchase_fen": 100000,
+      "min_purchase": "1,000.00",
+      "yield_label": "近一年收益率（示例）",
+      "yield": "1.91%",
+      "on_sale": true,
+      "fit": {
+        "ok": false,
+        "text": "超出你的风险承受能力，不能购买"
+      }
+    }
+  ]
+}
