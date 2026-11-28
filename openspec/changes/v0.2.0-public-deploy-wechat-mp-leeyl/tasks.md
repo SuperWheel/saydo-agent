@@ -111,7 +111,8 @@
   - 未验证：WebView 140 以上的贴边模式（`env(safe-area-inset-*)` 生效的路径）；Android 11 及以下的启动页（无底部徽标，图标尺寸未实测）
 - [x] 6.4 新增 GitHub Actions 工作流构建 debug APK
   - 证据：`.github/workflows/android-apk.yml`（手动触发与 `apps/android-shell/**` 变更触发，JDK 21、Android SDK、上传 `app-debug.apk`）；PyYAML 解析通过，各 Action 主版本经 `gh api` 核对为最新发行版
-  - （未执行：工作流尚未在 GitHub 上运行，需推送后触发）
+  - 证据（2026-11-28，用户同意推送后）：推送 `claude/req11-android-898db8`（d156389）自动触发 run 46123533231（https://github.com/SuperWheel/saydo-agent/actions/runs/46123533231），07:57:13–07:59:13 UTC 共 2 分钟，conclusion success，13 个步骤全部 success
+  - 证据：产物 `saydo-android-debug-apk`（zip 3.5 MB，2026-12-28 过期），解压得 `app-debug.apk`（sha256 `58be321c…efa1`）；`aapt2 dump badging` 包名、版本、targetSdk 36、权限与本机构建相同；APK 文件清单、`offline.html`、`capacitor.config.json` 与本机构建一致
 - [ ] 6.5 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
   - 模拟器上已通过的项见 6.3；APK 为本机构建的 debug 包（sha256 `991c6788…8a01`，4.1 MB）
   - （未执行：真机安装与验收，需用户把 APK 装到安卓手机上走一遍）
