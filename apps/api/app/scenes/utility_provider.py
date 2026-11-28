@@ -61,6 +61,10 @@ def _ref(uid, ref):
     return ref if uid == get_settings().demo_user_id else f"{ref}-U{uid}"
 
 
+def current_period():
+    return (clock.now().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+
+
 def accounts(uid):
     bindings = []
     for code, short, institution, kind in (("W", "水费", "water", "postpaid"), ("E", "电费", "electric", "postpaid"),
@@ -133,30 +137,41 @@ def meter(db, uid, meter_ref):
     return reading
 
 
-def meter_view(reading):
-    return {"meter_ref": reading.meter_ref, "household_ref": reading.household_ref, "balance_fen": reading.balance_fen,
+def meter_view(reading, *, pending=None):
+    result = {"meter_ref": reading.meter_ref, "household_ref": reading.household_ref, "balance_fen": reading.balance_fen,
             "read_at": iso(reading.read_at), "denoms_fen": reading.denoms_fen, "max_balance_fen": reading.max_balance_fen,
             "version": reading.version, "status": reading.status}
+    if pending is not None and reading.status == "active":
+        result["status"] = "topup_pending"
+        result["pending_topup"] = {"amount_fen": pending.amount_fen, "accepted_at": iso(pending.submitted_at)}
+    return result
 
 
 def payable(bill):
     return bill.status == "unpaid" and bill.auto_debit_state in ("none", "failed", "cancelled")
 
 
-def _check_topup(db, uid, reading, version, denomination):
+def _topup_submissions(reading):
+    return select(UtilitySubmission).where(UtilitySubmission.user_id == reading.user_id,
+        UtilitySubmission.operation == "utility.topup", UtilitySubmission.target_ref == reading.meter_ref)
+
+
+def pending_topup(db, reading):
+    return db.scalar(_topup_submissions(reading).where(UtilitySubmission.applied_at.is_(None)))
+
+
+def _check_topup(db, reading, version, denomination):
     if reading.version != version:
         fail(409, "METER_UPDATED", "表计读数已更新，请重新报价", current_version=reading.version)
     if reading.status != "active" or denomination not in reading.denoms_fen:
         fail(422, "TOPUP_UNAVAILABLE", "表计状态或所选面额不支持充值")
-    submitted = (select(UtilitySubmission).where(UtilitySubmission.user_id == uid,
-                  UtilitySubmission.operation == "utility.topup", UtilitySubmission.target_ref == reading.meter_ref))
-    pending = db.scalar(submitted.where(UtilitySubmission.applied_at.is_(None)))
+    pending = pending_topup(db, reading)
     if pending is not None:
         fail(409, "TOPUP_PENDING", "本表已有待到账充值，请查询原单", ref=pending.order_id)
     if reading.balance_fen + denomination > reading.max_balance_fen:
         fail(422, "METER_BALANCE_LIMIT", "充值后超过机构储值上限")
     day = clock.now().replace(hour=0, minute=0, second=0)
-    count = db.scalar(select(func.count()).select_from(submitted.where(
+    count = db.scalar(select(func.count()).select_from(_topup_submissions(reading).where(
         UtilitySubmission.submitted_at >= day, UtilitySubmission.submitted_at < day + timedelta(days=1)).subquery()))
     if count >= reading.daily_limit:
         fail(422, "METER_DAILY_LIMIT", "已达机构当日充值次数上限")
@@ -164,7 +179,7 @@ def _check_topup(db, uid, reading, version, denomination):
 
 def topup_quote(db, uid, meter_ref, version, denomination):
     reading = meter(db, uid, meter_ref)
-    _check_topup(db, uid, reading, version, denomination)
+    _check_topup(db, reading, version, denomination)
     return issue_quote(db, uid, "utility", "utility.topup", {
         "provider_ref": binding(uid, meter_ref)["institution_ref"], "item_ref": meter_ref, "quantity": 1,
         "base_fen": denomination, "fees_fen": 0, "total_fen": denomination, "required_grants": [],
@@ -192,7 +207,7 @@ def resolve(db, uid, operation, ref, version=None):
         reading = meter(db, uid, quote["meter_ref"])
         if quote["household_ref"] != reading.household_ref:
             fail(422, "METER_BINDING_MISMATCH", "表号与本次报价的户号不匹配")
-        _check_topup(db, uid, reading, quote["meter_version"], quote["total_fen"])
+        _check_topup(db, reading, quote["meter_version"], quote["total_fen"])
         detail = {**quote, "title": "家庭预付电表充值", "business_key": f"utility.topup:{ref}",
                   "intent_key": f"utility.topup:{reading.meter_ref}",
                   "rows": [["表号", reading.meter_ref], ["充值前余额", fmt_yuan(reading.balance_fen) + " 元"],
@@ -227,7 +242,7 @@ def execute(db, uid, operation, details, order_id):
         bill.order_id, bill.status = order_id, "processing"
     elif operation == "utility.topup":
         reading = meter(db, uid, target)
-        _check_topup(db, uid, reading, details["meter_version"], details["total_fen"])
+        _check_topup(db, reading, details["meter_version"], details["total_fen"])
     else:
         fail(422, "INVALID_OPERATION", "不支持的公共支付操作")
     submission = UtilitySubmission(order_id=order_id, user_id=uid, operation=operation, target_ref=target,

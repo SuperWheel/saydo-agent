@@ -33,7 +33,7 @@ const enc = encodeURIComponent
 const BASE = '/api/scene/utility'
 
 export const utilityApi = {
-  accounts: () => request('GET', `${BASE}/accounts`), // D06 {accounts:[...]}
+  accounts: () => request('GET', `${BASE}/accounts`), // D06 {accounts:[...], current_period:'YYYY-MM'}
   bills: (householdRef, period) => request('GET', `${BASE}/accounts/${enc(householdRef)}/bills?period=${enc(period)}`), // D07 {bills:[...]}
   meter: (meterRef) => request('GET', `${BASE}/meters/${enc(meterRef)}`), // D08
   topupQuote: ({ meter_ref, version, denom_fen }) => request('POST', `${BASE}/topup-quotes`, { meter_ref, version, denom_fen }), // D09

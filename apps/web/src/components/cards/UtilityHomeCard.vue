@@ -5,7 +5,7 @@
 import { computed, inject, onMounted, reactive, ref } from 'vue'
 import { showToast } from 'vant'
 import { isDisconnected, utilityApi } from '../../scenes/utilityApi'
-import { addMonth, defaultPeriod, mmdd, mmddhm, ruleSummary, splitLabel, spoken, yuan, yuanShort } from '../../scenes/utilityFormat'
+import { addMonth, mmdd, mmddhm, ruleSummary, splitLabel, spoken, yuan, yuanShort } from '../../scenes/utilityFormat'
 import UtilityTopupSheet from '../scenes/utility/UtilityTopupSheet.vue'
 import UtilityRulesSheet from '../scenes/utility/UtilityRulesSheet.vue'
 
@@ -13,8 +13,7 @@ const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome'])
 const scene = inject('scene', null)
 
-const initialPeriod = props.card.period || defaultPeriod()
-const period = ref(initialPeriod)
+const period = ref('')
 
 const disconnected = ref(false)
 const accounts = ref(null)
@@ -57,6 +56,7 @@ function track(bill) {
 
 function billSub(b) {
   const due = b.due_at ? `截止 ${mmdd(b.due_at)}` : ''
+  if (b.status === 'processing') return [due, b2state(b)].filter(Boolean).join(' · ')
   return b.status === 'unpaid' && !autoDebit(b) ? `${due} · 待缴` : due
 }
 function billAria(r) {
@@ -66,6 +66,7 @@ function billAria(r) {
 }
 function b2state(b) {
   if (b.status === 'settled') return '已销账'
+  if (b.status === 'processing') return '机构处理中'
   if (b.auto_debit_state === 'accepted') return '已有代扣，机构受理中'
   if (pending[b.bill_ref]) return '待确认'
   return '待缴'
@@ -212,12 +213,15 @@ function onDisconnected() { handle({ status: 409, code: 'MODULE_DISCONNECTED' })
 
 async function loadAll() {
   billsSeq += 1 // 之前在途的账单请求作废
+  period.value = ''
   disconnected.value = false
   bills.loading = meters.loading = true
   bills.error = meters.error = false
   loadRules()
   try {
-    accounts.value = (await utilityApi.accounts()).accounts || []
+    const data = await utilityApi.accounts()
+    accounts.value = data.accounts || []
+    period.value = props.card.period || data.current_period
   } catch (e) {
     accounts.value = null
     if (!handle(e)) { bills.error = meters.error = true }
@@ -229,7 +233,6 @@ async function loadAll() {
 }
 // 断开后「重新查询」、从设置返回：账期回到入口账期再重读 D06–D10
 function requery() {
-  period.value = initialPeriod
   selected.value = []
   bills.rows = []
   loadAll()
@@ -268,8 +271,8 @@ onMounted(loadAll)
       <!-- 区块一：本期账单 -->
       <section class="block" data-testid="utility-bills">
         <div class="sec-head">
-          <span class="sec">本期账单 · {{ period }}</span>
-          <span class="nav">
+          <span class="sec">{{ period ? `本期账单 · ${period}` : '本期账单' }}</span>
+          <span v-if="period" class="nav">
             <button type="button" class="nav-btn" aria-label="上一期" @click="switchPeriod(-1)">‹</button>
             <button type="button" class="nav-btn" aria-label="下一期" @click="switchPeriod(1)">›</button>
           </span>

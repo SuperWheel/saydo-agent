@@ -70,7 +70,9 @@ def assert_payment(client, before, order, amount):
 
 def test_a10_selected_bill_only_and_repeated_monthly_scans(client):
     forward(client, "2026-11-01T09:00")
-    accounts = ok(client.get(UTILITY + "/accounts"))["accounts"]
+    entry = ok(client.get(UTILITY + "/accounts"))
+    assert entry["current_period"] == "2026-10"
+    accounts = entry["accounts"]
     households = [a["household_ref"] for a in accounts if a["billing_type"] == "postpaid"]
     assert set(households) == {"HH-W", "HH-E"}
     assert [a["meter_ref"] for a in accounts if a["billing_type"] == "prepaid"] == ["M06"]
@@ -107,6 +109,7 @@ def test_a10_selected_bill_only_and_repeated_monthly_scans(client):
     assert (paid["status"], paid["order_id"]) == ("settled", order["order_id"])
     assert bill(client, "HH-W") == water
     december = forward(client, "2026-12-05T09:00")
+    assert ok(client.get(UTILITY + "/accounts"))["current_period"] == "2026-11"
     assert len(december) == 2 and {e["household_ref"] for e in december} == set(households)
     assert all(e["period"] == "2026-12" and e["bill_ref"] not in {"W11", "E11"} for e in december)
     assert forward(client, "2026-12-05T09:00") == []
@@ -160,6 +163,7 @@ def test_a12_pending_topup_reconciles_one_receipt_and_one_meter_credit(client):
     forward(client, "2026-11-05T09:00")
     initial = ok(client.get(METER))
     assert initial["balance_fen"] == 1600 and 5000 in initial["denoms_fen"]
+    assert initial["status"] == "active" and "pending_topup" not in initial
     before = funds()
     url = UTILITY + "/topup-quotes"
     selection = {"meter_ref": "M06", "version": initial["version"], "denom_fen": 5000}
@@ -179,9 +183,12 @@ def test_a12_pending_topup_reconciles_one_receipt_and_one_meter_credit(client):
         forward(client, "2026-11-05T09:00")
         pending = ok(client.get(detail_url))
         assert (pending["provider_state"], pending["projected_balance_fen"]) == ("pending", 6600)
-        assert pending.get("actual_balance_fen") is None and ok(client.get(METER)) == initial
+        assert pending.get("actual_balance_fen") is None
+        assert ok(client.get(METER)) == {**initial, "status": "topup_pending", "pending_topup": {
+            "amount_fen": 5000, "accepted_at": "2026-11-05T09:00:00+08:00"}}
         retry = client.post(url, json=selection)
         assert retry.status_code == 409
+        assert retry.json()["detail"]["code"] == "TOPUP_PENDING"
         assert retry.json()["detail"]["ref"] == order["order_id"]
         assert_payment(client, before, pending, 5000)
     for _ in range(2):
@@ -190,6 +197,7 @@ def test_a12_pending_topup_reconciles_one_receipt_and_one_meter_credit(client):
         assert (credited["provider_state"], credited["actual_balance_fen"]) == ("credited", 6600)
         assert (credited["receipt_ref"], credited["provider_order_ref"]) == (order["receipt_ref"], order["provider_order_ref"])
         reading = ok(client.get(METER))
+        assert reading["status"] == "active" and "pending_topup" not in reading
         assert (reading["balance_fen"], reading["version"]) == (6600, initial["version"] + 1)
         assert reading["read_at"] == credited["read_at"] and reading["read_at"] != initial["read_at"]
         assert_payment(client, before, credited, 5000)

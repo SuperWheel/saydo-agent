@@ -28,7 +28,7 @@ def list_accounts(ctx=Depends(_access)):
     db, uid, _ = ctx
     result = provider.accounts(uid)
     db.commit()
-    return {"accounts": result}
+    return {"accounts": result, "current_period": provider.current_period()}
 
 
 @router.get("/accounts/{household_ref}/bills")
@@ -45,7 +45,8 @@ def list_bills(household_ref: str, period: str, ctx=Depends(_access)):
 def get_meter(meter_ref: str, ctx=Depends(_access)):
     db, uid, _ = ctx
     provider.collect_due(db, uid)
-    result = provider.meter_view(provider.meter(db, uid, meter_ref))
+    reading = provider.meter(db, uid, meter_ref)
+    result = provider.meter_view(reading, pending=provider.pending_topup(db, reading))
     db.commit()
     return result
 
