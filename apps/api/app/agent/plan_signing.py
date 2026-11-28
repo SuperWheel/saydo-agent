@@ -138,8 +138,9 @@ def pay(db, plan, step, action):
     if bad := actions._revalidate(db, action):
         return bad.status, bad.card
     signature = db.get(PendingAction, step["signature_id"])
-    action.display = {**action.display, "authorization": {
-        **signature.display["authorization"], "source": "plan", "signature_id": signature.id,
+    action.display = {**action.display, "rows": [*action.display["rows"], ["本次办理", "复用计划签约，新增确认 0 次、验证 0 次"]],
+                      "authorization": {
+        **signature.display["authorization"], "source": "plan", "signing_action_id": signature.id,
         "plan_id": plan.id, "step_id": step["id"]}}
     out = actions._execute(db, action)
     return out.status, {**out.card, "action_id": action.id}
