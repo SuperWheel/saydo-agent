@@ -143,7 +143,7 @@ def test_rule_main_chain_assess_recommend_subscribe(client):
     assert rec["items"] and all(i["risk_n"] <= 3 for i in rec["items"])
     filtered = {f["name"]: f["reason"] for f in rec["filtered"]}
     assert "均衡配置混合（虚构）" in filtered and "科技成长股票（虚构）" in filtered
-    assert "高于你的 C3 平衡型" in filtered["科技成长股票（虚构）"]
+    assert "高于你的风险承受能力 C3 平衡型" in filtered["科技成长股票（虚构）"]
     assert rec["diff"] and compliant(rec)
 
     # 申购：🔴 + 风险揭示 → 确认 → 人脸 + 短信 → 回执
@@ -564,7 +564,8 @@ def recommend_items(client, sid: str) -> list[dict]:
 def test_buy_by_ordinal_after_recommend(client):
     sid = assess(client, C3)
     items = recommend_items(client, sid)
-    r = say(client, "买第一个", sid)
+    pick = only(say(client, "买第一个", sid))
+    r = say(client, "", sid, selection=pick["options"][0]["selection"])
     assert r["reply"]["text"].startswith("买多少？") and items[0]["name"] in r["reply"]["text"]
     card = only(say(client, "2万", sid))
     assert card["type"] == "confirm" and card["level"] == "RED" and card["amount"] == "20,000.00"
@@ -579,7 +580,8 @@ def test_buy_by_ordinal_after_recommend(client):
 def test_buy_by_ordinal_with_amount(client, sentence, index, amount):
     sid = assess(client, C3)
     items = recommend_items(client, sid)
-    card = only(say(client, sentence, sid))
+    pick = only(say(client, sentence, sid))
+    card = only(say(client, "", sid, selection=pick["options"][0]["selection"]))
     assert card["type"] == "confirm", card
     assert card["amount"] == amount and ["产品", items[index]["name"]] in card["rows"]
 

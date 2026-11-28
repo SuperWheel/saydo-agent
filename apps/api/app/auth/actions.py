@@ -71,12 +71,19 @@ def _settle(db: Session, a: PendingAction) -> None:
         _counter(db, a.user_id, now().date()).used_fen += amount
 
 
+def _abandon(db: Session, a: PendingAction, status: str) -> None:
+    from ..tools.wealth import drop_resume
+
+    _release(db, a)
+    a.status = status
+    drop_resume(db, a)
+
+
 def expire_stale(db: Session, user_id: int) -> None:
     for a in db.scalars(select(PendingAction).where(
         PendingAction.user_id == user_id, PendingAction.status.in_(ACTIVE), PendingAction.expires_at <= now()
     ).order_by(PendingAction.id).with_for_update()):
-        _release(db, a)
-        a.status = "expired"
+        _abandon(db, a, "expired")
         audit.record(db, a.trace_id, "action_expired", {"action_id": a.id}, a.session_id)
 
 
@@ -231,8 +238,7 @@ def _unchanged(a: PendingAction) -> str:
 
 
 def _invalidate(db: Session, a: PendingAction, reason: str) -> Outcome:
-    _release(db, a)
-    a.status = "invalidated"
+    _abandon(db, a, "invalidated")
     audit.record(db, a.trace_id, "action_invalidated", {"action_id": a.id, "reason": reason}, a.session_id)
     return Outcome("invalidated", notice_card(f"{reason}。本次授权已作废，请重新发起。", "warning"))
 
@@ -364,13 +370,11 @@ def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, us
             block = breaker.password_block(db, a)
         if block is not None:  # 触发熔断：本次直接取消
             ch.status = "failed"
-            _release(db, a)
-            a.status = "cancelled"
+            _abandon(db, a, "cancelled")
             return Outcome("cancelled", block.card)
         if ch.attempts >= load_rules()["auth"]["sms_max_attempts"]:
             ch.status = "failed"
-            _release(db, a)
-            a.status = "cancelled"
+            _abandon(db, a, "cancelled")
             return Outcome("cancelled", notice_card(
                 f"验证失败次数过多，本次{a.display['verb']}已取消，{_unchanged(a)}。", "error"))
         return _auth_outcome(a, ch, "验证未通过，请重试")
@@ -390,10 +394,15 @@ def cancel(db: Session, *, action_id: str, user_id: int) -> Outcome:
     a = _load(db, action_id, user_id)
     if a.status not in ACTIVE:
         raise ActionError(409, f"当前状态为 {a.status}，不能取消")
-    _release(db, a)
-    a.status = "cancelled"
+    _abandon(db, a, "cancelled")
     audit.record(db, a.trace_id, "action_cancelled", {"action_id": a.id}, a.session_id)
     return Outcome("cancelled", notice_card(f"已取消，{_unchanged(a)}。"))
+
+
+def _after_cards(db: Session, a: PendingAction) -> list[dict]:
+    from ..tools.wealth import resume_after_assess
+
+    return invite_after(db, a) + resume_after_assess(db, a)
 
 
 def _execute(db: Session, a: PendingAction) -> Outcome:
@@ -404,8 +413,7 @@ def _execute(db: Session, a: PendingAction) -> Outcome:
     try:
         result = execute_write(a, token, db)
     except GatewayError as e:
-        _release(db, a)
-        a.status = "failed"
+        _abandon(db, a, "failed")
         a.result = {"status": "failed", "error": str(e)}
         audit.record(db, a.trace_id, "execution_failed", {"action_id": a.id, "error": str(e)}, a.session_id)
         return Outcome("failed", notice_card(f"{a.display['verb']}没有完成：{e}。{_unchanged(a)}。", "error"))
@@ -425,7 +433,7 @@ def _execute(db: Session, a: PendingAction) -> Outcome:
                       "contact.unbind_intimacy": "contact_intimacy_unbound"}
     if a.status == "succeeded" and a.tool in contact_events:
         audit.record(db, a.trace_id, contact_events[a.tool], {"action_id": a.id, **result}, a.session_id)
-    extra_cards = invite_after(db, a)
+    extra_cards = _after_cards(db, a)
     if a.status == "succeeded" and a.tool == "sub.authorize_read":
         from ..tools.subscription import authorized_cards
         extra_cards = authorized_cards(db, a)

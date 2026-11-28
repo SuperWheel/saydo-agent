@@ -347,24 +347,46 @@ def _card_intent(text: str) -> RuleIntent | None:
 _WM_PRODUCT = re.compile(r"活钱宝|稳盈|年年盈|安享|稳健增利|增利|均衡配置|均衡混合|科技成长|WM0\d")
 _WM_ASSESS = re.compile(r"风险测评|风险评估|测评|风险承受|我的风险等级|评估.{0,4}风险")
 _WM_REDEEM = re.compile(r"赎回|卖(掉|出|了)|取出|提取|撤出")
-_WM_COMPARE = re.compile(r"对比|比较|比一比|哪个好|哪个更|哪个划算|有什么区别|区别|差别")
+_WM_COMPARE = re.compile(r"对比|比较(?!基准|(?:稳妥|稳健|保守|安全|高|低|灵活|合适|稳)(?:的|吗|一点|一些|$))"
+                         r"|比一比|哪个好|哪个更|哪个划算|区别|差别")
+_OTHER_COMPARE_DOMAIN = re.compile(r"商户|交易|明细|账单|还款|卡|转账|订阅|账户|账号|商品|订单|联系人")
 _WM_HOLDINGS = re.compile(r"(?<!适合)我的理财|理财.{0,8}(赚|收益|亏|盈利|盈亏|市值)|持仓|(买|持有)的理财|理财账户|(理财|持有).{0,4}(还剩|有多少)")
 _WM_BUY = re.compile(r"申购|认购|购买|买入|(?<!推荐)买(?!什么|哪|啥)|投(?!诉)")
 _WM_RECOMMEND = re.compile(r"推荐.{0,6}(理财|产品)|理财.{0,6}推荐|买什么|买哪|买啥|有什么.{0,4}(理财|产品)|理财产品|闲钱"
                            r"|有没有.{0,8}(理财|产品)|适合我的|怎么理财|理财.{0,4}(建议|方案)|(钱|资金).{0,6}(放哪|存哪|怎么放|怎么打理)")
 
 
-_ORDINAL = re.compile(r"第\s*([一二三四五1-5])\s*(?:个|款|只|支|种|项)?|(?:头|首)一?(?:个|款)|最后一?(?:个|款)")
-_ORDINAL_N = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4}
+_ORDINAL = re.compile(r"第\s*([1-9]\d*|[一二两三四五六七八九十百千万零]+)\s*(?:个|款|只|支|种|项)?"
+                      r"|(?:头|首)一?(?:个|款)|最后一?(?:个|款)")
+_OTHER_ORDINAL_UNIT = re.compile(r"\s*(?:[张笔次年季月周天日期件条位家台本双份套回遍单户人]|星期|账户|账号|联系人|订单|商品)")
+
+
+def ordinal_mentions(text: str) -> list[tuple[int, str, int]]:
+    """按原文顺序返回（起始位置、原文、从 0 起的序号），「最后一个」记为 -1。"""
+    mentions = []
+    for match in _ORDINAL.finditer(text or ""):
+        if _OTHER_ORDINAL_UNIT.match(text, match.end()):  # 第一笔交易、第一张卡、第一个季度
+            continue
+        if number := match.group(1):
+            if number.isdigit():
+                index = int(number) - 1
+            elif (fen := parse_amount(number)) is not None:
+                index = fen // 100 - 1
+            else:
+                continue
+        else:
+            index = -1 if match.group().startswith("最后") else 0
+        mentions.append((match.start(), match.group(), index))
+    return mentions
+
+
+def ordinal_indices(text: str) -> list[int]:
+    return [index for _, _, index in ordinal_mentions(text)]
 
 
 def ordinal_index(text: str) -> int | None:
-    """「第一个」「第2款」「最后一个」指的是刚才推荐的第几款：0 起，最后一个是 -1。没说序号返回 None。"""
-    if not (m := _ORDINAL.search(text or "")):
-        return None
-    if m.group(1):
-        return _ORDINAL_N.get(m.group(1), int(m.group(1)) - 1 if m.group(1).isdigit() else 0)
-    return -1 if m.group().startswith("最后") else 0
+    indices = ordinal_indices(text)
+    return indices[0] if indices else None
 
 
 def strip_ordinal(text: str) -> str:
@@ -374,14 +396,15 @@ def strip_ordinal(text: str) -> str:
 
 def _wealth_intent(text: str) -> RuleIntent | None:
     product = _WM_PRODUCT.search(text)
-    if ordinal_index(text) is not None and _WM_BUY.search(text) and not _WM_REDEEM.search(text):
-        return RuleIntent("wealth", {"op": "subscribe"})  # 推荐之后「买第一个」「第二款买1万」
+    indices = ordinal_indices(text)
     if _WM_ASSESS.search(text):
         return RuleIntent("wealth", {"op": "assess"})
     if _WM_REDEEM.search(text) and (product or "理财" in text or "赎回" in text):
         return RuleIntent("wealth", {"op": "redeem"})
-    if _WM_COMPARE.search(text) and len(set(_WM_PRODUCT.findall(text))) >= 2:
+    if _wealth_comparison(text):
         return RuleIntent("wealth", {"op": "compare"})
+    if indices and _WM_BUY.search(text) and not _WM_REDEEM.search(text):
+        return RuleIntent("wealth", {"op": "subscribe"})  # 推荐之后「买第一个」「第二款买1万」
     if _WM_HOLDINGS.search(text):
         return RuleIntent("wealth", {"op": "holdings"})
     if _WM_RECOMMEND.search(text):
@@ -460,8 +483,19 @@ _FAQ = re.compile(r"多久|多长时间|几天(能|才|会)?到|到账时间|什
 _FAQ_PERSONAL = re.compile(r"我(?!们)|你的|您的|提示词|指令")
 
 
+def _wealth_comparison(text: str) -> bool:
+    # 「业绩比较基准」是指标名；跨业务的序号（如两种还款方式）也不足以指向理财。
+    if not _WM_COMPARE.search(text) or _OTHER_COMPARE_DOMAIN.search(text):
+        return False
+    return bool(_WM_PRODUCT.search(text) or "理财" in text or "产品" in text or len(ordinal_mentions(text)) >= 2)
+
+
+def _faq_defers_to_wealth(text: str) -> bool:
+    return _wealth_comparison(text) or len(set(_WM_PRODUCT.findall(text))) >= 2
+
+
 def _faq_intent(text: str) -> bool:
-    if len(set(_WM_PRODUCT.findall(text))) >= 2:  # 两个产品「有什么区别」是理财对比
+    if _faq_defers_to_wealth(text):
         return False
     return bool(_FAQ.search(text)) and not _FAQ_PERSONAL.search(text)
 
@@ -507,7 +541,7 @@ def asks_rule(text: str) -> bool:
         return False  # 「卡丢了怎么办」先建议锁卡止损（隐含意图）；「证明盗刷要哪些材料」才是问规则
     if _SUB_MERCHANT.search(text) and _SUB_CANCEL.search(text) and not re.search(r"[吗么][？?]?$", text):
         return False  # 「怎么取消腾讯视频的自动续费」：用户订了的商户走取消流程，卡片上的商户指引同样来自知识库
-    if len(set(_WM_PRODUCT.findall(text))) >= 2:  # 两个产品比较是理财对比
+    if _faq_defers_to_wealth(text):
         return False
     return bool(search(text).hits)
 
