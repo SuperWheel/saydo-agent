@@ -6,5 +6,6 @@ pm:
   requirement: REQ-0016
   prd: docs/prd/2026-11-29-v0.2.0-REQ-0016.md
   previous_names: []
+  archived: 2026-11-29
 schema: pmspec
 created: 2026-11-29
