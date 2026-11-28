@@ -18,7 +18,7 @@ from ..channels import take_handoff, wecom
 from ..config import get_settings
 from ..core_mock.ledger import is_balanced, ledger_balance
 from ..core_mock.seed import seed
-from ..db import Base, get_db, get_engine, get_read_db, new_session
+from ..db import Base, admit_write, get_db, get_read_db, new_session
 from ..flags import kill_switch_on, set_flag
 from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User, new_session_ver
 from ..money import fmt_yuan
@@ -320,7 +320,7 @@ def wecom_config():
     return wecom_setup.status()
 
 
-@admin.post("/wecom-config")
+@admin.post("/wecom-config", dependencies=[Depends(admit_write)])
 async def wecom_config_save(body: WecomConfigIn):
     """保存后当场按新配置重连（长连接任务在事件循环里，所以这个接口是 async）。"""
     try:
@@ -564,17 +564,16 @@ def reset_payment_agreement(db: Session = Depends(get_db), user_id: int = Depend
 
 
 @dev.post("/seed")
-def reset_seed(request: Request):
+def reset_seed(request: Request, db: Session = Depends(get_db)):
     calendar = request.app.state.calendar
-    with calendar.lock:
-        clock.reset()
-        calendar.checked_day = None
-        today = clock.now().date()
-        engine = get_engine()
-        Base.metadata.drop_all(engine)
-        Base.metadata.create_all(engine)
-        with new_session() as s:
-            seed(s)
+    with calendar.changing():
+        # DDL、索引和种子数据共用一个写事务，WAL 读者在提交前一直看到完整的旧库。
+        conn = db.connection()
+        Base.metadata.drop_all(conn)
+        Base.metadata.create_all(conn)
+        with clock.resetting():
+            today = clock.now().date()
+            seed(db)
         calendar.checked_day = today
     return {"ok": True}
 
@@ -585,11 +584,10 @@ class TravelIn(BaseModel):
 
 
 @dev.post("/time-travel")
-def time_travel(body: TravelIn, request: Request):
+def time_travel(body: TravelIn, request: Request, db: Session = Depends(get_db)):
     calendar = request.app.state.calendar
-    with calendar.lock, new_session() as s:
-        at = clock.travel(timedelta(days=body.days, hours=body.hours))
-        calendar.check_locked(s)  # 新过去的日子里的工资、消费、订阅扣费入账
+    with calendar.changing():
+        at = calendar.advance_locked(db, timedelta(days=body.days, hours=body.hours))
     return {"now": at.isoformat()}
 
 
@@ -636,7 +634,7 @@ def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(ge
     from ..agent import planner
 
     calendar = request.app.state.calendar
-    with calendar.lock:
+    with calendar.changing():
         user_id = current_user_id(request, db)
         delta = timedelta(days=body.days, hours=body.hours)
         if body.to:
@@ -644,8 +642,7 @@ def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(ge
                 delta = max(datetime.fromisoformat(body.to).replace(tzinfo=None) - clock.now(), timedelta(0))
             except ValueError as e:
                 raise HTTPException(400, "时间格式不对") from e
-        at = clock.travel(delta)
-        calendar.check_locked(db)  # 先补新过去的日历流水（工资、订阅扣费），再跑到期任务
+        at = calendar.advance_locked(db, delta)
     events = planner.tick(db, user_id=user_id)
     db.commit()
     return {"now": at.isoformat(), "events": events}

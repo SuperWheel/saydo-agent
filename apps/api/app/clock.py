@@ -5,6 +5,7 @@ DEMO_DATE=2026-11-02：把「今天」整体挪到这一天（时分秒照真实
 """
 
 import os
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -40,3 +41,16 @@ def reset() -> None:
     """回到「今天」：没设 DEMO_DATE 就是真实日期。"""
     global _offset
     _offset = _base()
+
+
+@contextmanager
+def resetting():
+    """重建种子使用初始演示时间，写入失败时恢复原时钟。调用方持有日历锁。"""
+    global _offset
+    before = _offset
+    reset()
+    try:
+        yield
+    except BaseException:
+        _offset = before
+        raise

@@ -380,7 +380,9 @@ def test_handoff_link_brings_request_into_app(client):
     """降权办理链接只能取回一次原话，用户核对发送之前没有待确认动作。"""
     token = turn("给赵磊转100").link.rsplit("/", 1)[1]
     path = f"/api/link/{token}/open"
-    assert client.post(path).json() == {"purpose": "handoff", "text": "给赵磊转100"}
+    opened = client.post(path).json()
+    assert {k: opened[k] for k in ("purpose", "text")} == {"purpose": "handoff", "text": "给赵磊转100"}
+    assert isinstance(opened["user_id"], int)
     assert client.post(path).status_code == 410
     with new_session() as db:
         assert db.scalars(select(PendingAction)).all() == []

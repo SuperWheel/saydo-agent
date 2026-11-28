@@ -128,8 +128,10 @@ onLoginLost(() => {
 async function loadMe() {
   try {
     const r = await api.me({ timeoutMs: ME_TIMEOUT_MS })
-    // 200 但缺 auth_mode / user：不能当成演示模式（会把线上用户带进演示流程），按读取失败处理
-    if (!r || typeof r !== 'object' || !['session', 'demo'].includes(r.auth_mode) || !('user' in r)) {
+    // 先校验再改状态。200 但缺 auth_mode、user 不是 null 也不是带有效 id 的账号（接口契约：{ id, display_name, phone_tail }）：
+    // 不能当成演示模式或已登录（会把线上用户带进演示流程、显示空账号），按读取失败处理
+    const userOk = r?.user === null || (typeof r?.user === 'object' && Number.isInteger(r.user.id) && r.user.id > 0)
+    if (!r || typeof r !== 'object' || !['session', 'demo'].includes(r.auth_mode) || !userOk) {
       throw Object.assign(new Error('登录信息不完整'), { badResponse: true })
     }
     me.value = r.user || null
@@ -290,6 +292,11 @@ async function openLinkPost(token) {
   try {
     r = await api.linkOpen(token)
   } catch (e) {
+    if (e.badResponse) { // 2xx 但正文没读完：令牌可能已经用掉、会话 cookie 可能已经换成链接所属账号，按已兑换处理
+      leaveLinkUrl()
+      await confirmLinkAccount(before, null)
+      return
+    }
     if (e.status === 409 && e.data?.pending) { linkView.value = { state: 'pending', token }; return }
     if (e.status === 410) return linkInvalid()
     if (e.loginRequired) { pendingOpen = token; linkView.value = null; return }
@@ -301,12 +308,23 @@ async function openLinkPost(token) {
     linkView.value = { state: 'result', text: r.reply?.text || '' }
     return
   }
-  await confirmLinkAccount(before, r.text || '')
+  // user_id：链接所属账号。后端 open 响应目前不带这个字段，带了就按它核对
+  await confirmLinkAccount(before, { text: r.text || '', owner: Number.isInteger(r.user_id) ? r.user_id : null })
+}
+
+const LINK_NOTICE = {
+  other: '这条办理链接属于另一个账号，原话没有带入。请用该账号登录后，回到公众号重新获取链接。',
+  unsure: '没能确认这条办理链接属于当前账号，原话没有带入。请回到公众号重新获取链接。',
+  broken: '这条链接的内容没有完整收到，链接只能打开一次。请回到公众号重新获取链接。',
 }
 
 // 办理链接已兑换：服务端把会话 cookie 换成了链接所属账号，界面上的账号和进入凭证可能是别人的。
-// 先确认现在是谁：读不到登录信息就停在出错页，「重试」只重查身份（不再兑换链接），确认之前不回到原来的界面
-async function confirmLinkAccount(before, text) {
+// 先确认现在是谁：读不到登录信息就停在出错页，「重试」只重查身份（不再兑换链接），确认之前不回到原来的界面。
+// handoff：{ text, owner }，兑换响应正文没收到时为 null。原话只带给链接所属账号：
+// - open 响应带了 owner（user_id）：当前账号等于它才带入；
+// - 没带 owner：兑换后第一次身份查询就成功时，cookie 刚由 open 写入，查到的就是链接所属账号；
+//   查询失败、重试过之后，期间可能在别的标签页换了账号，判断不了，不带入
+async function confirmLinkAccount(before, handoff, retried = false) {
   try {
     await loadMe()
   } catch (e) {
@@ -316,21 +334,32 @@ async function confirmLinkAccount(before, text) {
     booting.value = true
     bootRetry = async () => {
       bootError.value = null // 重试期间显示加载页
-      await confirmLinkAccount(before, text)
+      await confirmLinkAccount(before, handoff, true)
     }
     return
   }
   bootRetry = null
   bootError.value = null
   booting.value = false
-  if (!before || me.value?.id !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
-    if (convUserId !== me.value?.id) resetConversation()
-    convUserId = me.value?.id ?? null
+  const now = me.value?.id ?? null
+  if (!before || now !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
+    if (convUserId !== now) resetConversation()
+    convUserId = now
     dropEntry()
   }
-  pendingHandoff.value = text
-  fromHandoff.value = 'link'
   linkView.value = null
+  let notice = ''
+  if (!handoff) notice = LINK_NOTICE.broken
+  else if (handoff.owner !== null ? now !== handoff.owner : retried) notice = handoff.owner !== null ? LINK_NOTICE.other : LINK_NOTICE.unsure
+  else {
+    pendingHandoff.value = handoff.text
+    fromHandoff.value = 'link'
+  }
+  if (notice) {
+    if (showLogin.value) loginNotice.value = notice
+    else if (!entered.value) entryNotice.value = notice
+    else showToast(notice)
+  }
   if (entered.value && !showLogin.value) { armEntryExpiry(); await takeHandoff() }
 }
 

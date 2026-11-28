@@ -3,7 +3,7 @@
 import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from threading import Barrier, Event, Lock
@@ -13,9 +13,10 @@ import pytest
 from sqlalchemy import Engine, event, func, select, update
 from sqlalchemy.exc import OperationalError
 
-from app import calendar, clock
+from app import calendar, clock, db as database, routes
 from app.core_mock.ledger import post
-from app.db import get_engine, get_read_db, new_session
+from app.db import (BUSY_DETAIL, HTTP_WRITE_SLOTS, dispose_engines, get_engine, get_read_db, init_engine,
+                    is_database_locked, new_read_session, new_session)
 from app.models import Account, LimitCounter, PendingAction, User
 from app.tools import REGISTRY
 
@@ -54,6 +55,8 @@ def test_boot_reads_during_three_second_write(tmp_path, monkeypatch):
         user_id = sign_in(client)["user"]["id"]
         assert user_id != 1
         enter(client)
+        with new_read_session() as reader:
+            assert reader.connection().exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
         accounts = client.get("/api/accounts").json()
         assert accounts
         locked = Event()
@@ -118,6 +121,100 @@ def test_me_reads_when_all_write_connections_are_busy(client):
         assert all(writer.result().status_code == 200 for writer in writers)
 
 
+def test_boot_reads_stay_responsive_with_48_blocked_writers(client):
+    count = 48  # 超过默认线程数 40
+    slots = client.app.state.write_slots
+    start_together = Barrier(count)
+
+    def write():
+        start_together.wait(timeout=5)
+        start = monotonic()
+        response = client.post("/api/auth/entry-face", json={"value": "face-ok:entry"})
+        return response, monotonic() - start
+
+    with ThreadPoolExecutor(max_workers=count) as pool, write_lock():
+        writers = [pool.submit(write) for _ in range(count)]
+        until = monotonic() + 3
+        while client.portal.call(slots.statistics).tasks_waiting != count - HTTP_WRITE_SLOTS:
+            assert monotonic() < until, "未观察到所有写请求进入准入队列"
+            sleep(0.01)
+        for path in ("/api/me", "/api/health"):
+            start = monotonic()
+            assert client.get(path).status_code == 200
+            assert monotonic() - start < 1
+        for writer in writers:
+            response, elapsed = writer.result(timeout=7)
+            assert response.status_code == 503 and response.json() == {"detail": BUSY_DETAIL}
+            assert 4.8 <= elapsed < 6.5
+    assert client.post("/api/auth/entry-face", json={"value": "face-ok:entry"}).status_code == 200
+
+
+def test_write_queue_and_sqlite_lock_share_deadline(client, monkeypatch):
+    monkeypatch.setattr(database, "WRITE_TIMEOUT", 2)
+    slots = client.app.state.write_slots
+    borrowers = [object() for _ in range(HTTP_WRITE_SLOTS)]
+    with ThreadPoolExecutor(max_workers=1) as pool, write_lock():
+        with ExitStack() as held:
+            for borrower in borrowers:
+                client.portal.call(slots.acquire_on_behalf_of, borrower)
+                held.callback(client.portal.call, slots.release_on_behalf_of, borrower)
+            start = monotonic()
+            writer = pool.submit(client.post, "/api/auth/entry-face", json={"value": "face-ok:entry"})
+            while not client.portal.call(slots.statistics).tasks_waiting:
+                assert monotonic() - start < 1
+                sleep(0.01)
+            sleep(1)
+        response = writer.result(timeout=3)
+        assert response.status_code == 503 and response.json() == {"detail": BUSY_DETAIL}
+        assert 1.9 <= monotonic() - start < 2.7
+
+
+def test_full_write_pool_returns_busy_without_checkout_wait(client):
+    engine = get_engine()
+    with ExitStack() as held:
+        for _ in range(15):
+            held.enter_context(engine.connect())
+        start = monotonic()
+        response = client.post("/api/auth/entry-face", json={"value": "face-ok:entry"})
+        assert monotonic() - start < 1
+        assert response.status_code == 503 and response.json() == {"detail": BUSY_DETAIL}
+
+
+def test_shared_memory_table_lock_returns_503(tmp_path, monkeypatch):
+    with _make_client(tmp_path, monkeypatch, llm=False, database_url="sqlite:///:memory:") as client:
+        with new_session() as holder:
+            holder.execute(update(User).values(name="尚未提交"))
+            with new_read_session() as reader, pytest.raises(OperationalError) as error:
+                reader.get(User, 1)
+            assert error.value.orig.sqlite_errorcode == sqlite3.SQLITE_LOCKED_SHAREDCACHE
+            response = client.get("/api/me")
+            assert response.status_code == 503 and response.json() == {"detail": BUSY_DETAIL}
+        assert client.get("/api/me").status_code == 200
+
+
+@pytest.mark.parametrize("code,busy", [(sqlite3.SQLITE_BUSY, True), (sqlite3.SQLITE_BUSY_SNAPSHOT, True),
+                                      (sqlite3.SQLITE_LOCKED, True), (sqlite3.SQLITE_ERROR, False)])
+def test_sqlite_busy_uses_primary_error_code(code, busy):
+    error = sqlite3.OperationalError("测试错误")
+    error.sqlite_errorcode = code
+    assert is_database_locked(OperationalError("", (), error)) is busy
+
+
+def test_dispose_engines_closes_both_pools(tmp_path):
+    writer = init_engine(f"sqlite:///{tmp_path / 'dispose.db'}")
+    closed = []
+    try:
+        with writer.connect(), new_read_session() as reader:
+            reader.connection()
+            for engine in (writer, reader.get_bind()):
+                event.listen(engine, "close", lambda conn, record: closed.append(conn))
+    finally:
+        dispose_engines()
+    assert len(set(closed)) == 2
+    dispose_engines()
+    assert len(closed) == 2
+
+
 def test_cross_day_boot_reads_return_while_ledger_requests_wait(client, monkeypatch):
     started, release = Event(), Event()
     checks = []
@@ -163,6 +260,60 @@ def test_clock_routes_update_calendar_cache(client, path):
         assert starts == ["BEGIN"]
 
 
+@pytest.mark.parametrize("path", ["/dev/time-travel", "/dev/fast-forward"])
+@pytest.mark.parametrize("failure", ["write_lock", "catch_up"])
+def test_failed_relative_travel_preserves_clock_for_retry(client, monkeypatch, path, failure):
+    calendar_state = client.app.state.calendar
+    before = clock.now()
+
+    def fail_after_begin(db, target_day):
+        assert db.in_transaction()
+        assert clock.now() == before and target_day == (before + timedelta(days=1)).date()
+        raise_lock_timeout()
+
+    with ExitStack() as stack:
+        if failure == "write_lock":
+            monkeypatch.setattr(database, "WRITE_TIMEOUT", 0.1)
+            stack.enter_context(write_lock())
+        else:
+            stack.enter_context(monkeypatch.context()).setattr(calendar, "catch_up", fail_after_begin)
+        assert client.post(path, json={"days": 1}).status_code == 503
+    assert clock.now() == before and calendar_state.checked_day == before.date()
+    assert client.post(path, json={"days": 1}).status_code == 200
+    assert clock.now() == before + timedelta(days=1) and calendar_state.checked_day == clock.now().date()
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["commit", "rollback"])
+def test_seed_rebuild_is_atomic_for_boot_reads(client, monkeypatch, fail):
+    started, release = Event(), Event()
+    original_seed = routes.seed
+    with new_session() as db:
+        db.get(User, 1).name = "重建前的用户"
+        db.commit()
+
+    def pause_before_inserts(db):
+        assert db.scalar(select(User.id)) is None
+        started.set()
+        assert release.wait(5)
+        if fail:
+            raise_lock_timeout()
+        original_seed(db)
+
+    monkeypatch.setattr(routes, "seed", pause_before_inserts)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        rebuild = pool.submit(client.post, "/dev/seed")
+        try:
+            assert started.wait(3)
+            start = monotonic()
+            assert client.get("/api/me").json()["user"]["display_name"] == "重建前的用户"
+            assert client.get("/api/health").status_code == 200
+            assert monotonic() - start < 1
+        finally:
+            release.set()
+        assert rebuild.result().status_code == (503 if fail else 200)
+    assert client.get("/api/me").json()["user"]["display_name"] == ("重建前的用户" if fail else "李明")
+
+
 def test_lock_timeout_returns_503(client):
     with write_lock():
         start = monotonic()
@@ -191,7 +342,9 @@ def test_calendar_retries_after_lock_timeout(client, monkeypatch):
 
 
 def raise_lock_timeout(*args, **kwargs):
-    raise OperationalError("BEGIN IMMEDIATE", (), sqlite3.OperationalError("database is locked"))
+    error = sqlite3.OperationalError("database is locked")
+    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    raise OperationalError("BEGIN IMMEDIATE", (), error)
 
 
 def test_due_plan_resumes_after_tool_lock_timeout(client, monkeypatch):

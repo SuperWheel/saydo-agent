@@ -145,48 +145,129 @@ test.describe('启动加载页', () => {
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
   })
 
-  test('i 账号 A 打开账号 B 的办理链接、兑换后 /api/me 返回 503：只重试身份查询，确认是 B 后重新过人脸并带入原话', async ({ page }) => {
-    const A = { id: 101, display_name: '甲用户', phone_tail: '1111' }
-    const B = { id: 102, display_name: '乙用户', phone_tail: '2222' }
-    let who = A
-    let failNext = false
-    let opens = 0
-    let meCalls = 0
+  // 办理链接换号：A 已登录过人脸，从公众号打开 B 的办理链接。open 消费令牌并把会话 cookie 换成 B
+  const A = { id: 101, display_name: '甲用户', phone_tail: '1111' }
+  const B = { id: 102, display_name: '乙用户', phone_tail: '2222' }
+  const C = { id: 103, display_name: '丙用户', phone_tail: '3333' }
+  const TEXT = '给我妈转500，备注生活费'
+  async function openLinkAsA(page, { openBody, failAfterOpen = true }) {
+    const st = { who: A, failNext: false, opens: 0, meCalls: 0 }
     await page.route('**/api/me', (route) => {
-      meCalls += 1
-      if (failNext) { failNext = false; return json(route, { detail: '服务繁忙，请稍后重试' }, 503) }
-      return json(route, { user: who, auth_mode: 'session' })
+      st.meCalls += 1
+      if (st.failNext) { st.failNext = false; return json(route, { detail: '服务繁忙，请稍后重试' }, 503) }
+      return json(route, { user: st.who, auth_mode: 'session' })
     })
     await page.route('**/api/link/xyz', (route) => json(route, { purpose: 'handoff', status: 'ok', needs_login: false }))
     await page.route('**/api/link/xyz/open', (route) => {
-      opens += 1
-      who = B // 服务端消费令牌，把会话 cookie 换成链接所属的 B
-      failNext = true // 紧接着的 /api/me 返回 503
-      return json(route, { purpose: 'handoff', text: '给我妈转500，备注生活费' })
+      st.opens += 1
+      st.who = B // 服务端消费令牌，把会话 cookie 换成链接所属的 B
+      st.failNext = failAfterOpen // 紧接着的 /api/me 返回 503
+      return route.fulfill({ status: 200, headers: { 'content-type': 'application/json' }, body: openBody })
     })
-    // 先以 A 登录并过人脸，进入聊天页
     await page.goto('/')
     await passEntryFace(page)
     await expect(page.getByTestId('account-name')).toHaveText('甲用户')
-
-    // 从公众号点开 B 的办理链接（新开页面，进入凭证还在本标签页）
-    await page.goto('/l/xyz')
+    await page.goto('/l/xyz') // 新开页面，A 的进入凭证还在本标签页
+    return st
+  }
+  // 兑换后身份查询失败：停在出错页，不显示 A 的任何界面
+  async function expectIsolated(page, st) {
     const error = page.getByTestId('boot-error')
     await expect(error).toContainText('服务繁忙，请稍后重试。')
-    expect(opens).toBe(1)
-    await expect(page.getByTestId('account-name')).toHaveCount(0) // 不显示 A 的聊天界面
+    expect(st.opens).toBe(1)
+    await expect(page.getByTestId('account-name')).toHaveCount(0)
     await expect(page.getByText('你好，我是言行')).toHaveCount(0)
     await expect(page.getByPlaceholder(/说点什么/)).toHaveCount(0)
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
     await expect(page).toHaveURL(/\/$/) // 链接已兑换，地址改回首页
+    return error
+  }
 
-    const callsBefore = meCalls
+  test('i 账号 A 打开账号 B 的办理链接、兑换后 /api/me 返回 503：只重试身份查询，确认是链接所属的 B 后重新过人脸并带入原话', async ({ page }) => {
+    const st = await openLinkAsA(page, { openBody: JSON.stringify({ purpose: 'handoff', text: TEXT, user_id: B.id }) })
+    const error = await expectIsolated(page, st)
+    const callsBefore = st.meCalls
     await error.getByRole('button', { name: '重试' }).click()
     await expect(page.getByTestId('entry-face')).toContainText('来自公众号或企业微信的请求：验证后自动带入，核对后再发送')
-    expect(meCalls).toBe(callsBefore + 1)
+    expect(st.meCalls).toBe(callsBefore + 1)
     await passEntryFace(page)
     await expect(page.getByTestId('account-name')).toHaveText('乙用户')
-    await expect(page.getByPlaceholder(/说点什么/)).toHaveValue('给我妈转500，备注生活费')
-    expect(opens).toBe(1)
+    await expect(page.getByPlaceholder(/说点什么/)).toHaveValue(TEXT)
+    expect(st.opens).toBe(1)
+  })
+
+  test('j 兑换后身份查询失败、期间在别的标签页登录了 C：重试后是 C，不带入 B 的原话并说明原因', async ({ page }) => {
+    const st = await openLinkAsA(page, { openBody: JSON.stringify({ purpose: 'handoff', text: TEXT, user_id: B.id }) })
+    const error = await expectIsolated(page, st)
+    st.who = C
+    await error.getByRole('button', { name: '重试' }).click()
+    const face = page.getByTestId('entry-face')
+    await expect(face).toContainText('这条办理链接属于另一个账号，原话没有带入。')
+    await expect(face).not.toContainText('来自公众号或企业微信的请求')
+    await passEntryFace(page)
+    await expect(page.getByTestId('account-name')).toHaveText('丙用户')
+    await expect(page.getByPlaceholder(/说点什么/)).toHaveValue('')
+    await expect(page.getByTestId('handoff-tip')).toHaveCount(0)
+    expect(st.opens).toBe(1)
+  })
+
+  test('k 兑换响应没有 user_id 且身份查询重试过：判断不了链接所属账号，不带入原话', async ({ page }) => {
+    const st = await openLinkAsA(page, { openBody: JSON.stringify({ purpose: 'handoff', text: TEXT }) })
+    const error = await expectIsolated(page, st)
+    await error.getByRole('button', { name: '重试' }).click()
+    await expect(page.getByTestId('entry-face')).toContainText('没能确认这条办理链接属于当前账号，原话没有带入。')
+    await passEntryFace(page)
+    await expect(page.getByTestId('account-name')).toHaveText('乙用户')
+    await expect(page.getByPlaceholder(/说点什么/)).toHaveValue('')
+    expect(st.opens).toBe(1)
+  })
+
+  test('l 兑换接口返回 200 但正文截断：按已兑换处理，重查身份后是 B，清掉 A 的界面重新过人脸，不再兑换', async ({ page }) => {
+    const st = await openLinkAsA(page, { openBody: '{"purpose": "handoff", "te', failAfterOpen: false })
+    const face = page.getByTestId('entry-face')
+    await expect(face).toContainText('这条链接的内容没有完整收到，链接只能打开一次。')
+    await expect(page.getByTestId('link-landing')).toHaveCount(0)
+    await expect(page).toHaveURL(/\/$/)
+    await passEntryFace(page)
+    await expect(page.getByTestId('account-name')).toHaveText('乙用户')
+    await expect(page.getByPlaceholder(/说点什么/)).toHaveValue('')
+    expect(st.opens).toBe(1)
+  })
+
+  test('m /api/me 返回 session 模式但 user 是空对象：显示「重试」，不当成已登录', async ({ page }) => {
+    await page.route('**/api/me', (route) => json(route, { auth_mode: 'session', user: {} }))
+    await page.goto('/')
+    await expect(page.getByTestId('boot-error')).toContainText('暂时连不上服务。请稍后重试。')
+    await expect(page.getByTestId('entry-face')).toHaveCount(0)
+    await expect(page.getByTestId('login-phone')).toHaveCount(0)
+  })
+})
+
+test.describe('只需确认成功的接口', () => {
+  test.use({ enter: false })
+  const truncated = (route) => route.fulfill({ status: 200, headers: { 'content-type': 'application/json' }, body: '{"ok": tr' })
+
+  test('n 退出登录返回 200 但正文截断：照常回到登录页', async ({ page }) => {
+    await page.route('**/api/me', (route) => json(route, { user: { id: 101, display_name: '甲用户', phone_tail: '1111' }, auth_mode: 'session' }))
+    await page.route('**/api/auth/logout', truncated)
+    await page.goto('/')
+    await passEntryFace(page)
+    await page.getByRole('button', { name: '设置' }).click()
+    const sheet = page.locator('.van-popup').filter({ hasText: '重置我的演示数据' })
+    await sheet.getByRole('button', { name: '退出登录' }).click()
+    await expect(page.getByTestId('login-phone')).toBeVisible()
+    await expect(page.getByText('退出登录没有完成')).toHaveCount(0)
+  })
+
+  test('o 重置本人演示数据返回 200 但正文截断：提示已恢复，不提示失败', async ({ page }) => {
+    await page.route('**/api/me/reset', truncated)
+    await page.goto('/')
+    await passEntryFace(page)
+    await page.getByRole('button', { name: '设置' }).click()
+    const sheet = page.locator('.van-popup').filter({ hasText: '重置我的演示数据' })
+    await sheet.getByRole('button', { name: '重置我的演示数据' }).click()
+    await page.getByRole('dialog').filter({ hasText: '登录状态和公众号绑定会保留' }).getByRole('button', { name: '确认重置' }).click()
+    await expect(page.getByText('你的演示数据已恢复为初始状态')).toBeVisible()
+    await expect(page.getByText('重置没有完成')).toHaveCount(0)
   })
 })

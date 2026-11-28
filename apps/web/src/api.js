@@ -34,26 +34,30 @@ export function onLoginLost(fn) { loginLost = fn }
 
 // 读响应正文。成功响应（2xx）的正文读不完（断网）或不是 JSON 时抛错（err.badResponse = true，没有 status），
 // 不能当成空对象往下走；正文为空（如 204）仍返回 {}。错误响应（非 2xx）的正文不是 JSON（网关的 HTML 错误页）时返回 {}，
-// 由下面按 HTTP 状态处理
-async function readBody(res) {
+// 由下面按 HTTP 状态处理。
+// bodyOptional：只看是否成功、不用成功正文的接口（退出登录、重置、运营后台的解除和开关）。2xx 响应头到了就说明服务端已经做完，
+// 正文坏了也按成功返回 {}，不能让界面提示失败、留在旧状态
+async function readBody(res, bodyOptional) {
+  const bad = (msg, cause) => {
+    if (!res.ok || bodyOptional) return {}
+    throw Object.assign(new Error(msg), { badResponse: true, cause })
+  }
   let text
   try {
     text = await res.text()
   } catch (e) {
-    if (!res.ok) return {}
-    throw Object.assign(new Error('响应没有读完整'), { badResponse: true, cause: e })
+    return bad('响应没有读完整', e)
   }
   if (!text) return {}
   try {
     return JSON.parse(text)
   } catch (e) {
-    if (!res.ok) return {}
-    throw Object.assign(new Error('响应格式不对'), { badResponse: true, cause: e })
+    return bad('响应格式不对', e)
   }
 }
 
 // timeoutMs：可选，到时间还没拿到响应就中断请求，抛出 err.timeout = true（status 0）。不传时和原来一样一直等
-async function request(method, url, body, { timeoutMs } = {}) {
+async function request(method, url, body, { timeoutMs, bodyOptional } = {}) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' }
   if ((url.startsWith('/admin') || url.startsWith('/dev')) && adminPassword.get()) headers['X-Admin-Password'] = adminPassword.get()
   if (url.startsWith('/api') && entryPass.token()) headers['X-Entry-Token'] = entryPass.token()
@@ -62,7 +66,7 @@ async function request(method, url, body, { timeoutMs } = {}) {
   let res, data
   try {
     res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl?.signal })
-    data = await readBody(res)
+    data = await readBody(res, bodyOptional)
     if (ctrl?.signal.aborted) throw new Error('aborted') // 响应头到了、正文读到一半超时：同样按超时处理
   } catch (e) {
     if (ctrl?.signal.aborted) throw Object.assign(new Error('请求超时'), { status: 0, timeout: true })
@@ -89,22 +93,23 @@ async function request(method, url, body, { timeoutMs } = {}) {
 }
 
 const get = (url, opts) => request('GET', url, undefined, opts)
-const post = (url, body = {}) => request('POST', url, body)
+const post = (url, body = {}, opts) => request('POST', url, body, opts)
+const OK_ONLY = { bodyOptional: true } // 见 readBody：不用成功正文的接口
 
 // 演示用 /dev 接口：设了运营后台口令时要带口令。收到 401 先让用户输口令（由 App.vue 注册已有的口令弹窗），
 // 输完重试一次；用户取消或重试仍被拒，就抛错，调用方按失败处理，不会当成成功
 let askAdminPassword = async () => false
 export function onAdminPasswordNeeded(fn) { askAdminPassword = fn }
 const needAdmin = (msg) => Object.assign(new Error(msg), { status: 401 })
-async function devPost(url, body) {
+async function devPost(url, body, opts) {
   try {
-    return await post(url, body)
+    return await post(url, body, opts)
   } catch (e) {
     if (e.status !== 401 || e.loginRequired) throw e // 未登录的 401 交给回登录页，不当成口令错误
   }
   if (!(await askAdminPassword())) throw needAdmin('需要运营后台口令，操作未执行')
   try {
-    return await post(url, body)
+    return await post(url, body, opts)
   } catch (e) {
     if (e.status === 401 && !e.loginRequired) throw needAdmin('运营后台口令不对，操作未执行')
     throw e
@@ -119,11 +124,11 @@ export const api = {
   me: (opts) => get('/api/me', opts), // 启动时传 { timeoutMs }
   authSms: (phone) => post('/api/auth/sms', { phone }),
   login: (phone, code) => post('/api/auth/login', { phone, code }),
-  logout: () => post('/api/auth/logout'),
-  resetMine: () => post('/api/me/reset'),
+  logout: () => post('/api/auth/logout', {}, OK_ONLY),
+  resetMine: () => post('/api/me/reset', {}, OK_ONLY),
   // 公众号 / 企业微信发来的一次性链接 /l/<token>：GET 只查看不消耗，POST 才消耗
   linkInfo: (token) => get(`/api/link/${enc(token)}`),
-  linkBind: (token) => post(`/api/link/${enc(token)}/bind`),
+  linkBind: (token) => post(`/api/link/${enc(token)}/bind`, {}, OK_ONLY), // 已消费令牌；正文里的 display_name 缺了就用本页账号名
   linkOpen: (token) => post(`/api/link/${enc(token)}/open`),
   entryFace: () => post('/api/auth/entry-face', { value: 'face-ok:entry' }), // 模拟活体检测通过
   billTxns: (params) => get(`/api/bill/txns?${new URLSearchParams(params)}`),
@@ -140,12 +145,12 @@ export const api = {
   verifyAudit: () => post('/admin/audit/verify'),
   traces: (limit = 30) => get(`/admin/traces?limit=${limit}`),
   riskEvents: () => get('/admin/risk-events'),
-  releaseTrip: (tripId, note) => post(`/admin/breaker/trips/${tripId}/release`, { operator: '运营后台', note }),
+  releaseTrip: (tripId, note) => post(`/admin/breaker/trips/${tripId}/release`, { operator: '运营后台', note }, OK_ONLY),
   breakerSupport: (tripId) => get(`/api/breaker/trips/${encodeURIComponent(tripId)}/support`),
   breakerReview: (tripId, body) => post(`/api/breaker/trips/${encodeURIComponent(tripId)}/support`, body),
-  resetCircuit: (tool) => post(`/admin/breaker/circuits/${encodeURIComponent(tool)}/reset`, { operator: '运营后台' }),
-  killSwitch: (enabled, reason) => post('/admin/kill-switch', { enabled, reason }),
-  reset: () => devPost('/dev/seed'),
+  resetCircuit: (tool) => post(`/admin/breaker/circuits/${encodeURIComponent(tool)}/reset`, { operator: '运营后台' }, OK_ONLY),
+  killSwitch: (enabled, reason) => post('/admin/kill-switch', { enabled, reason }, OK_ONLY),
+  reset: () => devPost('/dev/seed', {}, OK_ONLY),
   aaPay: (shareId) => devPost(`/dev/aa/shares/${shareId}/pay`),
   potTxns: (potId) => get(`/api/pots/${encodeURIComponent(potId)}/txns`),
   planSync: (sessionId) => post('/api/plans/sync', { session_id: sessionId }),

@@ -13,7 +13,7 @@ from sqlalchemy import event
 
 from app import clock, config
 from app.core_mock import seed
-from app.db import Base, init_engine, new_session
+from app.db import Base, dispose_engines, init_engine, new_session
 from app.routes import public
 
 
@@ -28,7 +28,7 @@ def main():
             try:
                 measure(engine)
             finally:
-                engine.dispose()
+                dispose_engines()
                 config.get_settings.cache_clear()
 
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,14 +10,14 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from starlette.concurrency import run_in_threadpool
 
 from .calendar import Calendar
 from .channels import wechat_mp, wecom
 from .config import get_settings
 from .core_mock.seed import seed
-from .db import Base, init_engine, is_database_locked, new_session
+from .db import BUSY_DETAIL, Base, dispose_engines, init_engine, is_database_locked, new_session, write_wait_budget
 from .knowledge import warm_embeddings
 from .routes import admin, api, dev, entry_api, public, read_api
 from .routes.link import router as link_router
@@ -55,29 +56,32 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         engine = init_engine(get_settings().database_url)
-        if _schema_outdated(engine):
-            logging.getLogger("saydo").warning("演示库结构是旧版本的，按种子数据重建（等同「重置演示数据」）")
-            Base.metadata.drop_all(engine)
-        Base.metadata.create_all(engine)
-        with new_session() as db:
-            seed(db)
-        await run_in_threadpool(calendar.check)
-        await wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
-        warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
         try:
+            if _schema_outdated(engine):
+                logging.getLogger("saydo").warning("演示库结构是旧版本的，按种子数据重建（等同「重置演示数据」）")
+                Base.metadata.drop_all(engine)
+            Base.metadata.create_all(engine)
+            with new_session() as db:
+                seed(db)
+            await run_in_threadpool(calendar.check)
+            await wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
+            warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
             yield
         finally:
             if calendar.task is not None:
                 await asyncio.gather(calendar.task, return_exceptions=True)
             await wecom.shutdown()
+            dispose_engines()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
     app.state.calendar = calendar
 
+    @app.exception_handler(sqlite3.OperationalError)
+    @app.exception_handler(PoolTimeout)
     @app.exception_handler(OperationalError)
-    async def _operational_error(request: Request, exc: OperationalError):
-        if is_database_locked(exc):
-            return JSONResponse(status_code=503, content={"detail": "服务繁忙，请稍后重试"})
+    async def _operational_error(request: Request, exc: Exception):
+        if isinstance(exc, PoolTimeout) or is_database_locked(exc):
+            return JSONResponse(status_code=503, content={"detail": BUSY_DETAIL})
         raise exc
 
     @app.exception_handler(RequestValidationError)
@@ -92,11 +96,12 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
-        # 微信验签前不碰库；改时钟的接口自行补账。其他请求触发检查，依赖账本的路由才等待。
-        if not request.url.path.startswith("/wx/") and request.url.path not in (
-                "/dev/time-travel", "/dev/fast-forward", "/dev/seed"):
-            request.state.calendar_task = calendar.start_if_due()
-        return await call_next(request)
+        with write_wait_budget():
+            # 微信验签前不碰库；改时钟的接口自行补账。其他请求触发检查，依赖账本的路由才等待。
+            if not request.url.path.startswith("/wx/") and request.url.path not in (
+                    "/dev/time-travel", "/dev/fast-forward", "/dev/seed"):
+                request.state.calendar_task = calendar.start_if_due()
+            return await call_next(request)
 
     app.include_router(public)
     app.include_router(link_router)

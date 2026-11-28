@@ -239,7 +239,9 @@ def test_write_is_downgraded_to_one_time_handoff(mp):
         result = db.scalars(select(OneTimeLink).where(OneTimeLink.purpose == "result")).one()
         assert article["Url"] in result.payload["text"]
     path = f"/api/link/{token}/open"
-    assert mp.post(path).json() == {"purpose": "handoff", "text": request}
+    opened = mp.post(path).json()
+    assert {k: opened[k] for k in ("purpose", "text")} == {"purpose": "handoff", "text": request}
+    assert isinstance(opened["user_id"], int)
     assert mp.post(path).status_code == 410
 
 

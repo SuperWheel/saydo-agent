@@ -2,16 +2,17 @@
 
 import asyncio
 import logging
-from datetime import date
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
 from threading import Lock
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from . import clock
 from .core_mock.seed import catch_up
-from .db import new_session
+from .db import BUSY_DETAIL, new_session, remaining_write_wait
 
 
 class Calendar:
@@ -21,15 +22,29 @@ class Calendar:
         # 工作线程先拿日历锁，再开写事务，避免快进与自然跨日重复补同一天。
         self.lock = Lock()
 
-    def check_locked(self, db: Session) -> None:
-        today = clock.now().date()
+    @contextmanager
+    def changing(self):
+        if not self.lock.acquire(timeout=remaining_write_wait()):
+            raise HTTPException(503, BUSY_DETAIL)
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    def check_locked(self, db: Session, today: date) -> None:
         if self.checked_day != today:
             catch_up(db, today)
             self.checked_day = today
 
     def check(self) -> None:
-        with self.lock, new_session() as db:
-            self.check_locked(db)
+        with self.changing(), new_session() as db:
+            self.check_locked(db, clock.now().date())
+
+    def advance_locked(self, db: Session, delta: timedelta) -> datetime:
+        # 先拿写锁，按目标日期补账成功后才发布全局偏移。失败时同一增量可以直接重试。
+        db.connection()
+        self.check_locked(db, (clock.now() + delta).date())
+        return clock.travel(delta)
 
     def start_if_due(self) -> asyncio.Task | None:
         # 只在事件循环中创建任务。同一日期的并发请求复用正在运行的任务。

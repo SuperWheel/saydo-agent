@@ -256,10 +256,11 @@ def _seed_posts(db: Session, account: Account, events: list[dict], *, skip_unfun
 
 def seed(db: Session) -> None:
     # create_all 只在建表时创建索引，已有数据库在启动时补齐。
-    with db.get_bind().begin() as conn:
-        for index in _RESET_INDEXES:
-            index.create(conn, checkfirst=True)
+    conn = db.connection()
+    for index in _RESET_INDEXES:
+        index.create(conn, checkfirst=True)
     if db.scalar(select(User.id).limit(1)) is not None:
+        db.commit()  # 已有库也要保存补建的索引
         return
     seed_global(db)
     db.add(User(id=1, name="李明", phone_masked="138****6688"))

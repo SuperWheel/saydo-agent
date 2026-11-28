@@ -3,13 +3,13 @@
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
-from app import clock
+from app import calendar, clock
 from app.auth import links, session
 from app.channels import im_turn
 from app.db import new_session
@@ -54,6 +54,32 @@ def test_bind_survives_prefetch_and_only_stores_hash(client):
         assert event.payload == {"channel": "wechat_mp", "user_id": 1, "rebound": False}
 
 
+def test_bind_and_open_consume_once_while_calendar_is_paused(client, monkeypatch):
+    clock.travel(timedelta(days=1))
+    bind = issue("bind", external_id="o_calendar")
+    handoff = issue("handoff", user_id=1, payload={"text": "查看余额"})
+    started, release = Event(), Event()
+    catch_up = calendar.catch_up
+
+    def paused(db, today):
+        started.set()
+        assert release.wait(5)
+        return catch_up(db, today)
+
+    monkeypatch.setattr(calendar, "catch_up", paused)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ledger = pool.submit(client.get, "/api/accounts")
+        try:
+            assert started.wait(2)
+            for path in (f"/api/link/{bind}/bind", f"/api/link/{handoff}/open"):
+                assert client.post(path).status_code == 200
+                assert_gone(client.post(path))
+            assert not ledger.done()
+        finally:
+            release.set()
+        assert ledger.result().status_code == 200
+
+
 def test_expired_bind_does_not_create_binding(client):
     token = issue("bind", external_id="o_expired")
     clock.travel(timedelta(minutes=11))
@@ -95,7 +121,7 @@ def test_handoff_logs_in_bound_user_once(client):
     token = issue("handoff", user_id=2, payload={"text": "给我妈转500"})
     path = f"/api/link/{token}/open"
     response = client.post(path)
-    assert response.json() == {"purpose": "handoff", "text": "给我妈转500"}
+    assert response.json() == {"purpose": "handoff", "text": "给我妈转500", "user_id": 2}
     assert session.decode(response.cookies["saydo_session"])["uid"] == 2
     client.cookies.clear()
     assert_gone(client.post(path))

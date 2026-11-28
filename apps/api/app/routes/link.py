@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from . import current_user_id
 from .. import audit, netinfo
 from ..auth import links, session
-from ..calendar import wait_for_calendar
 from ..channels import bind
 from ..config import get_settings
 from ..db import get_db, get_read_db
@@ -44,7 +43,7 @@ def inspect_link(token: str, request: Request, db: Session = Depends(get_read_db
     return {"purpose": purpose, "status": links.status(link), "needs_login": needs_login}
 
 
-@router.post("/link/{token}/bind", dependencies=[Depends(same_origin), Depends(wait_for_calendar)])
+@router.post("/link/{token}/bind", dependencies=[Depends(same_origin)])
 def bind_link(token: str, user_id: int = Depends(current_user_id), db: Session = Depends(get_db)):
     try:
         link = links.consume(db, token, "bind")
@@ -66,7 +65,7 @@ def bind_link(token: str, user_id: int = Depends(current_user_id), db: Session =
     return {"ok": True, "display_name": getattr(user, "display_name", None) or user.name}
 
 
-@router.post("/link/{token}/open", dependencies=[Depends(same_origin), Depends(wait_for_calendar)])
+@router.post("/link/{token}/open", dependencies=[Depends(same_origin)])
 def open_link(token: str, response: Response, db: Session = Depends(get_db)):
     link = links.find(db, token)
     state = "pending" if link is None and links.reserved(token) else links.status(link)
@@ -90,7 +89,8 @@ def open_link(token: str, response: Response, db: Session = Depends(get_db)):
         if user is None:
             raise HTTPException(410, GONE)
         session.issue(response, link.user_id, getattr(user, "session_ver", 0))
-        result = {"purpose": "handoff", "text": text}
+        # user_id：链接所属账号（cookie 已换成它），前端据此只把原话带给这个账号
+        result = {"purpose": "handoff", "text": text, "user_id": link.user_id}
     else:
         result = {"purpose": "result", "reply": {"text": text}}
     db.commit()
