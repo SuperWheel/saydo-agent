@@ -49,7 +49,7 @@ install_dependencies() {
     log '安装 Debian 基础软件包。'
     apt-get update
     apt-get install -y ca-certificates curl gnupg debian-keyring debian-archive-keyring \
-        apt-transport-https git python3 python3-venv sqlite3 rsync
+        apt-transport-https git python3 python3-venv sqlite3 rsync procps
 
     if [[ ! -x /usr/local/bin/uv ]]; then
         log "安装 uv $UV_VERSION。"
@@ -62,37 +62,56 @@ install_dependencies() {
     fi
 }
 
+# 权限划分：发布目录（代码、deploy/、前端产物）归 root，只有 root 能改；root 之后会执行的
+# install.sh 和单元模板因此不受服务用户影响。saydo 是运行用户，只拥有数据目录；saydo-build
+# 是构建用户，只拥有 /var/lib/saydo-build（虚拟环境、缓存、前端构建副本），运行用户改不了自己的依赖。
 prepare_directories() {
-    if ! id saydo >/dev/null 2>&1; then
-        useradd --system --user-group --home-dir /var/lib/saydo --shell /usr/sbin/nologin saydo
-    fi
-    install -d -m 0750 -o saydo -g saydo /var/lib/saydo
-    chown -R --no-dereference saydo:saydo "$SAYDO_ROOT"
-    chmod a+x "$SAYDO_ROOT" "$SAYDO_ROOT/apps" "$WEB_DIR"
+    local user home
+    for user in saydo saydo-build; do
+        home=/var/lib/$user
+        if ! id "$user" >/dev/null 2>&1; then
+            useradd --system --user-group --home-dir "$home" --shell /usr/sbin/nologin "$user"
+        fi
+        install -d -m 0755 -o "$user" -g "$user" "$home"
+    done
+
+    # 旧版本把整个发布目录交给了 saydo，这里收回；数据目录跳过，不打断正在运行的服务。
+    find "$SAYDO_ROOT" -path "$DATA_DIR" -prune -o -exec chown -h root:root {} +
+    find "$SAYDO_ROOT" -path "$DATA_DIR" -prune -o ! -type l -exec chmod go-w,go+rX {} +
     install -d -m 0750 -o saydo -g saydo "$DATA_DIR"
     install -d -m 0700 -o root -g root "$ENV_DIR"
 }
 
+as_build_user() {
+    runuser -u saydo-build -- env HOME=/var/lib/saydo-build "$@"
+}
+
 build_apps() {
-    log '按锁文件安装后端依赖。'
-    (
-        cd "$API_DIR"
-        runuser -u saydo -- env UV_CACHE_DIR=/var/lib/saydo/.cache/uv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
-            /usr/local/bin/uv sync --frozen --no-dev --python /usr/bin/python3
-    )
+    log '按锁文件安装后端依赖（构建用户 saydo-build，虚拟环境在 /var/lib/saydo-build/venv）。'
+    as_build_user UV_CACHE_DIR=/var/lib/saydo-build/.cache/uv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
+        UV_PROJECT_ENVIRONMENT=/var/lib/saydo-build/venv \
+        /usr/local/bin/uv sync --frozen --no-dev --compile-bytecode --python /usr/bin/python3 --project "$API_DIR"
 
     if [[ "$SKIP_WEB_BUILD" == 1 ]]; then
         log '使用已上传的前端构建产物。'
     else
-        log '安装前端依赖并构建。'
-        (
-            cd "$WEB_DIR"
-            runuser -u saydo -- env npm_config_cache=/var/lib/saydo/.cache/npm npm ci
-            runuser -u saydo -- env npm_config_cache=/var/lib/saydo/.cache/npm npm run build
-        )
+        local build_dir=/var/lib/saydo-build/web
+        log '在构建用户的副本里安装前端依赖并构建。'
+        as_build_user rsync -a --delete --exclude=/node_modules/ --exclude=/dist/ "$WEB_DIR/" "$build_dir/"
+        # shellcheck disable=SC2016  # $1 由内层 sh 展开
+        as_build_user npm_config_cache=/var/lib/saydo-build/.cache/npm \
+            sh -c 'cd "$1" && npm ci && npm run build' sh "$build_dir"
+        [[ -f "$build_dir/dist/index.html" ]] || die '前端构建没有产出 index.html。'
+
+        # 先结束构建用户残留的进程，再由 root 复制；不复制符号链接，产物不会指向构建目录以外的文件。
+        pkill -KILL -u saydo-build 2>/dev/null || true
+        install -d -m 0755 -o root -g root "$WEB_DIR/dist"
+        rsync -r --delete --no-links --no-owner --no-group --chmod=D0755,F0644 \
+            "$build_dir/dist/" "$WEB_DIR/dist/"
     fi
     [[ -f "$WEB_DIR/dist/index.html" ]] || die '未找到前端构建产物 apps/web/dist/index.html。'
-    chmod -R a+rX "$WEB_DIR/dist"
+    chown -R -h root:root "$WEB_DIR/dist"
+    chmod -R go-w,a+rX "$WEB_DIR/dist"
 }
 
 # 空参数只检查格式并报告变量名。指定变量时，输出由调用方捕获，重复定义以最后一条为准。
@@ -175,7 +194,7 @@ prepare_environment() {
     [[ "$(stat -c '%U:%G:%a' -- "$ENV_FILE")" == root:root:600 ]] ||
         die '/etc/saydo/saydo.env 的所有者和权限必须是 root:root、0600（chown root:root 后 chmod 600）。'
 
-    local invalid_format app_secret admin_password auth_mode dev_routes database_url status
+    local invalid_format app_secret admin_password auth_mode dev_routes database_url status mp_enabled mp_token mp_appid mp_aes_key
     local -a invalid=()
     if ! invalid_format=$(read_env_setting ''); then
         [[ -z "$invalid_format" ]] || printf '%s\n' "$invalid_format" >&2
@@ -200,6 +219,17 @@ prepare_environment() {
     else
         status=$?
         (( status == 1 )) || invalid+=(DATABASE_URL)
+    fi
+    # 公网的公众号必须用安全模式：启用时 Token、AppID、43 位 EncodingAESKey 都要有。
+    mp_enabled=$(read_env_setting WECHAT_MP_ENABLED) || mp_enabled=
+    mp_enabled=$(printf '%s' "$mp_enabled" | tr '[:upper:]' '[:lower:]')
+    if [[ "$mp_enabled" =~ ^(true|1|yes|on)$ ]]; then
+        mp_token=$(read_env_setting WECHAT_MP_TOKEN) || mp_token=
+        mp_appid=$(read_env_setting WECHAT_MP_APPID) || mp_appid=
+        mp_aes_key=$(read_env_setting WECHAT_MP_AES_KEY) || mp_aes_key=
+        [[ -n "$mp_token" ]] || invalid+=(WECHAT_MP_TOKEN)
+        [[ -n "$mp_appid" ]] || invalid+=(WECHAT_MP_APPID)
+        [[ "$mp_aes_key" =~ ^[A-Za-z0-9]{43}$ ]] || invalid+=(WECHAT_MP_AES_KEY)
     fi
     (( ${#invalid[@]} == 0 )) || die "环境变量校验失败（${invalid[*]}）。"
 }

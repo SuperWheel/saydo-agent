@@ -32,6 +32,8 @@
   - 证据：`caddy validate --config <日志路径改为临时目录的副本> --adapter caddyfile`（Caddy 2.11.9）→ Valid configuration；原文件只因本机无权写 `/var/log/caddy` 无法直接校验
   - 证据：本机用改端口的副本加假后端实测 → `/dev`、`/dev/seed` 404；`/api/*`、`/admin/*`、`/wx/*` 转发到后端；`/l/<token>` 与缺失路径回退 `index.html` 且 `Cache-Control: no-cache`；`/assets/*` 为 immutable；HSTS、nosniff、Referrer-Policy 已加，`Server` 头已删；访问日志不含 Cookie、`X-Admin-Password`，`/l/` 与 `/api/link/` 令牌记为 REDACTED
   - 证据：`bash -n deploy/install.sh` → 通过；`shellcheck deploy/install.sh`（0.11.0）→ 零告警；环境文件校验函数用样例与合成文件测试 → 占位值被拒、填好后通过、越出数据目录的 `DATABASE_URL` 被拒
+  - 证据（审查修复）：发布目录归 root，`saydo` 只拥有 `data/`，构建用户 `saydo-build` 拥有虚拟环境与前端构建副本；`bash -n`、`shellcheck` → 零告警；`prepare_environment` 实测 → 占位值被拒、公众号启用缺 43 位 AES 被拒、齐全时通过
+  - 证据（审查修复）：Caddy 全局运行时日志与访问日志同一过滤；停掉假后端触发 502 实测 → 两路日志都无请求头，`/l/`、`/api/link/` 令牌与整段查询串（公众号签名参数、openid、`/?r=`）记为 REDACTED，敏感值命中 0 次；`caddy validate` → Valid configuration
   - 证据：`systemd-analyze verify deploy/saydo-api.service` → 未执行（macOS 无 systemd，本机也没有 Docker），服务文件在 5.3 部署时由服务器验证
 - [ ] 5.2 配置 `saydo.leeyl.de` 解析到新加坡华为云，Caddy 签发证书，HTTP 跳转 HTTPS；只开放 22、80、443（未执行：需要用户授权登录服务器部署）
 - [ ] 5.3 部署后端与前端构建产物，外网 `curl` 验证首页 200、`/dev/seed` 404、`/admin` 未带口令 401（未执行：需要用户授权登录服务器部署）
