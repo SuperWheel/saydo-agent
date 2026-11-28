@@ -389,8 +389,57 @@ def test_lifespan_drains_pending_mp_result_before_dispose(tmp_path, monkeypatch)
                 await closing_app
 
     asyncio.run(run())
+    with pytest.raises(AssertionError, match="init_engine"):
+        get_engine()
     with closing(sqlite3.connect(tmp_path / "test.db")) as conn:
         assert conn.execute("SELECT json_extract(payload, '$.text') FROM one_time_links").fetchall() == [("停服前回填",)]
+
+
+def test_mp_worker_fills_result_after_lifespan_drain_timeout(tmp_path, monkeypatch, caplog):
+    import sqlite3
+    from contextlib import closing
+    from functools import partial
+    from app import main
+    from app.db import dispose_engines
+    from .conftest import _make_client
+
+    entered, release = threading.Event(), threading.Event()
+    message = wechat_mp._Message(OPENID, subscribe=False)
+
+    def paused(content, user_id):
+        entered.set()
+        assert release.wait(5)
+        return ImReply("停服期限之后的结果")
+
+    monkeypatch.setattr(main, "CHANNEL_DRAIN_SECONDS", 0.05)
+    monkeypatch.setenv("APP_H5_URL", H5)
+    monkeypatch.setattr(message, "_turn", paused)
+    worker = None
+    try:
+        with _make_client(tmp_path, monkeypatch, llm=False) as client:
+            with new_session() as db:
+                db.add(ImBinding(channel="wechat_mp", external_id=OPENID, user_id=1))
+                db.commit()
+            window = wechat_mp.window()
+            monkeypatch.setattr(window, "_max_attempts", 1)
+            monkeypatch.setattr(window, "_wait_s", 0)
+            reply = partial(window.reply, "消息", lambda: message.answer("余额"), on_late=message.late_reply)
+            late = client.portal.call(reply)
+            worker = window._entries["消息"].work
+            assert _token({"Url": late.article["url"]}) == message.token
+            assert entered.wait(2)
+        assert not worker.done()
+        assert "仍有 1 项在途任务，数据库连接保留至进程退出" in caplog.text
+        release.set()
+        worker.result(timeout=2)
+        with closing(sqlite3.connect(tmp_path / "test.db")) as conn:
+            assert conn.execute("SELECT json_extract(payload, '$.text') FROM one_time_links").fetchall() == [
+                ("停服期限之后的结果",)]
+    finally:
+        release.set()
+        if worker is not None:
+            worker.result(timeout=2)
+        dispose_engines()
 
 
 def test_lifespan_gives_both_channels_one_ten_second_deadline(tmp_path, monkeypatch):
@@ -410,6 +459,7 @@ def test_lifespan_gives_both_channels_one_ten_second_deadline(tmp_path, monkeypa
             if len(deadlines) == 2:
                 both_started.set()
             await asyncio.wait_for(both_started.wait(), timeout=1)
+            return 0
 
         async with app.router.lifespan_context(app):
             monkeypatch.setattr(wechat_mp.window(), "shutdown", drain)

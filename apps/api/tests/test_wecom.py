@@ -109,8 +109,8 @@ def msg(text="我还有多少钱", *, userid="zhangsan", msgid="m1", req_id="cb1
     return {"cmd": "aibot_msg_callback", "headers": {"req_id": req_id}, "body": body}
 
 
-def make_bot(server, answer=None, **kw):
-    return wecom.WecomBot(bot_id="BOT123456", secret="s3cret", url="wss://fake", user_id=1, connect=server,
+def make_bot(server, answer=None, *, bot_id="BOT123456", **kw):
+    return wecom.WecomBot(bot_id=bot_id, secret="s3cret", url="wss://fake", user_id=1, connect=server,
                           answer=answer or (lambda user, text: f"echo:{user}:{text}"), backoff_min_s=0.01,
                           backoff_max_s=0.05, **kw)
 
@@ -250,19 +250,20 @@ def test_new_connection_replies_while_retired_message_is_running(monkeypatch, ca
         loop = asyncio.get_running_loop()
         old_ws, new_ws = FakeWS([msg()]), FakeWS()
         old = make_bot(FakeServer(old_ws), slow_answer)
-        new = make_bot(FakeServer(new_ws))
+        new = make_bot(FakeServer(new_ws), bot_id="新机器人")
         monkeypatch.setattr(wecom, "from_settings", {"旧": old, "新": new, "关闭": None}.get)
         try:
             wecom.restart("旧")
             assert await asyncio.to_thread(entered.wait, 2)
             if disable_first:
                 wecom.restart("关闭")
-                await wecom.shutdown(loop.time() + 0.02)
-                assert old_ws.closed and "企业微信停服等候超时" in caplog.text
+                assert await wecom.shutdown(loop.time() + 0.02) >= 1
+                await until(lambda: old_ws.closed)
+                assert "企业微信停服等候超时" in caplog.text
             wecom.restart("新")
             await until(lambda: new.subscribed == 1, timeout=1)
             new_ws.push(msg("第二条", msgid="m2", req_id="cb2"))
-            await until(lambda: old_ws.closed and new_ws.of("aibot_respond_msg"), timeout=1)
+            await until(lambda: new_ws.of("aibot_respond_msg"), timeout=1)
             reply = new_ws.of("aibot_respond_msg")[0]
             assert reply["headers"]["req_id"] == "cb2" and "第二条" in reply["body"]["stream"]["content"]
             assert not finished.is_set()
@@ -270,6 +271,55 @@ def test_new_connection_replies_while_retired_message_is_running(monkeypatch, ca
             release.set()
             await wecom.shutdown(loop.time() + 2)
         assert finished.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["distinct_bot", "same_bot_takeover", "grace_expired"])
+def test_retired_bot_finishes_reply_on_original_socket(monkeypatch, caplog, mode):
+    entered, release = threading.Event(), threading.Event()
+    received = []
+
+    def slow_answer(user, text):
+        received.append(text)
+        entered.set()
+        assert release.wait(5)
+        return "原消息的回复"
+
+    async def run():
+        old_ws, new_ws = FakeWS([msg("第一条", req_id="cb-old")]), FakeWS()
+        old = make_bot(FakeServer(old_ws), slow_answer, bot_id="A")
+        new = make_bot(FakeServer(new_ws), bot_id="A" if mode == "same_bot_takeover" else "B")
+        monkeypatch.setattr(wecom, "from_settings", {"旧": old, "新": new}.get)
+        if mode == "grace_expired":
+            monkeypatch.setattr(wecom, "REPLY_GRACE_S", 0.05)
+        try:
+            wecom.restart("旧")
+            assert await asyncio.to_thread(entered.wait, 2)
+            wecom.restart("新")
+            old_ws.push(msg("旧连接不再读取", msgid="m2", req_id="unexpected"))
+            await until(lambda: new.subscribed == 1)
+            new_ws.push(msg("第二条", req_id="cb-new"))
+            await until(lambda: new_ws.of("aibot_respond_msg"))
+            if mode == "distinct_bot":
+                assert not old_ws.closed
+            else:
+                await until(lambda: old_ws.closed)
+            release.set()
+            await until(lambda: not old._handlers and old_ws.closed)
+            assert received == ["第一条"]
+            assert [frame["headers"]["req_id"] for frame in new_ws.of("aibot_respond_msg")] == ["cb-new"]
+            replies = old_ws.of("aibot_respond_msg")
+            if mode == "distinct_bot":
+                assert [(f["headers"]["req_id"], f["body"]["stream"]["content"]) for f in replies] == [
+                    ("cb-old", "原消息的回复")]
+            elif mode == "same_bot_takeover":
+                assert not replies and "原连接已被接管，丢弃该连接的回复" in caplog.text
+            else:
+                assert not replies and "等待原连接回复超时" in caplog.text
+        finally:
+            release.set()
+            await wecom.shutdown(asyncio.get_running_loop().time() + 2)
 
     asyncio.run(run())
 

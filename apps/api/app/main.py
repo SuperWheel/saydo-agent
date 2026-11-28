@@ -32,6 +32,9 @@ from .tools import bill_analysis  # noqa: F401  注册自由分析（沙箱）�
 from .tools import knowledge  # noqa: F401  注册知识问答工具
 
 
+CHANNEL_DRAIN_SECONDS = 10
+
+
 def _log_to_console() -> None:
     """saydo.* 的 INFO 日志打到控制台（企业微信连上、收到消息等）。uvicorn 只配了它自己的 logger。"""
     logger = logging.getLogger("saydo")
@@ -69,11 +72,14 @@ def create_app() -> FastAPI:
             warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
             yield
         finally:
-            deadline = asyncio.get_running_loop().time() + 10
-            await asyncio.gather(wechat_mp.window().shutdown(deadline), wecom.shutdown(deadline))
+            deadline = asyncio.get_running_loop().time() + CHANNEL_DRAIN_SECONDS
+            pending = sum(await asyncio.gather(wechat_mp.window().shutdown(deadline), wecom.shutdown(deadline)))
             if calendar.task is not None:
                 await asyncio.gather(calendar.task, return_exceptions=True)
-            dispose_engines()
+            if pending:
+                logging.getLogger("saydo").warning("渠道排空超时，仍有 %d 项在途任务，数据库连接保留至进程退出", pending)
+            else:
+                dispose_engines()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
     app.state.calendar = calendar
