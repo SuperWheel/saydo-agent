@@ -655,8 +655,13 @@ class PlanSyncIn(BaseModel):
 def plan_sync(body: PlanSyncIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """确认卡办完后前端调一次：计划里的步骤跟着推进（出下一张确认卡）。没有进行中的计划时返回空。"""
     from ..agent import planner
+    from ..models import ChatSession
+    from ..scenes.calendar import plan_reminders
 
     out = planner.sync_session(db, user_id=user_id, session_id=body.session_id)
+    # 重置后传来的旧会话沿用空结果，不消耗新会话的提醒。
+    if body.session_id is None or db.get(ChatSession, body.session_id) is not None:
+        out["reminders"] = plan_reminders(db, user_id)
     db.commit()
     return out
 
@@ -671,6 +676,8 @@ class FastForwardIn(BaseModel):
 def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(get_db)):
     """时间快进 + 定时扫描：到期的定时转账、心愿罐、到了临期时间的计划立即执行，返回要推送给用户的消息。"""
     from ..agent import planner
+    from ..scenes.api import tick as scene_tick
+    from ..scenes.calendar import plan_reminders
 
     calendar = request.app.state.calendar
     with calendar.changing():
@@ -684,8 +691,10 @@ def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(ge
                 raise HTTPException(400, "时间格式不对") from e
         at = calendar.advance_locked(db, delta, target)
     events = planner.tick(db, user_id=user_id)
+    events.extend(scene_tick(db, user_id))
+    reminders = plan_reminders(db, user_id)
     db.commit()
-    return {"now": at.isoformat(), "events": events}
+    return {"now": at.isoformat(), "events": events, "reminders": reminders}
 
 
 # ---------- 账号（REQ-0011） ----------

@@ -127,6 +127,8 @@ def receipt_card(action, result: dict) -> dict:
         "watermark": "模拟回执 · 非真实交易",
         "source": SOURCE_CORE,
     }
+    if action.tool in {"scene.pay", "scene.refund", "scene.service"} and result.get("order_id"):
+        card["order_id"] = result["order_id"]
     if "amount_fen" in d:
         card["amount"] = fmt_yuan(d["amount_fen"])
     if proof := d.get("authorization"):

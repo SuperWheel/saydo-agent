@@ -84,11 +84,23 @@ async function request(method, url, body, opts = {}) {
     onEntryLost(data.detail)
   }
   if (!res.ok) {
-    const err = new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${res.status}）`)
+    // 新接口的错误是 {detail:{code,message,recoverable,ref?,current_version?,module?}}；旧接口的字符串 detail 照旧
+    const d = data.detail
+    const obj = d && typeof d === 'object' && !Array.isArray(d) ? d : null
+    const msg = typeof d === 'string' ? d : (obj && typeof obj.message === 'string' && obj.message) || `请求失败（${res.status}）`
+    const err = new Error(msg)
     err.status = res.status
     err.data = data
     err.loginRequired = loss === 'login' // 已转去登录页
     err.stale = loss === 'stale' // 旧凭证的鉴权失败，只当普通失败
+    err.fallback = !(typeof d === 'string' || (obj && typeof obj.message === 'string' && obj.message)) // 后端没给文案，调用方可换成自己的模板
+    if (obj) {
+      err.code = obj.code
+      err.recoverable = obj.recoverable
+      err.ref = obj.ref
+      err.currentVersion = obj.current_version
+      err.module = obj.module
+    }
     throw err
   }
   return data
@@ -97,6 +109,11 @@ async function request(method, url, body, opts = {}) {
 const get = (url, opts) => request('GET', url, undefined, opts)
 const post = (url, body = {}, opts) => request('POST', url, body, opts)
 const OK_ONLY = { bodyOptional: true } // 见 lib/auth.js 的 readBody：不用成功正文的接口
+const put = (url, body = {}, opts) => request('PUT', url, body, opts)
+const patch = (url, body = {}, opts) => request('PATCH', url, body, opts)
+const del = (url, opts) => request('DELETE', url, undefined, opts)
+// 跨场景（REQ-0007）的 sceneApi.js 和各场景接口文件用它，统一带进入凭证、统一解析错误
+export const http = { get, post, put, patch, del }
 
 // 演示用 /dev 接口：设了运营后台口令时要带口令。收到 401 先让用户输口令（由 App.vue 注册已有的口令弹窗），
 // 输完重试一次；用户取消或重试仍被拒，就抛错，调用方按失败处理，不会当成成功
@@ -177,3 +194,4 @@ export const api = {
   agenticConfig: () => get('/admin/agentic-config'),
   saveAgenticConfig: (enabled) => post('/admin/agentic-config', { enabled }),
 }
+

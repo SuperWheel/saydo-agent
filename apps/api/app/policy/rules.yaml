@@ -137,6 +137,12 @@ rules:
     elevate_to: RED
     reason: "存入心愿罐需要本人验证，可任选人脸或短信"
 
+  - id: scene_shopping_limit
+    tool_in: [scene.pay]
+    when: {scene_shopping_over_limit: true}
+    elevate_to: RED
+    reason: "本次购物含预占的累计金额超过黄色额度，需要重新验证"
+
   # order_fast_path 由系统算出：白名单商户 + 从心愿罐付款 + 今日累计转出（含本笔）≤ 1000 元
   - id: order_strong_auth
     waived_by: nopwd_ok
@@ -201,7 +207,7 @@ auth:
   # 新收款人、频繁转账、注入 / 诈骗嫌疑、拆单、卡片放宽与绑卡、理财、大额，以及工具本身就是 🔴 的，仍要人脸 + 短信
   RED_ONE_FACTOR:
     any_of: [face, sms]
-    rules: [cumulative_outflow, rolling_24h_outflow, order_strong_auth, nopwd_over_limit]
+    rules: [cumulative_outflow, rolling_24h_outflow, order_strong_auth, scene_shopping_limit, nopwd_over_limit]
     max_single_fen: 100000           # 单笔 ≤ 1000 元
     max_daily_fen: 500000            # 当日累计转出（含本笔）≤ 5000 元
   sms_max_attempts: 3

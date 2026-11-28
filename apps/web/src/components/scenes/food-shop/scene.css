@@ -1,0 +1,101 @@
+/* 午餐、网购、生活订单卡共用样式：各组件用 <style scoped src="./scene.css"> 引入，只在本目录生效。
+   数值对应设计规范 apps/web/design/req-0007-food-shop.md §2–§5，全部取 theme.css 变量。 */
+
+/* 卡头右侧徽章：白底、卡头色字 */
+.lab { flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--radius-xs);
+  font-size: var(--fs-xs); font-weight: 500; background: var(--surface); color: var(--brand-strong); }
+
+/* 约束框、报价框、说明框 */
+.box { background: var(--surface-2); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); }
+.box .row { padding: 3px 0; }
+.box.faded { opacity: 0.45; }
+.box-hd { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-sm); line-height: 20px;
+  font-weight: 600; color: var(--muted); margin-bottom: 2px; }
+.box-text { font-size: var(--fs-sm); line-height: 20px; }
+.src-note { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: 2px; }
+.terms { font-size: var(--fs-sm); line-height: 20px; color: var(--ink); margin-top: var(--space-1); }
+.note { border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); font-size: var(--fs-sm); line-height: 20px;
+  display: flex; gap: var(--space-2); align-items: flex-start; justify-content: space-between; margin-top: var(--space-3); }
+.note.yellow { background: var(--yellow-soft); color: var(--yellow-ink); }
+.note.plain { background: var(--surface-2); color: var(--ink); }
+.note.green { background: var(--green-soft); color: var(--green-ink); }
+.sec { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; color: var(--muted); margin: var(--space-3) 0 6px; }
+.lnk { border: 0; background: none; padding: 0; font: inherit; font-size: var(--fs-sm); line-height: 20px; color: var(--brand);
+  flex: none; cursor: pointer; }
+.num { font-variant-numeric: tabular-nums; }
+.strong { font-weight: 600; }
+.muted { color: var(--muted); }
+
+/* 候选项（沿用 ShopOptionsCard） */
+.it { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3);
+  transition: border-color .15s, background .15s; }
+.it + .it { margin-top: var(--space-2); }
+.it-head { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.it.on { border-color: var(--brand); background: var(--brand-soft); }
+.it.off { color: var(--faint); }
+.it.off .it-head { cursor: default; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); font-size: var(--fs-body);
+  line-height: 21px; font-weight: 600; }
+.price { color: var(--brand); font-variant-numeric: tabular-nums; flex: none; }
+.it.off .price { color: var(--faint); }
+.rank { display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; font-style: normal;
+  font-size: var(--fs-2xs); border-radius: 50%; background: var(--brand); color: var(--on-brand); margin-right: 6px; }
+.it.off .rank { background: var(--line); color: var(--muted); }
+.l2 { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); line-height: 18px; color: var(--muted);
+  margin-top: var(--space-1); font-variant-numeric: tabular-nums; }
+.l3 { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: var(--space-1); }
+.it.off .l3 { color: var(--faint); }
+.why { color: var(--red-ink); }
+.pill { flex: none; font-size: var(--fs-2xs); line-height: 16px; padding: 1px 6px; border-radius: var(--radius-xs);
+  background: var(--brand-soft); color: var(--brand); }
+.it.on .pill { background: var(--surface); }
+
+/* 展开区：规格、尺码、份数 */
+.pick { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.it.on .pick { border-top-color: rgba(200, 16, 46, .15); }
+.pick-k { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-bottom: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.chip { font: inherit; font-size: var(--fs-xs); line-height: 18px; padding: 6px 12px; border-radius: var(--radius-pill); border: 0;
+  background: var(--surface); color: var(--ink); font-variant-numeric: tabular-nums; cursor: pointer; }
+.chip.on { background: var(--brand); color: var(--on-brand); }
+.chip.so { color: var(--faint); text-decoration: line-through; }
+.chip:disabled { cursor: default; }
+.step { display: flex; align-items: center; justify-content: space-between; }
+.step .pick-k { margin: 0; }
+.stepper { display: inline-flex; align-items: center; background: var(--surface); border-radius: var(--radius-sm); overflow: hidden; }
+.stepper button { width: 32px; height: 32px; border: 0; background: var(--surface); color: var(--ink); font: inherit;
+  font-size: 16px; cursor: pointer; }
+.stepper button:disabled { color: var(--faint); cursor: default; }
+.stepper b { width: 36px; text-align: center; font-size: var(--fs-body); font-weight: 600; font-variant-numeric: tabular-nums; }
+.block { display: flex; width: 100%; margin-top: var(--space-3); }
+.hint-c { text-align: center; }
+
+/* 三态 */
+.state { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: 18px var(--space-2);
+  text-align: center; font-size: var(--fs-sm); line-height: 20px; color: var(--muted); }
+
+/* 订单卡状态线 */
+.lane { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--fs-body);
+  line-height: 21px; padding: 6px 0; }
+.who { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); flex: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--line); }
+.dot.g { background: var(--green); }
+.dot.y { background: var(--yellow); }
+.st { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.st.g { color: var(--green-ink); }
+.st.y { color: var(--yellow-ink); }
+.track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: var(--space-1) 0 var(--space-2); padding: 0; list-style: none; }
+.nd { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); line-height: 18px;
+  color: var(--faint); position: relative; text-align: center; }
+.nd::before { content: ""; position: absolute; top: 3px; left: -50%; width: 100%; height: 2px; background: var(--line); z-index: 0; }
+.nd:first-child::before { display: none; }
+.nd.done::before, .nd.cur::before { background: var(--green); }
+.nd .dot { position: relative; z-index: 1; }
+.nd.done, .nd.cur { color: var(--ink); }
+.nd.done .dot, .nd.cur .dot { background: var(--green); }
+.nd.cur { font-weight: 600; }
+.divider { border-top: 1px solid var(--line); margin: var(--space-2) 0; }
+
+/* 卡内按钮高 38（§4） */
+.b38 { height: 38px; }

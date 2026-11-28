@@ -41,6 +41,62 @@
 - 放弃的方案：每次页面轮询都新建业务任务，重复进入会造成多笔请求。
 - 影响：用历史生日和工资夹具做回归；两端重放同一事件时验证待办、票据和资金流水的数量。
 
+### 决定 5：前端公共层契约（5.2–5.5，6/7/8 复用）
+
+> 状态：2026-11-28 设计稿已确认（[视觉规范](../../../apps/web/design/req-0007-scene-common.md)）。接口字段以 PRD「数据接口契约」为准；下面标「前端约定」的是 PRD 没写死、前端先定、待卫高钰确认的部分。
+
+- 最终决定：H 接口的前端调用、资料分享、付款来源、生成确认卡、订单列表和详情由 5 号工作包统一提供；6、7、8 只写各自的候选、比价、账单、班次卡和 D 接口调用，需要付款时推一张 `scene_checkout` 卡，需要资料时推或内嵌 `disclosure`。
+- 放弃的方案：每个场景自己调 H05/H06/H13/H14 并各画一套授权卡，四套界面口径会不一致，也会在公共文件上互相冲突。
+
+**文件归属**
+
+| 文件 | 归属 | 说明 |
+| --- | --- | --- |
+| `src/api.js` | 5 | 只加错误对象解析和导出 `http`（get/post/put/patch）；H01、H02、H07–H10 已在 `api` 里 |
+| `src/sceneApi.js`（新） | 5 | H05、H06、H11、H12、H13、H14 与 `newRequestId()` |
+| `src/sceneLabels.js`（新） | 5 建骨架，6/7/8 各填自己领域的 `PROVIDER_STATES.<domain>` | 模块名、银行状态、机构状态的文字和徽章色 |
+| `src/components/cards/McpGapCard.vue`、`DisclosureCard.vue`、`CheckoutCard.vue`（新） | 5 | 三类公共卡 |
+| `src/components/scene/McpGapNote.vue`、`DisclosurePanel.vue`、`FundingPicker.vue`、`OrderSheet.vue`（新） | 5 | 可嵌入组件和订单弹层 |
+| `CardHost.vue`、`App.vue`、`McpSettings.vue`、`ReceiptCard.vue` | 5 | 卡片注册、顶栏「订单」、快捷语四条、设置定位、回执原单入口 |
+| 场景卡与 D 接口文件 | 6/7/8 | 放 `src/components/cards/<场景>*.vue`、`src/scenes/<场景>Api.js`；在 `CardHost.vue` 的 CARDS 里各加自己的行（合并时只会是相邻行冲突） |
+
+**API（`sceneApi.js`）**
+
+| 函数 | 接口 | 说明 |
+| --- | --- | --- |
+| `fundingSources(operation, ref)` | H05 GET `/api/scene/funding-sources` | 返回 `{sources[], default_ref}` |
+| `propose({operation, ref, ref_version, session_id, request_id, source_ref?, grant_ref?, trip_id?})` | H06 POST `/api/scene/proposals` | 返回 `{action_id, digest, card, trace_id}`，`card` 就是现有确认卡 |
+| `orders({domain?, trip_id?, cursor?, limit?})` | H11 GET `/api/scene/orders` | `{items[], next_cursor?}` |
+| `order(orderId)` | H12 GET `/api/scene/orders/{order_id}` | `OrderView` |
+| `profileRefs(kind)` | H13 GET `/api/scene/profile-refs?kind=address\|passenger` | `{items[{ref, masked_label, verified}]}` |
+| `disclose({recipient, purpose, fields, subject_ref, context_ref, allow, request_id})` | H14 POST `/api/scene/disclosures` | 同意 `{status:'allowed', grant_ref, expires_at, ...}`，拒绝 `{status:'withheld', ...}` |
+| `newRequestId()` | — | 一次明确操作生成一次，网络重试复用；换来源、换报价必须新生成 |
+
+错误：`api.js` 把 `{detail:{code,message,recoverable,ref?,current_version?}}` 解析成 `Error`，`message` 取 `detail.message`，另挂 `status`、`code`、`recoverable`、`ref`、`currentVersion`；字符串 detail 照旧。真实后端的 `code` 全大写：`MODULE_DISCONNECTED`（409，模块名在 `ref`）、`QUOTE_CHANGED`/`QUOTE_STALE`/`STOCK_CHANGED`/`OUT_OF_STOCK`/`VERSION_CONFLICT` 等报价类 409、`SOURCE_UNAVAILABLE`（409）/`SOURCE_NOT_FOUND`（404）、`BANK_APP_REQUIRED`、`SUBJECT_NOT_FOUND`、`INVALID_SCOPE`。`ref` 是通用引用（模块、报价、商品），不表示已有原单；后端没有「重复下单」错误，同一选择重复提议直接返回原确认卡。
+
+**卡片（后端 H02/H06 或场景卡返回，type → 组件）**
+
+- `mcp_gap`（前端约定）：`{module, required, text, scene_label, retry:{text?, selection?}, manual?:{label, input:'time'|'date'|'datetime', default}}`。`required:true` 出「去设置查看／重新查询」；`required:false` 且带 `manual` 出手填框，提交发 `selection:{type:'manual_time', module, value}`。
+- `disclosure`（前端约定）：`{recipient, recipient_label, purpose, purpose_label, kind:'address'|'passenger', fields:[{key,label,required}], context_ref, subject_ref?, validity_label}`。真实后端只接受一个必需字段：外卖、网购 `purpose:'delivery'`、`fields:[{key:'address',required:true}]`；出行 `purpose:'ticketing'`、`fields:[{key:'identity',required:true}]`、`context_ref` 填 trip_id。结束后发 `selection:{type:'disclosure', context_ref, grant_ref}` 或 `{type:'disclosure', context_ref, withheld:true}` 回 H02。
+- `scene_checkout`（前端约定）：`{operation, ref, ref_version, title, amount_fen, fees_fen?, fees_label?, expires_at, rows:[[k,v]], grant_ref?, trip_id?}`（`fees_label` 如「含配送费」「含运费」，缺省写「含费用」）。卡内调 H05 选来源、调 H06 生成确认卡；换来源时把旧确认卡按 `void_action_ids` 作废。
+- `receipt` 新增可选 `order_id`（真实后端暂未带，前端兜底读 rows 里的「订单号」行）：有它就显示「查看原单」；`status:'unknown'` 且有 `order_id` 时显示「查询原单」走 H12。
+- `mcp_gap` 不带 `retry` 时不出「重新查询」，关设置后也不重查；场景卡推这种卡时请带上 `retry`。
+- 前端可选读取、PRD 未列的字段（待卫高钰确认，缺省时页面照常显示）：H11 items 的 `amount_fen`、`as_of`；OrderView 的 `summary`、`bank_note`、`provider_note`。H14 拒绝也发必需字段和已选档案；用户没有已核验档案时前端不调 H14，本地按不分享结束。`scene_checkout` 只用于要扣款的 operation：退款、取消、退改签等不扣款的 operation 后端收到 `source_ref` 会返回 422 `SOURCE_FIXED`，场景卡直接调 `sceneApi.propose`（不带 `source_ref`）。H06/H14 请求体是严格校验，`ref_version` 必须是整数，不能多带字段。报价和资料许可的到期时间一律用 `src/scenes/ttl.js`（以集成分支为准）：后端 `expires_at` 按演示时钟算，多返回的 `expires_in_s` 才可信；场景卡收到报价 `stamp(q)` 后再推 `scene_checkout`（卡上带 `deadline_ms`），公共卡只显示 `deadline_ms` 换算的本机时刻。
+
+**场景卡怎样推卡、跳转**
+
+- 推新卡：组件 `emit('outcome', { cards: [card] })`（App 的 `onOutcome` 已支持），例如报价回来后推 `scene_checkout`。
+- 跳转：App 用 `provide('scene', …)` 提供 `openMcp(module, { onReturn })`（打开设置并定位，关闭后回调）、`openOrders({ domain, tripId })`、`openOrder(orderId)`、`sessionId()`（当前会话号，H06 要用）。场景卡 `inject('scene')` 调用，不自己开弹层。
+- 内嵌组件：`<McpGapNote module="map" text="…" />`；`<DisclosurePanel :card @done="({grant_ref}|{withheld})" />`；`<FundingPicker :operation :refId v-model="sourceRef" />`。
+
+**状态文字（`sceneLabels.js`，前端约定，待后端确认码值）**
+
+- `bank_state`：`unpaid` 未扣款（neutral）、`paid` 已扣款（green）、`refund_pending` 退款中（yellow）、`refunded` 已退款（green）。
+- `provider_state` 按领域：`PROVIDER_STATES.food / shop / utility / travel = { <code>: { label, tone: 'green'|'info'|'yellow'|'neutral', pending?: true } }`，5 先放通用三项 `pending` 结果未定、`failed` 未成功、`cancelled` 已取消，其余由 6/7/8 补；查不到码值时显示后端原文。`pending:true` 的状态在详情页出「刷新」。
+- 机构主体名 `PROVIDER_NAME`：food 餐厅、shop 商家、utility 水电公司、travel 出行。
+
+- 影响：后端返回的卡片字段若和上面不同，以后端 PRD 字段为准改前端；6/7/8 若需要新的公共能力，先在共享笔记里提，不直接改 5 的文件。
+
 ## 前后端交付与接口索引
 
 | 工作范围 | 接口编号 | 后端任务（卫高钰变更） | 前端子任务（本变更） | 主验收 |
