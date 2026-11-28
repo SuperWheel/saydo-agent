@@ -74,3 +74,16 @@ def test_deepseek_request_shape(monkeypatch):
     c.chat([{"role": "user", "content": "hi"}], tools=[{"type": "function"}], tool_choice="none")
     assert comp.kwargs["tool_choice"] == "none" and "reasoning_effort" not in comp.kwargs
     assert comp.kwargs["extra_body"] == {"thinking": {"type": "disabled"}} and comp.kwargs["temperature"] == 0.2
+
+
+@pytest.mark.parametrize("env, expected", [
+    ({"LLM_PROVIDER": "deepseek"}, {"type": "function", "function": {"name": "travel_plan_trip"}}),
+    ({"LLM_PROVIDER": "deepseek", "LLM_THINKING": "enabled"}, "auto"),
+    ({"LLM_PROVIDER": "glm"}, "auto"),
+])
+def test_named_tool_choice_request_shape(monkeypatch, env, expected):
+    c, comp = client(settings(monkeypatch, LLM_API_KEY="k", **env))
+    function = {"name": "travel_plan_trip"}
+    c.chat([{"role": "user", "content": "怎么去成都"}], tools=[{"type": "function", "function": function}],
+           tool_choice={"type": "function", "function": function})
+    assert comp.kwargs["tool_choice"] == expected

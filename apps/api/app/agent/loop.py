@@ -10,7 +10,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from openai.types.chat import ChatCompletionMessageToolCall
+from openai.types.chat import ChatCompletionMessageToolCall, ChatCompletionToolChoiceOptionParam
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -404,6 +404,7 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     if ctx.injection_flag or not scene_chat.suggests_travel(text):
         tools = [t for t in tools if t["function"]["name"] != travel_tool]
     travel_allowed = any(t["function"]["name"] == travel_tool for t in tools)
+    force_travel = travel_allowed and _tool_domains(text, [], wealth_context=wealth_context) == {"travel"}
     messages = [{"role": "system", "content": system_prompt(user.name, now(), include_travel=travel_allowed)}, *history,
                 {"role": "user", "content": mask_pii(text)}]  # 手机号、卡号不出域：工具再从用户原话里还原
     datas: list[dict] = []
@@ -412,7 +413,10 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
         _prefill_kb(ctx, messages, datas, query=public_query)
     for step in range(MAX_TOOL_STEPS + 1):
         db.commit()  # 调模型前结束事务，不占着数据库写锁
-        reply = llm.chat(messages, tools=tools, tool_choice="auto" if step < MAX_TOOL_STEPS else "none")
+        tool_choice: ChatCompletionToolChoiceOptionParam = "auto" if step < MAX_TOOL_STEPS else "none"
+        if step == 0 and force_travel:
+            tool_choice = {"type": "function", "function": {"name": travel_tool}}
+        reply = llm.chat(messages, tools=tools, tool_choice=tool_choice)
         protected = _protected_reply(reply)
         audit.record(db, ctx.trace_id, "llm_call", {"step": step, "model": llm.settings.llm_model, "usage": reply.usage,
                                                     "tool_calls": [] if protected else [tc.function.name for tc in reply.tool_calls]},

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import openai
 from openai import OpenAI
+from openai.types.chat import ChatCompletionToolChoiceOptionParam
 
 from ..config import Settings, get_settings
 
@@ -26,13 +27,19 @@ class LLMClient:
         self._client = OpenAI(api_key=settings.llm_api_key, base_url=settings.llm_base_url,
                               timeout=settings.llm_timeout_s, max_retries=1)
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None, tool_choice: str = "auto") -> LLMReply:
+    def chat(self, messages: list[dict], tools: list[dict] | None = None,
+             tool_choice: ChatCompletionToolChoiceOptionParam = "auto") -> LLMReply:
         s = self.settings
         kwargs: dict = {"model": s.llm_model, "messages": messages, "temperature": s.llm_temperature,
                         "max_tokens": s.llm_max_tokens}
         if tools:
             kwargs["tools"] = tools
-            if tool_choice in s.llm_tool_choices:  # GLM 只认 auto，传 none 会被拒；不支持的值干脆不传
+            if isinstance(tool_choice, dict):
+                # DeepSeek 只在非思考模式支持指定函数，GLM 只支持 auto。
+                non_thinking = s.llm_thinking == "disabled" or (not s.llm_thinking and s.llm_reasoning_effort == "none")
+                if s.llm_provider != "deepseek" or not non_thinking:
+                    tool_choice = "auto"
+            if isinstance(tool_choice, dict) or tool_choice in s.llm_tool_choices:
                 kwargs["tool_choice"] = tool_choice
         if s.llm_thinking:
             kwargs["extra_body"] = {"thinking": {"type": s.llm_thinking}}

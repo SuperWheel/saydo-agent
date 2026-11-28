@@ -5,6 +5,7 @@ import json
 import pytest
 from sqlalchemy import select
 
+from app.agent.loop import _tool_domains
 from app.db import new_session
 from app.models import AuditLog, ChatSession
 from app.scenes.chat import intent
@@ -14,6 +15,7 @@ from app.travel_schedule import CITIES
 from .conftest import say, text, tool
 
 TRAVEL_TOOL = "travel_plan_trip"
+TRAVEL_TOOL_CHOICE = {"type": "function", "function": {"name": TRAVEL_TOOL}}
 TRAVEL_REQUEST = "下礼拜三要去趟成都，帮我看看怎么过去"
 
 
@@ -39,17 +41,52 @@ def test_unrecognized_travel_request_falls_back_to_model(llm_client, fake):
     assert intent(TRAVEL_REQUEST) is None
     args = {"destination": "成都", "date": "下礼拜三"}
     model = fake(tool(TRAVEL_TOOL, **args))
-    result = say(llm_client, TRAVEL_REQUEST)
+    previous = say(llm_client, "给我买高铁票")
+    sid = previous["session_id"]
+    assert _card(previous)["missing"][0]["field"] == "destination"
+    assert _card(say(llm_client, "明天去杭州，最晚14:00，预算800元", sid))["scene_data"]["trip_id"]
+    assert _card(say(llm_client, "再帮我订明天去广州的机票，最晚18:00，预算1500元", sid))["scene_data"]["trip_id"]
+    assert model.calls == []
+
+    result = say(llm_client, TRAVEL_REQUEST, sid)
     assert len(model.calls) == 1 and TRAVEL_TOOL in _tool_names(model.calls[0])
+    call = model.calls[0]
+    assert call["tool_choice"] == TRAVEL_TOOL_CHOICE
+    assert "系统默认上海" in call["messages"][0]["content"]
+    spec = next(entry["function"] for entry in call["tools"] if entry["function"]["name"] == TRAVEL_TOOL)
+    assert "系统默认上海" in spec["description"] and "缺项由系统出卡追问" in spec["description"]
     card = _card(result)
     assert [slot["field"] for slot in card["missing"]] == ["arrive_by", "budget"]
     assert card["question"] == "请补充最晚到达时间，例如14:00。"
     with new_session() as db:
         pending = db.get(ChatSession, result["session_id"]).state["scene_clarify"]
         assert pending["domain"] == "travel"
+        assert pending["known"]["from_place"] == "上海"
         assert pending["known"]["destination"] == "成都" and pending["known"]["date"] == "2026-11-04"
     event = _tool_audit(result)
     assert event["tool"] == "travel.plan_trip" and json.loads(event["args"]) == args
+
+
+@pytest.mark.parametrize("utterance, domains", [
+    ("查下余额，顺便看看怎么去成都", {"account", "travel"}),
+    ("下礼拜三要去趟成都，麻烦帮下忙", None),
+])
+def test_travel_tool_stays_auto_for_mixed_or_unclassified_clauses(llm_client, fake, utterance, domains):
+    assert _tool_domains(utterance, []) == domains
+    model = fake(text("可以帮你看看。"))
+    say(llm_client, utterance)
+    assert model.calls[0]["tool_choice"] == "auto"
+    assert TRAVEL_TOOL in _tool_names(model.calls[0])
+
+
+def test_only_first_model_step_forces_the_travel_tool(llm_client, fake, monkeypatch):
+    from app.agent import loop
+
+    monkeypatch.setattr(loop, "MAX_TOOL_STEPS", 2)
+    invalid = tool(TRAVEL_TOOL, unsupported_field="成都")
+    model = fake(invalid, invalid, text("请再说明行程。"))
+    say(llm_client, TRAVEL_REQUEST)
+    assert [call["tool_choice"] for call in model.calls] == [TRAVEL_TOOL_CHOICE, "auto", "none"]
 
 
 def test_model_clarification_accepts_plain_city_reply_without_calendar(llm_client, fake):

@@ -16,7 +16,8 @@ _ARRIVAL_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
     name="travel.plan_trip", domain="travel", base_risk=Risk.GREEN,
     capability="规划出行和查看车次或航班",
     description="仅在用户想出行、买高铁票或机票、或比较怎么去某地时调用。只提取用户明确说出的条件，"
-                "所有字段均可省略，用户没说的字段不要编造，直接留空。系统会追问缺项或展示行程选项。",
+                "用户没说的字段直接留空并调用工具。未说明出发地时系统默认上海。"
+                "缺项由系统出卡追问，模型不要自行用文字追问出行条件。",
     parameters={"type": "object", "properties": {
         "from_place": {"type": "string", "description": "出发城市"},
         "destination": {"type": "string", "description": "目的城市"},
