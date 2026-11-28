@@ -20,7 +20,7 @@ export async function passEntryFace(page) {
   await expect(face).toContainText('为保护你的账户安全，请先完成人脸验证（演示环境为模拟）')
   await face.getByRole('button', { name: '开始验证' }).click()
   await expect(face).toHaveCount(0)
-  await expect(page.getByText('你好，我是言行')).toBeVisible()
+  await expect(page.getByText('我是言行')).toBeVisible()
 }
 
 // 等这一轮回复完：等待气泡消失

@@ -29,6 +29,7 @@ from ..tools import card as card_tools
 from ..tools.wealth import all_products, compare_data, latest_profile, product_detail, product_list, scrub
 from ..tools.automation import pot_txns
 from ..tools.transfer import transfer_receipt
+from ..welcome import get_welcome
 
 
 
@@ -155,6 +156,14 @@ def verify(challenge_id: str, body: VerifyIn, db: Session = Depends(get_db), use
 def accounts(db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     rows = db.scalars(select(Account).where(Account.user_id == user_id)).all()
     return [{"id": a.id, "name": a.name, "tail": a.card_tail, "balance": fmt_yuan(a.balance_fen)} for a in rows]
+
+
+@api.get("/welcome")
+def welcome(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    data = get_welcome(db, user_id)
+    if data is None:
+        raise HTTPException(404, "用户不存在")
+    return data
 
 
 @api.get("/pots/{pot_id}/txns")
