@@ -6,7 +6,8 @@
   - 证据：设计稿画布 https://claude.ai/artifact/YbZZNPDyV3eiatYRD1kWhM（Version 4，2026-11-29），画布右侧五条标注写明卡头方案 C、七档字号、品牌红位置和按钮规格。
 - [x] 1.2 在设计稿中展示四笔持仓及顶部四项汇总、封闭期到期日及赎回置灰、停售及复购置灰、空态推荐入口和详情弹层入口。
   - 证据：同一画布三张画板「1 四笔持仓（含封闭期、停售）」「2 空仓」「3 点「查看详情」打开产品详情」。
-- [ ] 1.3 由用户确认设计稿，记录确认的稿件版本和日期，确认后才进入前端开发。（未执行：设计稿已出，等待用户确认）
+- [x] 1.3 由用户确认设计稿，记录确认的稿件版本和日期，确认后才进入前端开发。
+  - 证据：2026-11-29 用户确认第 8 版（经四轮批注：删卡底估算说明和风险提示、删停售说明句、三项操作改为底部操作条、持仓块改浅灰底加「持仓明细（N 笔）」小标题、保留数据来源行）；第 9 版只把「封闭中」标签改为白底，避免和灰底持仓块同色。画布 https://claude.ai/artifact/YbZZNPDyV3eiatYRD1kWhM
 
 ## 2. 已购理财意图与推荐分流 〔后端｜3h〕
 
@@ -33,20 +34,26 @@
 
 ## 4. 已购理财卡交互 〔前端｜6h｜前置 1,2,3〕
 
-- [ ] 4.1 按用户确认的设计稿改版 `WealthHoldingsCard.vue`，保留汇总、逐笔收益、状态及来源展示。支持封闭期赎回置灰并写到期日、停售复购置灰并标明原因、空仓时主动点击看推荐，以及旧卡的数据展示。
-- [ ] 4.2 在可用行经 `select` 事件发起赎回或复购。用行上产品代码打开 `WealthProductSheet` 并连接现有申购事件。
-- [ ] 4.3 在 `wealth-flow.spec.js` 验证赎回金额追问、确认及两项验证，复购金额追问、测评接回、风险揭示和两项验证；验证封闭期和停售按钮不可点击，空仓仅在点击入口后进入推荐。
+- [x] 4.1 按用户确认的设计稿改版 `WealthHoldingsCard.vue`，保留汇总、逐笔收益、状态及来源展示。支持封闭期赎回置灰并写到期日、停售复购置灰并标明原因、空仓时主动点击看推荐，以及旧卡的数据展示。
+  - 证据：`WealthHoldingsCard.vue` 按第 9 版设计稿改版：卡头 risk-green 图标加白底「自动查询」标签；2×2 汇总数值 20/700；「持仓明细（N 笔）」小标题；每笔浅灰底圆角 12 无描边、底部三等分操作条；封闭期赎回 disabled 并写「封闭期至 到期日，到期前不能赎回」；停售复购格显示「已停售」并 disabled；底部只保留数据来源行；空仓显示空框和「去看推荐产品」；无 code 的旧卡只展示数据、不出操作条。2026-11-29 Playwright 实际渲染截图与设计稿对照一致。
+  - 证据：Codex 审查后修了 5 处：详情弹层按产品代码重建，避免先开产品的晚到响应覆盖后开产品；旧卡没有 matures_on 时状态标签原样显示「封闭中，… 到期」；三个操作按钮的读屏名称带产品名；详情一致性用例去掉带分钟的来源行再比较；空仓用例改为断言出问卷且没有推荐卡。修后 Playwright 8 passed、`npm test` 50 pass、构建成功。连点时第二次选择在 sending 期间未发出、详情弹层焦点管理两条与推荐卡共用 App.vue 和弹层组件，属于已有问题，列入跟进。
+- [x] 4.2 在可用行经 `select` 事件发起赎回或复购。用行上产品代码打开 `WealthProductSheet` 并连接现有申购事件。
+  - 证据：赎回 emit `select` `{type:'wealth_redeem', code}`，复购 `{type:'wealth_buy', code}` 不带金额，查看详情用 `van-popup` 打开 `WealthProductSheet`，其 `buy` 事件与推荐卡相同；select 另带 `detail`（赎回为市值、复购为风险等级），因为 `App.vue::onSelect` 会把 detail 显示在用户气泡里，缺省会显示 undefined。
+- [x] 4.3 在 `wealth-flow.spec.js` 验证赎回金额追问、确认及两项验证，复购金额追问、测评接回、风险揭示和两项验证；验证封闭期和停售按钮不可点击，空仓仅在点击入口后进入推荐。
   - 命令 `cd apps/web && npx playwright test e2e/wealth-flow.spec.js`
-- [ ] 4.4 在 `wealth.spec.js` 验证从持仓和推荐打开同一产品时详情内容一致、详情仍能用本人填写的金额发起申购，以及推荐卡原有筛选行为正常。
+  - 证据：新增「REQ-0016 持仓卡赎回…」「REQ-0016 持仓卡复购…」「REQ-0016 持仓卡：封闭期不能赎回、停售不能复购…」「REQ-0016 空仓…」四个用例；种子没有停售持仓和空仓用户，这两项用 `page.route` 改写持仓卡响应（on_sale=false、items=[]），并断言点不可用按钮不会发 /api/chat。
+- [x] 4.4 在 `wealth.spec.js` 验证从持仓和推荐打开同一产品时详情内容一致、详情仍能用本人填写的金额发起申购，以及推荐卡原有筛选行为正常。
   - 命令 `cd apps/web && npx playwright test e2e/wealth.spec.js`
+  - 证据：新增「REQ-0016 持仓卡与推荐卡打开同一产品详情内容一致，详情里填金额能发起申购」；种子持仓排不进推荐前三，用 `page.route` 把推荐卡第一款换成 WM01，两个弹层都向真实后端取详情并比较整段文字；原有推荐卡筛选用例继续通过。2026-11-29 `E2E_API_PORT=8792 E2E_WEB_PORT=5192 npx playwright test e2e/wealth-flow.spec.js e2e/wealth.spec.js` 8 passed；`npm test` 50 pass；`npm run build` 成功。
 
 ## 5. 已购与推荐路径回归 〔测试｜3h｜前置 2,3,4〕
 
 - [x] 5.1 在 `apps/api/evals/regression.yaml` 加入规格中的已购问法和三句推荐问法。断言已购调用 `wealth.holdings` 并出 `wealth_holdings`；推荐调用 `wealth.recommend`，过期测评种子下应先出问卷，测评与预算齐备的推荐卡由后端集成测试验证。三项点击路径由 Playwright 覆盖。
   - 证据：`regression.yaml` 理财段新增 wealth-20～wealth-30（八句已购、三句推荐），id 不重复（183 个）。
-- [ ] 5.2 汇总验收回归，复跑已购、推荐、空仓、封闭期、停售、测评接回及强验证用例，记录命令、结果和适用的数据条件。
+- [x] 5.2 汇总验收回归，复跑已购、推荐、空仓、封闭期、停售、测评接回及强验证用例，记录命令、结果和适用的数据条件。
   - 后端命令 `cd apps/api && SAYDO_ENV_FILE=/nonexistent.env uv run pytest -q tests/test_wealth.py tests/test_workflow.py tests/test_wealth_resume.py`
   - 前端命令 `cd apps/web && npx playwright test e2e/wealth-flow.spec.js e2e/wealth.spec.js`
+  - 证据（2026-11-29，演示种子数据：三笔持仓含一笔封闭期、测评已过期；停售和空仓用 Playwright 改写响应）：后端 `uv run pytest -q tests/test_wealth*.py tests/test_workflow.py tests/test_redemption_guidance.py` 407 passed（前端改动后后端无变化）；前端 `npx playwright test e2e/wealth-flow.spec.js e2e/wealth.spec.js` 8 passed。全量回归留到合并到 main 前由主会话跑一次。
 
 ## 6. 安卓 App 已购理财办理验收 〔产品｜2h｜前置 5〕
 
@@ -55,4 +62,5 @@
 
 ## 跟进
 
-- 暂无。
+- `App.vue::onSelect` 在回复未到时仍把第二次卡片选择加进对话但不发送（推荐卡、持仓卡共有），需要统一按 sending 拦截。
+- 产品详情弹层打开后焦点留在被遮住的按钮上、关闭图标不响应键盘（推荐卡、持仓卡共有），需要在弹层组件统一处理。
