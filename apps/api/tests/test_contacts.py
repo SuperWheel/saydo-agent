@@ -293,7 +293,8 @@ def test_deleted_phone_is_not_resolved_from_contacts(client):
     assert say(client, "给13999992222转100")["cards"][0]["type"] == "notice"
 
 
-def test_multiple_contacts_for_phone_clarify_after_amount(client):
+@pytest.mark.parametrize("by_text", [False, True])
+def test_multiple_contacts_for_phone_clarify_after_amount(client, by_text):
     c = mom()
     card = submit(client, "add", **NEW, phone=c.phone)
     execute(client, card)
@@ -302,9 +303,15 @@ def test_multiple_contacts_for_phone_clarify_after_amount(client):
     r = say(client, "100元", r["session_id"])
     clarify = r["cards"][0]
     assert clarify["type"] == "clarify" and len(clarify["options"]) == 2
-    option = clarify["options"][0]
-    selected = say(client, "选择收款人", r["session_id"], selection=option["selection"])["cards"][0]
-    assert selected["type"] == "confirm"
+    if by_text:
+        selected = say(client, "第二个", r["session_id"])["cards"][0]
+    else:
+        pick = clarify["options"][1]["selection"]
+        selected = say(client, "选择收款人", r["session_id"], selection=pick)["cards"][0]
+    assert selected["type"] == "confirm" and selected["amount"] == "100.00"
+    with new_session() as db:
+        action = db.get(PendingAction, selected["action_id"])
+        assert action.args["contact_id"] == clarify["options"][1]["selection"]["contact_id"]
 
 
 def test_outdated_local_db_is_rebuilt_on_startup(tmp_path, monkeypatch):
