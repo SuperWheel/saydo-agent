@@ -415,6 +415,8 @@ def asks_rule(text: str) -> bool:
 
     if not _RULE_Q.search(text) or _RULE_Q_NOT.search(text) or has_action_slots(text) or _FAQ_SELF.search(text):
         return False
+    if mandate_intent(text) and re.search(r"(?:^|[，,])\s*不(?:需要|用)(?:输入|输)?密码[。！!]?\s*$", text):
+        return False  # 「开通免密，不需要密码」表达办理意图；授权表单仍按银行规则核身。
     if _CARD_LOST.search(text) and not re.search(r"材料|证明|赔|承担|责任|规定", text):
         return False  # 「卡丢了怎么办」先建议锁卡止损（隐含意图）；「证明盗刷要哪些材料」才是问规则
     if _SUB_MERCHANT.search(text) and _SUB_CANCEL.search(text) and not re.search(r"[吗么][？?]?$", text):
