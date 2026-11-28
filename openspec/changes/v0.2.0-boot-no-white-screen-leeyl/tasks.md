@@ -41,6 +41,7 @@
 - [x] 5.1 经用户同意后部署网页与后端到 `saydo.leeyl.de`（安卓 App 不重新发布），`/api/health` 正常
   - 2026-11-28 用户同意部署；合并 main 后从 `ff61474` 导出，rsync 上传并执行 `SKIP_WEB_BUILD=1 bash /opt/saydo/deploy/install.sh`，部署前备份 `/opt/saydo/data/backup-2026-11-28-1352-before-ff61474.db`
   - `/api/health` 返回 `ok: true`；线上 `index-BlGNytro.js` 与本机构建一致，首页含「正在连接」；systemd `TimeoutStopSec=30`、uvicorn `--timeout-graceful-shutdown 10` 已生效
+  - 合入 main 后（含 PR #6 理财目录 500 款）用户同意再次部署 main `8aa2305`，部署前备份 `/opt/saydo/data/backup-2026-11-28-1410-before-8aa2305.db`；`/api/health` 正常、线上 `index-DuWq6MNk.js` 与本机构建一致、线上库理财产品 500 款、部署后 5 分钟后端日志无错误；复测一轮重置 187 ms、`/api/me` 服务端 3 ms
 - [x] 5.2 线上脚本复测：一个测试账号重置演示数据，另一个账号同时连续请求 `/api/me` 10 次，全部 1 秒内返回，Caddy 日志同时段无 5xx；记录重置接口耗时
   - 3 轮：Caddy 日志重置接口 151–183 ms（改造前 4.6–4.8 秒），另一账号 30 次 `/api/me` 全部 200、服务端耗时 3 ms，同时段无 5xx
   - 客户端单次约 1.3 秒，其中 TLS 握手约 1 秒，与无并发时相同，是本机到新加坡的网络耗时
