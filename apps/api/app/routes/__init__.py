@@ -684,6 +684,9 @@ def account_me(db: Session = Depends(get_db), user_id: int = Depends(current_use
 
 
 @public.post("/me/reset")
-def account_reset(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
-    login.reset(db, user_id)
+def account_reset(request: Request, db: Session = Depends(get_db)):
+    # 先拒绝无效的登录凭证；需要读用户表的会话版本校验留在重置事务里。
+    if get_settings().auth_mode == "session" and session.read(request) is None:
+        raise HTTPException(401, "请先登录", headers=_LOGIN_REQUIRED)
+    login.reset(db, lambda: current_user_id(request, db))
     return {"ok": True}
