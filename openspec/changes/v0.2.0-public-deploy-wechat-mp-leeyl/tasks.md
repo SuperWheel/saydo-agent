@@ -45,7 +45,9 @@
   - 证据：`cd apps/web && npx playwright test` → 36 passed（原有 24 个、账号与链接 8 个、返回键 4 个）；`npm run build` → built，`dist/` 含 manifest 与图标
   - 证据：按 `apps/web/design.md` 与 Claude Design 画布重做登录页、链接落地页、账号页与原话带入提示，390×844 截图逐页对照画板
 - [ ] 3.5 接上任务 2、4 的真实后端，在 `AUTH_MODE=session` 下走一遍登录、重置与公众号链接（真实验收）
-  - （未执行：后端账号与链接接口在并行分支，待集成后验证）
+  - 证据（2026-11-28，线上 `AUTH_MODE=session`）：用户在手机微信里点公众号绑定卡片 → 打开 `https://saydo.leeyl.de/l/<token>` → 手机号登录 → 绑定完成；之后在公众号发转账类消息收到办理卡片（卡片打开后的原话带入未单独记录）
+  - 证据：安卓模拟器加载线上网页，用测试号登录 → 人脸页 → 聊天页，顶栏显示「用户 1234」（见 6.3）
+  - 未执行：线上「重置我的演示数据」与退出登录尚未在真实后端走一遍
 
 ## 4. 公众号通道与签名链接 〔后端｜8h｜前置 2〕
 - [x] 4.1 新增 `/wx/callback`：GET 校验签名返回 echostr，POST 解析 XML，支持明文与安全模式；伪造签名与过期时间戳被拒绝；pytest 覆盖
@@ -62,7 +64,9 @@
   - 证据：`uv run pytest -q tests/test_reply_window.py` → 9 passed；`tests/test_wechat_mp.py -k "slow or third_attempt or fast_reply or late_reply"` → 6 passed，覆盖第 1、2 次挂起不回复、第 3 次回「查看结果」卡片且不写库、对话只执行一次、结果生成后链接可打开、模型占用 SQLite 写锁时仍能回卡片；实现见 `apps/api/app/channels/reply_window.py`（进程内存去重，部署必须单 worker）
   - 证据：全量 `cd apps/api && uv run pytest -q` → 2013 passed in 250.65s（默认配置，含现有全部后端测试与审查修复的补测）
 - [ ] 4.6 用微信公众平台测试号联调回调、关注、绑定、只读回复、降权与超时卡片（真实验收）
-  - （未执行：等待公网部署）
+  - 说明：测试号只支持明文模式，而公网会话模式只接受安全模式回调（见 4.1），所以直接在正式公众号上联调，结果记在 7.1
+  - 已在正式公众号上通过：回调校验、关注、绑定、只读回复（查余额）、降权（转账回办理卡片）
+  - 未执行：约 13 秒超时后的「查看结果」卡片尚未在真机上触发
 
 ## 5. 部署到 saydo.leeyl.de 〔后端｜5h｜前置 1, 2〕
 - [x] 5.1 仓库新增 Caddyfile、systemd 服务文件与环境变量样例（单 worker、`DEV_ROUTES=false`、`AUTH_MODE=session`），真实环境文件不进仓库
@@ -89,7 +93,8 @@
   - 证据（2026-11-28）：`kill -9` 主进程 226058 → 4 秒后 `ActiveState=active`、`SubState=running`、新 PID 226914、`NRestarts=1`；外网 `/api/health` 仍为 `ok: true`
   - 证据（2026-11-28，用户同意后）：06:28:34 UTC 执行 `systemctl reboot`，开机时间由 2026-11-23 09:14:34 变为 2026-11-28 06:28:43；`saydo-api` 06:28:52、`caddy` 06:28:53 进入 active，vpn-xray、vpn-cloudflared 同样 active
   - 证据：重启期间不登录服务器，从外网轮询，06:28:53 起首页返回 200；06:29:05 首页 200，`/api/health` 为 `ok: true`、`admin_protected: true`
-  - 未执行：企业微信「查余额」与模型对话耗时，需用户先在服务器环境文件填入企业微信凭据和 `DEEPSEEK_API_KEY`
+  - 证据（2026-11-28）：用户在服务器环境文件填入 `DEEPSEEK_API_KEY` 并重启后，外网 `/api/health` 的 `llm.ready` 为 true（provider deepseek）；服务器上直接调用一次模型耗时 1.23 秒（不含工具调用与知识库检索）
+  - 未执行：企业微信「查余额」（服务器未填企业微信凭据）；完整一轮对话的端到端耗时未测
 
 ## 6. PWA 与安卓套壳 〔前端｜3h｜前置 5〕
 - [x] 6.1 网页补 manifest、图标、standalone 显示与安全区样式
@@ -99,15 +104,31 @@
 - [x] 6.3 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
   - 证据：`apps/android-shell/`（Capacitor 8.6.3，`capacitor.config.json` 的 `server.url` 与 `allowNavigation` 只含 saydo.leeyl.de）；`npx cap add android`、`npx cap sync android` 成功；`MainActivity.java` 用 `OnBackPressedDispatcher` 处理返回键；站外链接由 Capacitor `BridgeWebViewClient` 交给系统浏览器
   - 证据：网页弹层打开时写一条浏览器历史，返回键先关弹层（`apps/web/src/backstack.js`、`backAware.js` 全局包装 Vant Popup / ActionSheet / Dialog）；`npx playwright test e2e/back.spec.js` → 4 passed
-  - 本机没有 JDK 与 Android SDK，`./gradlew assembleDebug` 未在本机执行，首次编译在 6.4 的 CI
+  - 证据（2026-11-28）：本机装 Temurin JDK 21.0.13.1（Adoptium 压缩包，校验和已核对）与 Android 命令行工具（platform-tools、platforms;android-36、build-tools;36.0.0），`npx cap sync android` 后 `./gradlew assembleDebug` → BUILD SUCCESSFUL；`aapt2 dump badging`：包名 de.leeyl.saydo、versionName 0.2.0、targetSdk 36、权限只有 INTERNET 与 ACCESS_NETWORK_STATE
+  - 证据：套壳补全。启动页按 design.md 第 8 节（`bg` 底、96dp logo 红底版、Android 12+ 底部徽标）；图标换成选定 logo 红底版（矢量自适应图标）；`server.errorPath` 指向内置离线页 `www/offline.html`；`MainActivity` 让启动页保持到首页加载完（最多 8 秒），离线页上返回键直接退出，重试成功后清掉离线页历史
+  - 证据（Android 16 模拟器，Pixel 7 配置，系统 WebView 134）：
+    - 启动页：底色取样 (242,244,247) 即 #f2f4f7；红色图标实测 95.2×95.2dp，居中；底部徽标「演示环境 · 模拟数据」可见
+    - 加载线上网页：打开后显示 saydo.leeyl.de 登录页；用 e2e 测试号 13800001234 获取模拟验证码、点「填入」、登录 → 人脸页 →「开始验证」→ 聊天页（顶栏「用户 1234」）；页面脚本 `/assets/index-Deqt_ihf.js` 与 `curl https://saydo.leeyl.de/` 一致
+    - 返回键：打开「设置」弹层（history.length 1→2），按返回键弹层关闭、App 仍在前台；首页再按返回键回到桌面
+    - 站外链接：在页面插入与知识卡片「官方原文」相同写法的链接（`target="_blank"`，https://example.com/），adb 真实点击 → 打开系统 Chrome；返回后 App 停在原页面，未重新加载
+    - 没网：飞行模式下冷启动显示离线页「网络未连接」，不白屏；断网时点「重新加载」仍停在离线页；离线页按返回键回到桌面；关闭飞行模式约 1 秒后自动回到线上首页，history.length 为 1，再按返回键回到桌面
+    - 安全区：WebView 134 低于 140，Capacitor 按原生方式给页面四周留出系统栏边距（WebView 起点 y=136px），状态栏白底深色图标，与网页白色顶栏一致
+  - 未验证：WebView 140 以上的贴边模式（`env(safe-area-inset-*)` 生效的路径）；Android 11 及以下的启动页（无底部徽标，图标尺寸未实测）
 - [x] 6.4 新增 GitHub Actions 工作流构建 debug APK
   - 证据：`.github/workflows/android-apk.yml`（手动触发与 `apps/android-shell/**` 变更触发，JDK 21、Android SDK、上传 `app-debug.apk`）；PyYAML 解析通过，各 Action 主版本经 `gh api` 核对为最新发行版
-  - （未执行：工作流尚未在 GitHub 上运行，需推送后触发）
-- [ ] 6.5 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
-  - （未执行：需真机与 CI 构建）
+  - 证据（2026-11-28，用户同意推送后）：推送 `claude/req11-android-898db8`（d156389）自动触发 run 46123533231（https://github.com/SuperWheel/saydo-agent/actions/runs/46123533231），07:57:13–07:59:13 UTC 共 2 分钟，conclusion success，13 个步骤全部 success
+  - 证据：产物 `saydo-android-debug-apk`（zip 3.5 MB，2026-12-28 过期），解压得 `app-debug.apk`（sha256 `58be321c…efa1`）；`aapt2 dump badging` 包名、版本、targetSdk 36、权限与本机构建相同；APK 文件清单、`offline.html`、`capacitor.config.json` 与本机构建一致
+- [x] 6.5 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
+  - 模拟器上已通过的项见 6.3；APK 为本机构建的 debug 包（sha256 `991c6788…8a01`，4.1 MB），CI 产物见 6.4
+  - 证据（2026-11-28）：用户在安卓真机上安装并验收，反馈「已经通过了」；机型、系统版本和逐项结果未记录
 
 ## 7. 切换正式公众号、外网验收与文档 〔测试｜4h｜前置 3, 4, 5, 6〕
 - [ ] 7.1 回调切换到 saydo 公众号，复测关注、绑定与只读回复；核实自定义菜单接口权限并记录
+  - 证据（2026-11-28）：公众号「言行SayDo」（个人主体、未认证，AppID wx2b82b47907d85630）在微信开发者平台启用消息推送，URL `https://saydo.leeyl.de/wx/callback`，安全模式；Token 与 EncodingAESKey 由服务器生成后只写入 `/etc/saydo/saydo.env`，用户自己粘贴到平台，未进仓库与日志
+  - 证据：用户手机实测：关注回欢迎语与绑定卡片 → 绑定 → 查余额直接回文字 → 转账类消息回办理卡片，截图已发到会话
+  - 证据：图文卡片带封面（提交 8d17561，`/covers/cover-{bind,handoff,result}.png`，900×383）；外网三张图均 200 `image/png`，与仓库文件逐字节一致；公众号头像已换成选定 logo，已提交微信审核
+  - 说明：平台提示启用消息推送后，公众号后台的自动回复与自定义菜单停用
+  - 未执行：自定义菜单接口权限未核实（个人未认证账号，且本项目只用被动回复，不配 AppSecret）
 - [ ] 7.2 用两台外网设备、两个微信号逐条走 PRD 第五章验收场景，结果写进测试记录
 - [ ] 7.3 README、`docs/04-部署说明.md` 补体验地址、公众号二维码、账号与重置说明；`docs/10-企业微信配置教程.md` 补登录与绑定变化
 
