@@ -8,7 +8,7 @@ import WealthProductSheet from './WealthProductSheet.vue'
 
 const MAX_COMPARE = 4
 
-defineProps({ card: { type: Object, required: true } })
+const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['select'])
 const open = ref('')
 const picked = ref([]) // 按勾选先后保存 code，这个顺序决定对比页的产品颜色
@@ -27,6 +27,17 @@ function openCompare() {
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
+const budget = props.card.budget || {}
+const amount = ref(budget.amount_fen == null ? '' : String(budget.amount_fen / 100))
+const retain = ref(budget.retain_fen == null ? '' : String(budget.retain_fen / 100))
+const needOn = ref(budget.need_on || '')
+const editing = ref(Boolean(props.card.needs_budget))
+
+function screen() {
+  emit('select', { label: '按用款安排筛选理财', detail: needOn.value,
+    selection: { type: 'wealth_budget', amount: amount.value, retain: retain.value, need_on: needOn.value } })
+}
+
 function buy(b) {
   open.value = ''
   emit('select', { label: `申购${b.name}`, detail: `¥${b.amount}`,
@@ -40,6 +51,14 @@ function buy(b) {
     <div class="cond">
       风险承受能力 <b>{{ card.profile.level }}</b> · 可购 {{ card.profile.range }}<span v-if="card.condition"> · {{ card.condition }}</span>
     </div>
+    <button v-if="!editing" type="button" class="budget-toggle" @click="editing = true">调整预算或用款日</button>
+    <form v-if="editing" class="budget-form" @submit.prevent="screen">
+      <label>本笔拟投金额（元）<input v-model="amount" type="number" min="0.01" step="0.01" required /></label>
+      <label>必须保留金额（元）<input v-model="retain" type="number" min="0" step="0.01" required /></label>
+      <label>最早用款日<input v-model="needOn" type="date" :min="card.today" required /></label>
+      <button type="submit" class="budget-toggle">筛选产品</button>
+    </form>
+    <p v-if="!card.needs_budget && !card.items.length">当前条件下没有合格产品。</p>
     <div v-for="(p, i) in card.items" :key="p.code" class="item" data-testid="wealth-item" @click="open = p.code">
       <div class="top">
         <span class="name"><i class="rank">{{ i + 1 }}</i>{{ p.name }}</span>
@@ -72,11 +91,14 @@ function buy(b) {
     <div v-if="card.diff" class="diff">{{ card.diff }}</div>
     <template v-if="card.filtered.length">
       <div class="sec">没有推荐的产品</div>
-      <div v-for="f in card.filtered" :key="f.name" class="row small"><span class="k">{{ f.name }}</span><span class="v">{{ f.reason }}</span></div>
+      <div v-for="f in card.filtered" :key="f.name" class="row small">
+        <button type="button" class="public-detail" @click="open = f.code">{{ f.name }} · 公开资料</button>
+        <span class="v">{{ f.reason }}</span>
+      </div>
     </template>
-    <div class="meta">打分权重：{{ card.weights }}</div>
+    <div v-if="card.weights" class="meta">打分权重：{{ card.weights }}</div>
     <div class="meta">{{ card.disclaimer }}</div>
-    <div class="meta">数据来源：{{ card.source }} · {{ card.as_of }}</div>
+    <div class="meta">条款与数据截至 {{ card.as_of }} · {{ card.source }}</div>
     <van-popup :show="!!open" position="bottom" round closeable class="sheet-pop" :style="{ maxHeight: '86%' }" teleport="body"
                @update:show="(v) => { if (!v) open = '' }">
       <WealthProductSheet :code="open" @buy="buy" />
@@ -85,6 +107,12 @@ function buy(b) {
 </template>
 
 <style scoped>
+.budget-form { display: grid; gap: 8px; margin: 12px 0; }
+.budget-form label { display: grid; gap: 3px; font-size: var(--fs-sm); }
+.budget-form input { padding: 8px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.budget-toggle, .public-detail { color: var(--brand); cursor: pointer; }
+.budget-toggle { padding: 8px; margin-bottom: 8px; background: var(--brand-soft); border-radius: var(--radius-sm); }
+.public-detail { text-align: left; background: none; border: 0; }
 .cond { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 8px; }
 .cond b { color: var(--ink); }
 .item { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 12px; cursor: pointer; transition: border-color .15s, background .15s; }

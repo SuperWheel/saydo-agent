@@ -1,0 +1,10 @@
+pm:
+  title: 【需求】通用体验：App 和网页打开时不再长时间白屏，一个慢写入不再拖住所有人的请求
+  version: 0.2.0
+  creator: leeyl
+  creator_name: Leeyl
+  requirement: REQ-0015
+  prd: docs/prd/2026-11-28-v0.2.0-REQ-0015.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-28

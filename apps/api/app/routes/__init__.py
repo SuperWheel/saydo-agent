@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,7 @@ from ..tools.bill import DETAIL_MAX_DAYS, txn_detail
 from ..tools import card as card_tools
 from ..tools.wealth import all_products, compare_data, latest_profile, product_detail, product_list, scrub
 from ..tools.automation import pot_txns
+from ..tools.transfer import transfer_receipt
 
 
 
@@ -94,7 +95,8 @@ def chat(body: ChatIn, db: Session = Depends(get_db), user_id: int = Depends(cur
     foreign_session, selection = ownership.foreign_chat_refs(db, user_id, body.session_id, body.selection)
     session_id = None if foreign_session else body.session_id
     r = handle_turn(db, user_id=user_id, session_id=session_id, text=body.text, selection=selection)
-    return {"session_id": r.session_id, "trace_id": r.trace_id, "reply": {"text": r.text, "source": r.source,
+    return {"session_id": r.session_id, "trace_id": r.trace_id, **({"hide_user_text": True} if r.hide_user_text else {}),
+            "reply": {"text": r.text, "source": r.source,
             "ai_generated": r.ai_generated, "workflow": r.workflow, "elapsed_ms": r.elapsed_ms}, "cards": r.cards}
 
 
@@ -124,13 +126,14 @@ def cancel(action_id: str, db: Session = Depends(get_db), user_id: int = Depends
 
 
 class VerifyIn(BaseModel):
-    factor: Literal["face", "sms"]
-    value: str = Field(max_length=200)
+    factor: Literal["face", "sms", "pay_password"]
+    value: SecretStr = Field(max_length=200)
 
 
 @api.post("/auth/challenges/{challenge_id}/verify")
 def verify(challenge_id: str, body: VerifyIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
-    return _outcome(actions.verify_factor, db, challenge_id=challenge_id, factor=body.factor, value=body.value,
+    return _outcome(actions.verify_factor, db, challenge_id=challenge_id, factor=body.factor,
+                    value=body.value.get_secret_value(),
                     user_id=user_id)
 
 
@@ -155,6 +158,15 @@ def wealth_products(db: Session = Depends(get_db), user_id: int = Depends(curren
         products = all_products(db)
         profile = latest_profile(db, user_id)
     return product_list(products, profile)
+
+
+@api.get("/transfers/{action_id}")
+def original_transfer(action_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    ownership.require_request_record(db, PendingAction, action_id, user_id)
+    try:
+        return transfer_receipt(db, user_id, action_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
 
 
 @api.get("/wealth/products/{code}")
@@ -460,6 +472,7 @@ _ENTRY_EVENTS = {"entry_face_passed", "entry_face_failed"}
 
 def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
     first = next((e for e in events if e.event_type == "user_message"), None)
+    first_event = events[0].event_type
     level, outcome, flags = None, "replied", []
     for e in events:
         p = e.payload
@@ -471,7 +484,14 @@ def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
             outcome = _OUTCOME_EVENTS[e.event_type] or p.get("status", "succeeded")
         if e.event_type == "injection_suspected":
             flags = p.get("flags", [])
-    text = first.payload.get("text") if first else ("进入前人脸核身" if events[0].event_type in _ENTRY_EVENTS else None)
+    if first is not None:
+        text = first.payload.get("text")
+    elif first_event in _ENTRY_EVENTS:
+        text = "进入前人脸核身"
+    elif first_event == "confidentiality_blocked":
+        text, outcome = "内部提示索取已拒绝", "blocked"
+    else:
+        text = None
     return {"trace_id": trace_id, "session_id": events[0].session_id, "text": text,
             "started_at": events[0].created_at.isoformat(), "ended_at": events[-1].created_at.isoformat(),
             "events": len(events), "level": level, "outcome": outcome, "flags": flags,

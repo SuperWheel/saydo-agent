@@ -357,7 +357,7 @@ def test_other_domain_comparisons_match_main(phrase, expected):
 
 def test_mixed_comparison_carries_distinct_count_through_confirmation(client):
     set_profile(4)
-    sid = say(client, "推荐理财")["session_id"]
+    sid = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")["session_id"]
     pick = only(say(client, "第一个和WM01、WM02、WM03、WM04、WM01对比一下", sid))
     selected = pick["options"][0]["selection"]
     assert selected["codes"] == ["WM06", "WM01", "WM02", "WM03"]

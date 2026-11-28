@@ -274,7 +274,7 @@ def test_read_only_query_goes_through_agent_and_renders_plain_text(client):
         assert len(db.scalars(select(ChatSession).where(ChatSession.channel == "wecom")).all()) == 1
 
 
-@pytest.mark.parametrize("text", ["钱都花哪了", "我的卡状态", "我有哪些订阅", "我的理财这个月赚了多少", "跨行转账多久到账"])
+@pytest.mark.parametrize("text", ["钱都花哪了", "我的卡状态", "我的理财这个月赚了多少", "跨行转账多久到账"])
 def test_other_read_only_queries_are_answered(client, text):
     r = turn(text)
     assert not r.downgraded and r.text and H5 not in r.text and len(r.text) <= 220
@@ -282,12 +282,13 @@ def test_other_read_only_queries_are_answered(client, text):
 
 
 @pytest.mark.parametrize("text", ["给赵磊转100", "和小王小李AA 300", "把尾号1234的卡锁了", "取消爱奇艺",
-                                  "帮我买稳盈30天 1万", "下周六老婆生日订花订蛋糕", "存5000到心愿罐"])
+                                  "帮我买稳盈30天 1万", "下周六老婆生日订花订蛋糕", "存5000到心愿罐",
+                                  "我有哪些订阅", "最近有哪些订阅要扣费"])
 def test_write_requests_are_downgraded_before_agent(client, text):
     r = turn(text)
     assert r.downgraded
     assert re.fullmatch(rf"{re.escape(H5)}/l/[\w-]{{20,}}", r.link)
-    assert r.text == f"这项操作需要在言行 App 内确认。点开链接（10 分钟内有效，只能打开一次），这句话会自动带进言行 App，核对后点发送：{r.link}"
+    assert r.text == f"这项操作需在言行银行网页确认和核身。点开链接（10 分钟内有效，只能打开一次），核对带入的请求后再点发送：{r.link}"
     assert text not in r.text
     with new_session() as db:
         assert db.scalars(select(PendingAction)).all() == []

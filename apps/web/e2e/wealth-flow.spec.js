@@ -64,7 +64,7 @@ test('REQ-0004 A 测评过期申购：问卷保存后直接接回原申购', asy
 test('REQ-0004 B 序号对比：确认产品、刷新保持、添加到四款', async ({ page }) => {
   await say(page, '我想做个风险测评')
   await saveC5Assessment(page)
-  await say(page, '推荐理财')
+  await say(page, '推荐理财，拟投20000元，保留0元，365天后用款') // REQ-0009 起推荐要先给预算
 
   const recommendation = page.locator('.card.rec').filter({ hasText: '为你筛选的理财产品' })
   await expect(recommendation).toBeVisible()

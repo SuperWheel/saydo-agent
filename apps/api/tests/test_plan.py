@@ -6,7 +6,7 @@ from datetime import datetime
 from app.db import new_session
 from app.models import Account, MerchantOrder, PendingAction, TaskPlan, WishPot
 
-from .conftest import confirm, say
+from .conftest import confirm, confirm_only, say
 from .helpers import BALANCE, after_travel, balance, events, ledger_ok, pass_auth
 
 BIRTHDAY = "下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐"
@@ -21,6 +21,9 @@ def card(r: dict, type_: str = "confirm") -> dict:
 
 
 def op(client, sid: str, plan: dict, name: str) -> dict:
+    if name == "confirm" and plan.get("sign_action"):
+        ok(client, plan["sign_action"])
+        return sync(client, sid)
     return say(client, "", sid, selection={"type": "plan", "plan_id": plan["plan_id"], "op": name})
 
 
@@ -41,8 +44,8 @@ def statuses(plan: dict) -> dict[str, str]:
 
 
 def ok(client, confirm_card: dict) -> dict:
-    out = confirm(client, confirm_card).json()
-    if confirm_card["title"] == "存入心愿罐":
+    out = confirm_only(client, confirm_card).json()
+    if confirm_card["title"] == "存入心愿罐" or confirm_card["level"] == "YELLOW":
         assert out["status"] == "awaiting_auth" and out["card"]["mode"] == "any"
         out = pass_auth(client, out["card"])
     assert out["status"] == "succeeded", out

@@ -1,11 +1,14 @@
 """言行 SayDo Agent 后端入口。启动：uv run uvicorn app.main:app --reload"""
 
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
+from starlette.concurrency import run_in_threadpool
 
 from .channels import wechat_mp, wecom
 from .config import get_settings
@@ -14,6 +17,7 @@ from .db import Base, init_engine, new_session
 from .knowledge import warm_embeddings
 from .routes import admin, api, dev, public
 from .routes.link import router as link_router
+from .security.password_service import needs_secure_channel
 from .tools import bank  # noqa: F401  注册银行工具
 from .tools import bill  # noqa: F401  注册账单分析工具
 from .tools import card  # noqa: F401  注册卡片工具
@@ -64,13 +68,24 @@ def create_app() -> FastAPI:
         await wecom.shutdown()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/auth/challenges/"):
+            return JSONResponse(status_code=422, content={"detail": "验证请求格式无效，请重新输入"})
+        if request.url.path == "/api/chat" and isinstance(exc.body, dict):
+            text = exc.body.get("text")
+            if isinstance(text, str) and needs_secure_channel(text):
+                return JSONResponse(status_code=422, content={"detail": "消息格式无效，请勿在聊天中输入密码或验证码"})
+        return await request_validation_exception_handler(request, exc)
+
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
         # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记。
         # SQLite 可能要等上一个请求释放写锁；放到线程里等，事件循环才能继续调度那个请求。
         # 公众号回调不在这里补：验签前不碰数据库，免得等 SQLite 写锁错过微信的 5 秒窗口；处理消息的工作线程会补
+        # 放到线程池里跑：BEGIN IMMEDIATE 等写锁会阻塞线程，在事件循环里等会卡住持锁请求的收尾（关会话释放锁），互相等到超时
         if not request.url.path.startswith("/wx/"):
-            await asyncio.to_thread(_catch_up_calendar)
+            await run_in_threadpool(_catch_up_calendar)
         return await call_next(request)
 
     app.include_router(public)

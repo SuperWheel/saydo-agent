@@ -2,6 +2,7 @@
 // 计划卡（WS7）：多步任务的 DAG 和每步状态。确认计划只是同意按这个顺序办，
 // 每一笔存入、下单、转账仍会单独出确认卡。按钮通过 select 回传给对话（selection.type = plan）。
 import { computed, ref } from 'vue'
+import ConfirmCard from './ConfirmCard.vue'
 import { showToast } from 'vant'
 import { api } from '../../api'
 import { icon } from '../../icons'
@@ -20,7 +21,7 @@ const OPS = {
   handoff: { label: '转人工', type: 'default', detail: '坐席接手，办理暂停' },
   resume: { label: '补款后继续', type: 'danger', detail: '重新核对余额后按原授权下单' },
 }
-const ops = computed(() => props.card.ops.filter((o) => OPS[o]))
+const ops = computed(() => props.card.ops.filter((o) => OPS[o] && !(o === 'confirm' && props.card.sign_action)))
 const live = computed(() => ['draft', 'running', 'waiting', 'awaiting_funds', 'rolling_back'].includes(props.card.status))
 
 function lockBudget() { // 活期付款的计划：先把预算存进心愿罐，到期从罐里付，不怕那天钱不够
@@ -73,6 +74,8 @@ async function fastForward() { // 演示：快进到临期时间，触发自动�
       </li>
     </ol>
     <div class="hint">{{ card.hint }}</div>
+    <ConfirmCard v-if="card.status === 'draft' && card.sign_action" :card="card.sign_action"
+                 @outcome="emit('outcome', $event)" @select="emit('select', $event)" />
     <div v-if="live && card.budget_lock && card.ops.includes('lock_budget')" class="lock" data-testid="plan-lock-budget">
       <div class="lock-text">现在从活期付款，到期那天余额不够就付不了。可以先把 ¥{{ card.budget_lock.amount }} 存进心愿罐专款专用。</div>
       <van-button size="small" plain type="danger" block @click="lockBudget">先存入心愿罐锁定预算</van-button>

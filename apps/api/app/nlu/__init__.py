@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 
 from ..models import Contact
 from ..money import parse_amount
+from .authorization_guidance import authorization_effect_query
+from .plan_guidance import plan_scope_query
+from .payment_guidance import payment_evidence_query
 
 _AMOUNT_CHARS = r"\d零〇一壹二两贰三叁四肆五伍六陆七柒八捌九玖十拾百佰千仟万萬wWkK亿点.,"
 _AMOUNT_SPAN = re.compile(rf"[¥￥]?[{_AMOUNT_CHARS}]+(?:块|元)?(?:[零一二两三四五六七八九\d](?:毛|角)?)?(?:[零一二两三四五六七八九\d]分)?(?:块钱|块|元)?")
@@ -116,15 +119,82 @@ def pot_intent(text: str) -> RuleIntent | None:
     return None
 
 
+# 把引用中的业务动词和用户本轮在引号外提出的办理要求分开。
+_QUOTED_EXAMPLE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+_TEXT_EDITS = (
+    ("标题", re.compile(r"(?:起|取|拟|加|写)(?:一?个|一条|一下)?(?:简短的?)?(?:标题|题目)")),
+    ("译文", re.compile(r"翻译|译成|译为")),
+    ("改写", re.compile(r"改写|改成过去时|换种说法")),
+)
+
+
+def quoted_bank_edit(text: str) -> tuple[str, str] | None:
+    """对用户给出的银行业务例句拟题、改写或翻译。所引文字是素材。"""
+    quoted = _QUOTED_EXAMPLE.search(text)
+    if not quoted or not re.search(r"记账|账单|转账|转给|给.{1,8}转|汇款|付款|收款|扣款|流水|回执|银行卡|信用卡|借记卡|持仓|赎回|理财|还款", text):
+        return None
+    outside = _QUOTED_EXAMPLE.sub(" ", text)
+    for kind, pattern in _TEXT_EDITS:
+        if pattern.search(outside):
+            return kind, quoted.group()[1:-1]
+    return None
+_DIRECT_SERVICE = re.compile(
+    r"\s*(?:也|先|再|现在|实际|直接|还是|想|请|麻烦|帮我|替我|给我|我想|我要)*"
+    r"(?:查一下|查一查|查查|查看|查询|查我的|查这|核对一下|核实一下|转账给|给.{1,6}转|"
+    r"停止|停掉|关闭|取消|退订|办理)")
+_CHECK_METHOD = re.compile(r"(?:怎么|怎样|如何|去哪(?:里|儿)|在哪(?:里|儿))(?:自己|自行|去|能)?"
+                           r"(?:(?:通过|根据|用)[^，,。；;！？!?]{1,12}?)?(?:核对|核实|核验|查证|查账|查看|查询)")
+_CHECK_SUBJECT = re.compile(r"转账|付款|支付|扣款|收款|汇款|流水|回执|交易记录|账单|款项")
+_SUB_COMPARE = re.compile(r"区别|差别|不同|一样吗|一回事吗|等于|是否等同")
+_REDEEM_DEFINITION = re.compile(
+    r"赎回\s*(?:这(?:个词|一术语|两个字))?\s*(?:的?(?:含义|意思|定义)|是(?:什么意思|指什么|啥意思|什么)|指(?:的)?(?:是)?什么)"
+    r"|(?:什么是|什么叫(?:做)?|何谓)\s*(?:理财(?:产品)?(?:的)?)?赎回(?:理财产品)?(?=[，,。；;！？!?\s]|$)"
+    r"|(?:解释|说明)(?:一下|下)?\s*(?:理财术语)?赎回(?:这个词|的含义)?(?=[，,。；;！？!?\s]|$)")
+_REDEEM_OTHER_REQUEST = re.compile(
+    r"(?:帮我|替我|给我|我要|我想|请|然后|顺便|再)(?:把.{0,12})?(?:赎回|卖出|查|买入|转账)"
+    r"|(?:到账|费用|手续费|进度|持仓).{0,6}(?:多少|多久|几天|如何|怎么|是什么)"
+    r"|(?:多久|何时|几天|什么时候)(?:能|会|才)?到账")
+
+
+def _asks_redemption_meaning(text: str) -> bool:
+    # 保留被引作术语的单个词；示例句里的金额、产品和业务动词不参与意图识别。
+    subject = _QUOTED_EXAMPLE.sub(lambda m: "赎回" if m[0][1:-1].strip() == "赎回" else " ", text)
+    return bool(_REDEEM_DEFINITION.search(subject) and not _REDEEM_OTHER_REQUEST.search(subject))
+
+
+def public_guidance_query(text: str) -> str | None:
+    """用户在问怎样自行核对或两种服务的区别；另有明确办理指令时保留原业务分流。"""
+    outside = _QUOTED_EXAMPLE.sub(" ", text)
+    payment_query = payment_evidence_query(outside, _QUOTED_EXAMPLE.findall(text))
+    if payment_query or (_CHECK_METHOD.search(outside) and _CHECK_SUBJECT.search(text)):
+        query = payment_query or "如何通过交易流水和转账回执核对付款结果"
+    elif (_SUB_COMPARE.search(outside) and re.search(r"会员|订阅|退订", text)
+          and re.search(r"代扣|自动扣款|扣款授权", text)):
+        query = "停止本行代扣与取消商户订阅的区别"
+    elif _asks_redemption_meaning(text):
+        query = "理财术语赎回的定义和含义"
+    else:
+        return authorization_effect_query(outside) or plan_scope_query(outside)
+    clauses = re.split(r"[，,。；;！？!?]|然后|顺便|同时|并且|再帮我", outside)
+    for clause in clauses:
+        if _DIRECT_SERVICE.match(clause) and not (_CHECK_METHOD.search(clause) or _SUB_COMPARE.search(clause)):
+            return None
+    return query
+
+
 def rule_intent(text: str) -> RuleIntent:
     """模型不可用时的兜底识别，只覆盖 M0 的两条链路。"""
     memo = (m := _MEMO.search(text)) and m.group("memo")
     from .transfer import asks_aa_status, parse_aa, phone_transfer_slots  # 转账补全：手机号、AA
 
+    if query := public_guidance_query(text):
+        return RuleIntent("faq", {"query": query})
     if pot := pot_intent(text):
         return pot
     if slots := phone_transfer_slots(text):  # 槽位里是脱敏号码，提议工具再从原话还原
         return RuleIntent("transfer", {**slots, "memo": memo})
+    if requests_credit_line_change(text):
+        return RuleIntent("credit_line_change")
     if _faq_intent(text) or asks_rule(text):  # 知识问答（WS9）排在 AA、理财、订阅、卡片之前：「AA 收款怎么操作」「信用卡挂失要钱吗」问的是规则，不是办理
         return RuleIntent("faq")
     if asks_aa_status(text):
@@ -192,6 +262,21 @@ _CARD_SETTINGS = [
 _SWITCH_OFF = re.compile(r"关闭|关掉|关了|关上|停用|禁止|禁用|不允许|不让|屏蔽|停掉")
 _SWITCH_ON = re.compile(r"开通|开启|打开|允许|启用|开放|放开|恢复")
 _CARD_SETTINGS_ANY = re.compile(r"限额|额度|限制|境外|海外|线上|网上|无卡|ATM|取现|虚拟卡|单笔|单日|每天|每日")
+_CREDIT_LINE = r"(?:信用卡(?:的)?(?:临时|固定|总|信用|授信|透支|可用)?额度|(?:信用|授信|透支)额度)"
+_ADJUST_LINE = r"(?:提[至到高升]|调[至到高低整]|上调|下调|降[至到低]|增[加至]|减少|改[成为到]|变更)"
+_CREDIT_LINE_CHANGE = re.compile(
+    rf"{_CREDIT_LINE}(?:能不能|能否|可以|能|想|需要|帮我|给我|申请|要){{0,2}}{_ADJUST_LINE}"
+    rf"|{_ADJUST_LINE}(?:一下|我的|我|这张卡的|这张|我的这张)?{_CREDIT_LINE}"
+    r"|信用卡(?:申请|能否|能不能|能|怎么|如何|想|可以|临时|固定|给我|帮我|要){0,3}(?:提额|降额|调额)"
+    r"|申请(?:信用卡的?)?(?:临时|固定)额度"
+)
+
+
+def requests_credit_line_change(text: str) -> bool:
+    """识别发卡行授信额度调整，与查询可用额度、设置交易限额分别处理。"""
+    return bool(_CREDIT_LINE_CHANGE.search(text))
+
+
 # 「我的银行卡」「几张信用卡」：卡前面可以带卡种；「查看我的银行卡」「银行卡列表」也是查卡
 _CARD_KIND_WORD = r"(?:银行|储蓄|借记|信用)?"
 _CARD_LIST = re.compile(rf"我的{_CARD_KIND_WORD}卡|(?:几|多少)张{_CARD_KIND_WORD}卡|哪些{_CARD_KIND_WORD}卡|查.{{0,3}}卡"
@@ -328,7 +413,7 @@ def _wealth_intent(text: str) -> RuleIntent | None:
 
 
 # ---------- 订阅代扣（WS6）：总览、临期扣费、取消 / 停止代扣。商户参数由 tools/subscription.py 从原话里找 ----------
-_SUB_WORD = re.compile(r"订阅|会员|自动续费|续费|代扣|免密支付|自动扣费|自动扣款|包月")
+_SUB_WORD = re.compile(r"订阅|会员|自动续费|续费|代扣|免密支付|自动扣费|自动扣款|即将扣费|扣费提醒|包月")
 _SUB_MERCHANT = re.compile(r"爱奇艺|腾讯视频|网易云|QQ音乐|qq音乐|keep|Keep|KEEP|中国移动")
 _SUB_CANCEL = re.compile(r"取消|退订|停(掉|止|用|了)|关(掉|闭|了)|解约|不(想|要)再?(续|订|扣|用)|别再扣|不续")
 _SUB_UPCOMING = re.compile(r"(快|要|将|即将|马上|最近|这几天|近期|这周|下周|未来|接下来|明天).{0,8}(扣费|扣款|续费|扣钱)"
@@ -449,6 +534,8 @@ def asks_rule(text: str) -> bool:
 
     if not _RULE_Q.search(text) or _RULE_Q_NOT.search(text) or has_action_slots(text) or _FAQ_SELF.search(text):
         return False
+    if mandate_intent(text) and re.search(r"(?:^|[，,])\s*不(?:需要|用)(?:输入|输)?密码[。！!]?\s*$", text):
+        return False  # 「开通免密，不需要密码」表达办理意图；授权表单仍按银行规则核身。
     if _CARD_LOST.search(text) and not re.search(r"材料|证明|赔|承担|责任|规定", text):
         return False  # 「卡丢了怎么办」先建议锁卡止损（隐含意图）；「证明盗刷要哪些材料」才是问规则
     if _SUB_MERCHANT.search(text) and _SUB_CANCEL.search(text) and not re.search(r"[吗么][？?]?$", text):

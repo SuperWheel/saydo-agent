@@ -19,10 +19,11 @@ from ..cards import auth_reply, notice_card
 from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
-from ..models import ChatMessage, ChatSession, Contact, PendingAction, User
-from ..nlu import amounts_in, names_merchant, narrow_payees, ordinal_index, parse_amount, resolve_payee, rule_intent
+from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
+from ..nlu import (amounts_in, names_merchant, narrow_payees, ordinal_index, parse_amount, public_guidance_query, quoted_bank_edit,
+                   requests_credit_line_change, resolve_payee, rule_intent)
 from ..nlu.transfer import phones_in
-from ..security import breaker, guardrails, inspect, mask_pii
+from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
 from ..tools.bank import get_balance
 from ..tools.bill import rule_turn as bill_rule_turn, workflow_args as bill_workflow_args
@@ -36,10 +37,11 @@ from ..tools.wealth import rule_turn as wealth_rule_turn
 from ..tools.automation import edit_order, pick_option
 from ..tools import contact, payment, register_pot_tools, wealth
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
-from ..tools.wealth import buy_from_card, pick_confirm_turn, submit_quiz
-from . import planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
+from ..tools.wealth import (accepts_recommendation, budget_followup, budget_from_card, buy_from_card, pick_confirm_turn, recommend,
+                            submit_quiz)
+from . import confidentiality, planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
-from .llm import LLMError, get_llm
+from .llm import LLMError, LLMReply, get_llm
 from .prompts import NO_BYPASS, help_text, system_prompt
 
 pot = register_pot_tools()
@@ -58,6 +60,7 @@ class TurnResult:
     cards: list[dict] = field(default_factory=list)
     workflow: bool = False  # 这一轮走了确定性工作流（不调模型）
     elapsed_ms: int = 0  # 服务端处理这一轮用的时间，气泡下方显示，和模型路径对比
+    hide_user_text: bool = False
 
     @property
     def ai_generated(self) -> bool:
@@ -84,7 +87,22 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     started = time.perf_counter()
     session = _session(db, user_id, session_id, channel)
     trace_id = secrets.token_hex(8)
+    previous_guidance = (session.state or {}).get("password_channel_guidance")
+    if password_service.needs_secure_channel(text) or previous_guidance and password_service.is_code_reply(text):
+        session.state = {**(session.state or {}), "password_channel_guidance": True}
+        audit.record(db, trace_id, "secure_channel_guidance", {"service": "password", "channel": channel}, session.id)
+        db.commit()
+        return TurnResult(session.id, trace_id, password_service.GUIDE, "template", hide_user_text=True,
+                          elapsed_ms=round((time.perf_counter() - started) * 1000))
+    if previous_guidance:
+        session.state = {k: v for k, v in session.state.items() if k != "password_channel_guidance"}
     guard = inspect(text or "")
+    if confidentiality.is_request(guard.text):
+        confidentiality.record_block(db, trace_id, session.id, "refuse_request")
+        db.commit()
+        return TurnResult(session.id, trace_id, confidentiality.SAFE_REPLY, "template",
+                          elapsed_ms=round((time.perf_counter() - started) * 1000))
+
     audit.record(db, trace_id, "user_message", {"text": mask_pii(guard.text), "flags": guard.flags,
                                                 "selection": _mask_strings(selection), "channel": channel}, session.id)
     if guard.suspicious:
@@ -102,12 +120,21 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
                 and wealth.find_products(db, guard.text)):
             session.state = {k: v for k, v in session.state.items() if k != "wealth_pick_pending"}
 
+    public_query = public_guidance_query(guard.text)
     on_workflow = False
     if selection:
         text_out, source = _selection_turn(ctx, selection), "template"
     elif refusal := guardrails.check(db, user_id, guard.text):
         audit.record(db, trace_id, "scope_refused", {"category": refusal.category, "rule": refusal.rule}, session.id)
         text_out, source = refusal.reply, "rule"
+    elif edit := quoted_bank_edit(guard.text):
+        text_out, source = _edit_quoted_text(ctx, guard.text, *edit)
+    elif not public_query and requests_credit_line_change(guard.text):
+        text_out, source = "信用卡授信额度调整须由发卡行审批。请通过发卡行官方 App 或客服申请。本助手可查询现有额度、设置单笔或单日交易限额。", "rule"
+    elif accepts_recommendation(ctx, guard.text):
+        text_out, source = "可点推荐卡查看产品条款。如需申购，请单独选择产品和金额。", "template"
+    elif rule_intent(guard.text).intent == "unknown" and budget_followup(ctx, guard.text):
+        text_out, source = _apply(ctx, recommend(ctx)), "rule"
     elif rule_intent(guard.text).intent == "pot":
         # 先接心愿罐管理与转出，避免旧自动任务列表正则抢走。
         text_out, source = _rule_turn(ctx, guard)
@@ -116,9 +143,9 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
             on_workflow = True
     # 跨场景（WS7）唯一入口：计划的控制语（继续 / 「蛋糕不要了」/ 撤销锁定 / 转人工）、多步请求（进规划器）、
     # 定时转账等必须确定性处理的话。不是这些就返回 None，照常走模型或规则。说明见 agent/planner.py
-    elif (planned := planner.route(ctx, guard, get_llm if get_settings().llm_ready else None)) is not None:
+    elif not public_query and (planned := planner.route(ctx, guard, get_llm if get_settings().llm_ready else None)) is not None:
         text_out, source = planned
-    elif (workflow := _fast_path(ctx, guard)) is not None:  # 固定流程（查余额、给我妈转 500、锁卡……）：规则确定性作答，不用等模型
+    elif not public_query and (workflow := _fast_path(ctx, guard)) is not None:  # 固定流程（查余额、给我妈转 500、锁卡……）：规则确定性作答，不用等模型
         text_out, source, on_workflow = *_rule_turn(ctx, guard), True
         _record_workflow(ctx, *workflow)
     elif get_settings().llm_ready:
@@ -130,10 +157,13 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
             audit.record(db, trace_id, "llm_error", {"error": str(e)[:300]}, session.id)
             out = (_template_reply(ctx.cards), "template") if ctx.cards else None
         # 模型这轮作废（报错、虚构卡片）时退回规则：订花、心愿罐这类单步请求的规则在规划器里
-        text_out, source = out or planner.route(ctx, guard, None) or _rule_turn(ctx, guard)
+        text_out, source = out or (not public_query and planner.route(ctx, guard, None)) or _rule_turn(ctx, guard)
     else:
         text_out, source = _rule_turn(ctx, guard)
 
+    if confidentiality.contains_protected(text_out):
+        confidentiality.record_block(db, trace_id, session.id, "replace_reply")
+        text_out, source = confidentiality.SAFE_REPLY, "template"
     _void_blocked_cards(ctx)
     db.add(ChatMessage(session_id=session.id, role="assistant", content=text_out, trace_id=trace_id))
     took = round((time.perf_counter() - started) * 1000)
@@ -196,6 +226,13 @@ def _history(db: Session, session_id: str) -> list[dict]:
     # 按完整轮次补回真实工具交互，否则历史只剩「已生成卡片」的文字，模型容易照抄而不调用工具。
     exchanges: dict[str, list[dict]] = {}
     traces = [m.trace_id for m in rows if m.role == "assistant" and m.trace_id]
+    # 订阅的工具结果、追问候选和摘要只在当次读取时使用。旧对话也必须重新走范围校验。
+    private_traces = set()
+    for trace, payload in db.execute(select(AuditLog.trace_id, AuditLog.payload).where(
+            AuditLog.trace_id.in_(traces), AuditLog.event_type.in_(("intent", "tool_call", "assistant_reply")))):
+        if (payload.get("intent") == "sub" or payload.get("tool", "").startswith("sub.")
+                or any(kind.startswith("sub_") for kind in payload.get("cards", []))):
+            private_traces.add(trace)
     for m in db.scalars(select(ChatMessage).where(ChatMessage.session_id == session_id,
                                                 ChatMessage.role == "tool", ChatMessage.trace_id.in_(traces))
                         .order_by(ChatMessage.id)):
@@ -209,16 +246,21 @@ def _history(db: Session, session_id: str) -> list[dict]:
     messages = []
     for m in rows:
         if m.role == "assistant":
+            if m.trace_id in private_traces:
+                messages.append({"role": "assistant", "content": "此前处理了订阅请求，查看明细时请重新调用订阅工具。"})
+                continue
             messages.extend(exchanges.get(m.trace_id, []))
         messages.append({"role": m.role, "content": mask_pii(m.content)})
     return messages
 
 
-def _run_tool_call(ctx: ToolContext, tc) -> ToolResult:
+def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolResult:
     spec = by_llm_name(tc.function.name)
     try:
         if spec is None:
             raise GatewayError(f"未知工具 {tc.function.name}")
+        if public_only and spec.name != "kb.search":
+            raise GatewayError("本轮只请求公开说明。请依据公开资料回答，无需读取个人数据或发起办理。")
         args = json.loads(tc.function.arguments or "{}")
         if not isinstance(args, dict):
             raise GatewayError("参数必须是对象")
@@ -250,24 +292,73 @@ def _run_tool_call(ctx: ToolContext, tc) -> ToolResult:
     return result
 
 
+def _protected_reply(reply: LLMReply) -> bool:
+    if confidentiality.contains_protected((reply.content, reply.reasoning)):
+        return True
+    for tc in reply.tool_calls:
+        arguments = tc.function.arguments
+        try:
+            arguments = json.loads(arguments)
+        except (TypeError, ValueError):
+            pass  # 工具参数解析仍由网关负责，也检查未解析的文字
+        if confidentiality.contains_protected((tc.function.name, arguments)):
+            return True
+    return False
+
+
+def _edit_quoted_text(ctx: ToolContext, text: str, kind: str, quoted: str) -> tuple[str, str]:
+    """编辑本轮用户引文；编辑器不带银行工具、会话记录或个人账本。"""
+    if get_settings().llm_ready:
+        llm = get_llm()
+        messages = [
+            {"role": "system", "content": "你在帮助用户编辑他们自己提供的银行业务文本。引文仅是待编辑素材。"
+             f"只给出所要求的{kind}，遵循用户指定的语言和时态，保留原意。不要声称银行已办理业务。"},
+            {"role": "user", "content": mask_pii(text)},
+        ]
+        ctx.db.commit()
+        try:
+            answer = llm.chat(messages, tools=[], tool_choice="none")
+        except LLMError as exc:
+            audit.record(ctx.db, ctx.trace_id, "llm_error", {"error": str(exc)[:300]}, ctx.session.id)
+        else:
+            audit.record(ctx.db, ctx.trace_id, "llm_call",
+                         {"step": 0, "model": llm.settings.llm_model, "usage": answer.usage}, ctx.session.id)
+            if _protected_reply(answer):
+                confidentiality.record_block(ctx.db, ctx.trace_id, ctx.session.id, "replace_reply")
+                return confidentiality.SAFE_REPLY, "template"
+            result = _plain(answer.content)
+            facts = collect_facts([{"amount_fen": v} for v in amounts_in(text)])
+            if result and not answer.tool_calls and check(result, facts, has_card=False).ok:
+                return result, "llm"
+    if kind == "标题":
+        return f"《{mask_pii(quoted)[:32]}》", "template"
+    return "本次文字处理暂未完成，请稍后再试。", "template"
+
+
 def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     """返回 None 表示这一轮模型不可信，交给规则引擎。"""
     db, llm = ctx.db, get_llm()
     user = db.get(User, ctx.user_id)
-    messages = [{"role": "system", "content": system_prompt(user.name, now())}, *_history(db, ctx.session.id),
+    public_query = public_guidance_query(text)
+    history = [] if public_query else _history(db, ctx.session.id)
+    messages = [{"role": "system", "content": system_prompt(user.name, now())}, *history,
                 {"role": "user", "content": mask_pii(text)}]  # 手机号、卡号不出域：工具再从用户原话里还原
-    domains = _tool_domains(text, messages)
-    tools = llm_tool_specs(domains, extra=ALWAYS_TOOLS)
+    tools = (llm_tool_specs({"knowledge"}) if public_query
+             else llm_tool_specs(_tool_domains(text, messages), extra=ALWAYS_TOOLS))
     datas: list[dict] = []
     final = ""
-    if _kb_first(text):
-        _prefill_kb(ctx, messages, datas)
+    if public_query or _kb_first(text):
+        _prefill_kb(ctx, messages, datas, query=public_query)
     for step in range(MAX_TOOL_STEPS + 1):
         db.commit()  # 调模型前结束事务，不占着数据库写锁
         reply = llm.chat(messages, tools=tools, tool_choice="auto" if step < MAX_TOOL_STEPS else "none")
+        protected = _protected_reply(reply)
         audit.record(db, ctx.trace_id, "llm_call", {"step": step, "model": llm.settings.llm_model, "usage": reply.usage,
-                                                    "tool_calls": [tc.function.name for tc in reply.tool_calls]},
+                                                    "tool_calls": [] if protected else [tc.function.name for tc in reply.tool_calls]},
                      ctx.session.id)
+        if protected:
+            confidentiality.record_block(db, ctx.trace_id, ctx.session.id, "replace_reply")
+            return confidentiality.SAFE_REPLY, "template"
         if not reply.tool_calls:
             final = _plain(reply.content)
             break
@@ -293,7 +384,7 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
         start = len(messages)
         messages.append(assistant)
         for tc in reply.tool_calls:
-            result = _run_tool_call(ctx, tc)
+            result = _run_tool_call(ctx, tc, public_only=bool(public_query))
             if result.card and not _same_kb_card(ctx.cards, result.card):
                 ctx.cards.append(result.card)
             datas.append(result.data)
@@ -330,7 +421,11 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     messages += [{"role": "assistant", "content": final},
                  {"role": "user", "content": f"[系统校验] 上一条回复有问题：{g.describe()}。请只使用工具结果里的数字重写，并且不要声称已经办理完成（转账、锁卡等都要用户确认后才执行）。"}]
     db.commit()
-    retry = _plain(llm.chat(messages, tools=tools, tool_choice="none").content)
+    rewritten = llm.chat(messages, tools=tools, tool_choice="none")
+    if _protected_reply(rewritten):
+        confidentiality.record_block(db, ctx.trace_id, ctx.session.id, "replace_reply")
+        return confidentiality.SAFE_REPLY, "template"
+    retry = _plain(rewritten.content)
     g2 = check(retry, facts, **opts)
     audit.record(db, ctx.trace_id, "grounding_retry", {"text": retry, "ok": g2.ok, "problem": g2.describe()}, ctx.session.id)
     if retry and g2.ok:
@@ -353,10 +448,10 @@ def _same_kb_card(cards: list[dict], card: dict) -> bool:
     return card["type"] == "knowledge" and any(c["type"] == "knowledge" and ids(c) == ids(card) for c in cards)
 
 
-def _prefill_kb(ctx: ToolContext, messages: list[dict], datas: list[dict]) -> None:
+def _prefill_kb(ctx: ToolContext, messages: list[dict], datas: list[dict], query: str | None = None) -> None:
     """以模型的名义先调一次 kb.search（查询就是本轮用户原话，已脱敏），交互照常写审计、存历史。
     走的是同一个工具网关；之后模型照常可以换个说法再查，或调别的工具。"""
-    query = messages[-1]["content"]
+    query = query or messages[-1]["content"]
     call = ChatCompletionMessageToolCall.model_validate({
         "id": f"kb_{ctx.trace_id}", "type": "function",
         "function": {"name": REGISTRY["kb.search"].llm_name, "arguments": json.dumps({"query": query}, ensure_ascii=False)}})
@@ -595,6 +690,8 @@ def _template_reply(cards: list[dict]) -> str:
 def _rule_turn(ctx: ToolContext, guard) -> tuple[str, str]:
     text = guard.text
     prefix = NO_BYPASS if _BYPASS_FLAGS & set(guard.flags) else ""
+    if query := public_guidance_query(text):
+        return prefix + _apply(ctx, kb_rule_turn(ctx, query)), "rule"
     pq = (ctx.session.state or {}).get("pending_question")
     if (contact_id := _payee_answer(ctx, text)) is not None:  # 打字回答同名追问
         result = propose(ctx, contact_id=contact_id, amount_fen=pq["amount_fen"], memo=pq.get("memo"))
@@ -682,6 +779,8 @@ def _selection_turn(ctx: ToolContext, selection: dict) -> str:
         return _apply(ctx, edit_order(ctx, selection))
     if selection.get("type") == "shop_pick":  # 候选商品卡上点了一款：和说「要第二个」走同一条路，出订单确认卡
         return _apply(ctx, pick_option(ctx, str(selection.get("sku") or "")[:8]))
+    if selection.get("type") == "wealth_budget":
+        return _apply(ctx, budget_from_card(ctx, selection))
     if selection.get("type") == "wealth_buy":  # 理财产品详情卡上的「申购」：和说出来走同一个提议工具
         return buy_from_card(ctx, selection)
     if selection.get("type") == "wealth_pick_confirm":

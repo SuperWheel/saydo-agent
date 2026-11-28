@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 from threading import Event
 from time import monotonic
 
@@ -39,22 +39,46 @@ def recommend_card(response: dict) -> dict:
 
 def test_recommend_steady_within_six_months(client):
     set_profile(4)
-    card = recommend_card(say(client, "有一笔钱半年内要用，推荐个稳一点的理财"))
+    card = recommend_card(say(client, "有一笔钱半年内要用，推荐个稳一点的理财，拟投20000元，保留0元"))
     assert card["items"]
     with new_session() as db:
         for item in card["items"]:
             assert db.get(WealthProduct, item["code"]).term_days <= 180
             assert item["risk_n"] <= 2 and item["reasons"]
-    assert card["condition"] == "约 180 天内不用，偏稳"
+    assert card["condition"].endswith("（180 天后，按模拟自然日估算到账），偏稳")
     filtered = {item["name"]: item["reason"] for item in card["filtered"]}
     for name in ("安享90天固收+（虚构）", "稳健增利（虚构）", "均衡配置混合（虚构）"):
         assert filtered[name] == "你希望偏稳，已排除 R3 及以上"
     assert "高于你的风险承受能力 C4 成长型" in filtered["科技成长股票（虚构）"]
 
 
+def test_recommend_steady_preference_survives_budget_card_selection(client):
+    set_profile(4)
+    response = say(client, "有一笔钱半年内要用，推荐个稳一点的理财")
+    form = recommend_card(response)
+    assert form["needs_budget"] is True and form["items"] == []
+
+    due = (date.fromisoformat(form["today"]) + timedelta(days=180)).isoformat()
+    selection = {"type": "wealth_budget", "amount": "20000", "retain": "0", "need_on": due}
+    card = recommend_card(say(client, "", response["session_id"], selection=selection))
+    assert card["budget"]["need_on"] == due
+    assert card["items"] and all(item["risk_n"] <= 2 for item in card["items"])
+    assert card["condition"].endswith("，偏稳")
+
+
+def test_fresh_recommendation_clears_steady_preference_from_pending_budget(client):
+    set_profile(4)
+    response = say(client, "有一笔钱半年内要用，推荐个稳一点的理财")
+    assert recommend_card(response)["needs_budget"] is True
+
+    card = recommend_card(say(client, "推荐理财，拟投20000元，保留0元，365天后用款", response["session_id"]))
+    assert "偏稳" not in card["condition"]
+    assert 2 < max(item["risk_n"] for item in card["items"]) <= 4
+
+
 def test_recommend_higher_yield_respects_customer_risk_level(client):
     set_profile(2)
-    card = recommend_card(say(client, "能接受大一点的波动，推荐收益高的产品"))
+    card = recommend_card(say(client, "能接受大一点的波动，推荐收益高的产品，拟投20000元，保留0元，366天后用款"))
     assert card["items"] and all(item["risk_n"] <= 2 for item in card["items"])
     assert "偏稳" not in card["condition"]
     high_risk_reasons = [item["reason"] for item in card["filtered"]]
@@ -64,25 +88,27 @@ def test_recommend_higher_yield_respects_customer_risk_level(client):
 
 def test_recommend_without_preference_preserves_ranking(client):
     set_profile(4)
-    earlier = say(client, "推荐个稳一点的理财")
-    assert "偏稳" in recommend_card(earlier)["condition"]
+    budget = "，拟投20000元，保留0元，365天后用款"
+    earlier = say(client, "推荐个稳一点的理财" + budget)
+    assert recommend_card(earlier)["condition"].endswith("，偏稳")
 
-    plain = recommend_card(say(client, "推荐个理财", earlier["session_id"]))
-    no_history = recommend_card(say(client, "推荐个理财"))
-    named = recommend_card(say(client, "推荐个理财，像稳健增利这样的产品"))
+    plain = recommend_card(say(client, "推荐个理财" + budget, earlier["session_id"]))
+    no_history = recommend_card(say(client, "推荐个理财" + budget))
+    named = recommend_card(say(client, "推荐个理财，像稳健增利这样的产品" + budget))
     assert plain["items"] == no_history["items"] == named["items"]
     assert any(item["risk_n"] > 2 for item in plain["items"])
-    assert plain["condition"] == no_history["condition"] == named["condition"] == ""
+    assert plain["condition"] == no_history["condition"] == named["condition"]
+    assert "偏稳" not in plain["condition"]
 
 
 def test_recommend_purpose_only_adds_explanation(client):
     set_profile(4)
-    plain = recommend_card(say(client, "有一笔钱半年内要用，推荐个理财"))
-    purpose = recommend_card(say(client, "有一笔钱半年内要用，用于应急，推荐个理财"))
-    assert purpose["condition"] == "约 180 天内不用，用于应急"
+    plain = recommend_card(say(client, "有一笔钱半年内要用，推荐个理财，拟投20000元，保留0元"))
+    purpose = recommend_card(say(client, "有一笔钱半年内要用，用于应急，推荐个理财，拟投20000元，保留0元"))
+    assert purpose["condition"] == plain["condition"] + "，用于应急"
     assert purpose["filtered"] == plain["filtered"]
     assert purpose["weights"] == plain["weights"]
-    assert purpose["items"] == [
+    assert plain["items"] and purpose["items"] == [
         {**item, "reasons": [*item["reasons"], "你提到这笔钱用于应急"]} for item in plain["items"]
     ]
 
@@ -90,10 +116,10 @@ def test_recommend_purpose_only_adds_explanation(client):
 def test_recommend_model_tool_gets_preference_from_latest_user_text(llm_client, fake):
     set_profile(4)
     llm = fake(tool("wealth_recommend", horizon_text="半年内要用"), text("可以参考卡片上的理财产品。"))
-    response = say(llm_client, "有一笔钱半年内要用，想稳妥一些，推荐个理财")
+    response = say(llm_client, "有一笔钱半年内要用，想稳妥一些，推荐个理财，拟投20000元，保留0元")
     card = recommend_card(response)
     assert response["reply"]["source"] == "llm"
-    assert card["condition"] == "约 180 天内不用，偏稳"
+    assert card["condition"].endswith("，偏稳")
     payload = next(json.loads(message["content"]) for message in llm.calls[-1]["messages"]
                    if message["role"] == "tool")
     assert payload["preference"] == "偏稳，推荐风险上限 R2"
@@ -329,8 +355,10 @@ def test_audience_scrubbed_in_card_and_api(client, monkeypatch):
 def test_spec_sentence_steady_six_months_via_model(llm_client, fake):
     set_profile(4)
     fake(tool("wealth_recommend", horizon_text="半年内要用"), text("可以参考卡片上的理财产品。"))
-    card = recommend_card(say(llm_client, "有一笔钱半年内要用，推荐个稳一点的"))
-    assert card["condition"] == "约 180 天内不用，偏稳"
+    response = say(llm_client, "有一笔钱半年内要用，推荐个稳一点的，拟投20000元，保留0元")
+    card = recommend_card(response)
+    assert response["reply"]["source"] == "llm"
+    assert card["condition"].endswith("，偏稳")
     assert card["items"] and all(item["risk_n"] <= 2 for item in card["items"])
 
 
@@ -349,7 +377,7 @@ def test_explicit_wealth_compare_asks_for_products_without_assessment(client, ph
 @pytest.mark.parametrize("preference", ["不要太保守", "别那么保守", "不想偏稳", "不用太稳妥"])
 def test_negated_steady_preference_preserves_assessed_limit(client, preference):
     set_profile(4)
-    card = recommend_card(say(client, "推荐理财，" + preference))
+    card = recommend_card(say(client, f"推荐理财，{preference}，拟投20000元，保留0元，365天后用款"))
     assert "偏稳" not in card["condition"]
     assert 2 < max(item["risk_n"] for item in card["items"]) <= 4
     assert all("你希望偏稳" not in item["reason"] for item in card["filtered"])
@@ -357,7 +385,7 @@ def test_negated_steady_preference_preserves_assessed_limit(client, preference):
 
 def test_explicit_empty_comparison_supersedes_unconfirmed_pick(client):
     set_profile(4)
-    sid = say(client, "推荐理财")["session_id"]
+    sid = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")["session_id"]
     old = only(say(client, "第一个和第二个哪个好", sid))["options"][0]["selection"]
     result = say(client, "帮我对比一下理财产品", sid)
     assert result["cards"] == [] and "要对比哪两款产品" in result["reply"]["text"]

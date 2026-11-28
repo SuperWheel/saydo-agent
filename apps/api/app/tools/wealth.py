@@ -1,10 +1,10 @@
-"""理财（WS5）：风险测评 F-WM-01、推荐 02、对比 03、持仓与收益 04（🟢），申购 06 🔴、赎回 07 🟡/🔴。
+"""理财（WS5）：风险测评 F-WM-01、推荐 02、对比 03、持仓与收益 04（🟢），申购 06 🔴、赎回 07 🔴。
 
 - 适当性：产品风险等级 R 高于客户风险承受能力 C、没做测评或测评过期，一律拦截。拦截写在策略上下文的 block_reason 里，
   提议时和执行前重新校验用同一个构造器，写工具执行时再查一遍；不靠提示词。
 - 测评：问卷卡由用户逐题点选，答案只能通过选择卡回传（loop 的 _selection_turn），模型没有提交答案的工具；
   算分由系统完成，结果经用户确认后生效。可购范围扩大（等级比上次高）时上浮 🔴。
-- 赎回：默认 🟡；要收赎回费、按当前净值会亏损、单笔 ≥ 5 万元时上浮 🔴（rules.yaml 的 wealth_redeem_*）。
+- 赎回：主动部分或全部赎回逐笔人脸和短信验证；费用、亏损、大额继续提示（rules.yaml 的 wealth_redeem_*）。
 - 数字全部由后端计算，卡片按模板渲染；话术不承诺本金或收益，卡片在出口处再过一遍合规检查（agent/grounding.promise_words）。
 """
 
@@ -19,16 +19,17 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..agent.grounding import promise_words
-from ..auth.actions import PolicyEnv, base_context, propose_action
+from ..auth.actions import ACTIVE, PolicyEnv, base_context, propose_action
 from ..cards import auth_reply, clarify_card, notice_card
 from ..cards import action_display as _action_display
 from ..clock import now
 from ..core_mock import wealth as wm
 from ..core_mock.ledger import LedgerError, post
-from ..security import ownership
 from ..models import Account, ChatSession, PendingAction, RiskProfile, Transaction, WealthHolding, WealthProduct
+from ..security import ownership
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amounts_in, card_amount_text, ordinal_mentions, rule_intent, strip_ordinal
+from ..nlu.when import parse_date
 from ..policy import PolicyContext, Risk, load_rules
 from . import ToolContext, ToolResult, bank_tool
 
@@ -147,7 +148,7 @@ def horizon_days(text: str | None) -> int | None:
     if "半年" in t:
         return 180
     for pat, unit in ((r"([一二两三四五六七八九十\d]+)\s*年", 365), (r"([一二两三四五六七八九十\d]+)\s*个?月", 30),
-                      (r"([一二两三四五六七八九十\d]+)\s*(?:周|个?星期)", 7), (r"(\d+)\s*天", 1)):
+                      (r"([一二两三四五六七八九十\d]+)\s*(?:周|个?星期)", 7), (r"([一二两三四五六七八九十百\d]+)\s*天", 1)):
         if (m := re.search(pat, t)) and (n := parse_amount(m.group(1))):
             return n // 100 * unit
     return None
@@ -187,6 +188,17 @@ def suitability_problem(p: WealthProduct, profile: RiskProfile | None) -> str | 
 
 def _debit(db: Session, user_id: int) -> Account:
     return db.scalars(select(Account).where(Account.user_id == user_id, Account.kind == "debit")).one()
+
+
+def _spendable(db: Session, acct: Account, exclude: PendingAction | None = None) -> int:
+    """账面余额尚未扣除待确认的预占。只减本借记账户当前有效的预占，心愿罐单独出资。"""
+    active = db.scalars(select(PendingAction).where(
+        PendingAction.user_id == acct.user_id, PendingAction.status.in_(ACTIVE),
+        PendingAction.expires_at >= now(), PendingAction.reserved_fen > 0))
+    reserved = sum(a.reserved_fen for a in active if (exclude is None or a.id != exclude.id)
+                   and not a.args.get("pot_id")
+                   and a.args.get("from_account_id", a.args.get("account_id")) == acct.id)
+    return max(0, acct.balance_fen - reserved)
 
 
 # ---------- 产品指标（全部由净值公式算出） ----------
@@ -438,7 +450,7 @@ _RECOMMEND_PURPOSE = re.compile(r"应急|买房|学费|养老|旅游")
 def _scores(cands: list[WealthProduct], level: int, horizon: int | None) -> dict[str, float]:
     """技术文档 §7.5：0.25 收益匹配 + 0.25 风险偏好匹配 + 0.20 流动性 + 0.20 期限 + 0.10 费率；
     1 个月内要用钱时流动性权重调到 0.35、收益降到 0.10。"""
-    w_yield, w_risk, w_liq, w_term, w_fee = (0.10, 0.25, 0.35, 0.20, 0.10) if horizon and horizon <= 30 else (
+    w_yield, w_risk, w_liq, w_term, w_fee = (0.10, 0.25, 0.35, 0.20, 0.10) if horizon is not None and horizon <= 30 else (
         0.25, 0.25, 0.20, 0.20, 0.10)
     top = max((yield_ref(p)[2] for p in cands), default=0) or 1
     out = {}
@@ -480,52 +492,170 @@ def _diff(a: WealthProduct, b: WealthProduct) -> str:
     return "；".join(parts) + "。"
 
 
+_BUDGET_NUMBER = r"([\d一二两三四五六七八九十百千万零点.,]+)"
+_KEEP = re.compile(r"(?:保留|预留|须留|需留|留足|留出|留)\s*" + _BUDGET_NUMBER)
+_INVEST = re.compile(r"(?:拟投(?:入)?|打算投(?:入)?|计划投(?:入)?|投入|预算)\s*" + _BUDGET_NUMBER)
+_DATE_TEXT = re.compile(r"(?<!\d)(\d{4}[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
+
+
+def _budget_amount(raw: str, allow_zero=False) -> int | None:
+    if allow_zero and re.fullmatch(r"(?:0+(?:\.0{1,2})?|零)(?:元|块)?", raw.strip()):
+        return 0
+    return parse_amount(raw)
+
+
+def _use_date(text: str) -> str | None:
+    if exact := _DATE_TEXT.search(text):
+        try:
+            y, m, d = map(int, re.split(r"[-/]", exact[1]))
+            return date(y, m, d).isoformat()
+        except ValueError:
+            return ""
+    if day := parse_date(text, now()):
+        return day.isoformat()
+    days = horizon_days(text)
+    if days is None:
+        return None
+    try:
+        return (_today() + timedelta(days=days)).isoformat()
+    except (OverflowError, ValueError):
+        return ""
+
+
+def accepts_recommendation(ctx: ToolContext, text: str) -> bool:
+    if not (ctx.session.state or {}).get("wealth_picks"):
+        return False
+    return bool(re.fullmatch(r"(?:好的?[，, ]*)?(?:采纳(?:你的|这个|这份)?(?:推荐|建议)|(?:就)?选第[一二三123][个款])"
+                             r"[了吧。！! ]*", text.strip()))
+
+
+def budget_followup(ctx: ToolContext, text: str) -> bool:
+    """仅接本会话的理财预算追问，避免把新业务里的金额套到旧推荐。"""
+    state = ctx.session.state or {}
+    if "wealth_budget" not in state:
+        return False
+    pending = state.get("pending_question") or {}
+    if pending and pending.get("op") != "recommend":
+        return False
+    return bool(_KEEP.search(text) or _INVEST.search(text) or "用款日" in text
+                or (_use_date(text) is not None and (pending or re.search(r"要用|用钱|用款|改到|改为|改成", text)))
+                or (pending.get("op") == "recommend" and _budget_amount(text, True) is not None))
+
+
+def _chat_budget(ctx: ToolContext, text: str) -> dict:
+    budget = dict((ctx.session.state or {}).get("wealth_budget") or {})
+    if (raw := _budget_amount(text, True)) is not None:
+        if not budget.get("amount_fen"):
+            budget["amount_fen"] = raw
+        elif budget.get("retain_fen") is None:
+            budget["retain_fen"] = raw
+        return budget
+    amounts_text = _DURATION.sub(" ", _DATE_TEXT.sub(" ", text))
+    keep, invest = _KEEP.search(amounts_text), _INVEST.search(amounts_text)
+    if invest is None and not re.search(r"可支配|可用余额|账面余额", amounts_text):
+        invest = re.search(r"我有\s*" + _BUDGET_NUMBER, amounts_text)
+    if keep:
+        budget["retain_fen"] = _budget_amount(keep[1], True)
+    if invest:
+        budget["amount_fen"] = _budget_amount(invest[1])
+    else:
+        # 去除保留额、日期及期限后，才读“5000块闲钱”一类未加标签的拟投额。
+        rest = _DURATION.sub(" ", _DATE_TEXT.sub(" ", _KEEP.sub(" ", text)))
+        if not re.search(r"可支配|可用余额|账面余额", rest) and re.search(r"[元块万千百]", rest) and (amount := amount_text_in(ctx.db, rest)):
+            budget["amount_fen"] = _budget_amount(amount)
+    due = _use_date(text)
+    if due is not None:
+        budget["need_on"] = due
+    return budget
+
+
 @bank_tool(
     name="wealth.recommend", domain="wealth", base_risk=Risk.GREEN,
-    description="理财产品推荐：只推荐风险等级不高于用户风险承受能力的在售产品，按收益、风险匹配、流动性、期限、费率打分，"
-                "给出推荐理由、被过滤的产品和原因。用户问有什么理财、买什么好、闲钱怎么放时调用。"
-                "没测评或测评过期时会展示问卷卡。不承诺收益，不要说保本、稳赚。",
+    description="按本人测评、拟投额、必须保留额和最早用款日筛选在售模拟理财产品；缺少输入时返回预算卡。"
+                "改用款日或预算只重新筛选。没测评或过期时先补测。",
     capability="理财产品推荐", examples=("有什么适合我的理财",),
     parameters={"type": "object", "properties": {
-        "horizon_text": {"type": "string", "description": "这笔钱多久不用，照抄用户原话，如「一年内不用」「随时要用」；没说就不填"},
+        "horizon_text": {"type": "string", "description": "照抄用户说的用款日或期限"},
         "amount_text": _AMOUNT_PARAM,
     }},
 )
 def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: str | None = None) -> ToolResult:
+    # 保留模型工具的既有参数，预算只采用用户原话和本人在页面填写的值。
+    text = ctx.user_texts[0] if ctx.user_texts else ""
+    _remember_preference(ctx, text)
+    return _recommend(ctx, _chat_budget(ctx, text))
+
+
+def _remember_preference(ctx: ToolContext, text: str) -> None:
+    """REQ-0004：记下「稳一点」和用途。预算卡要再填一轮，偏好存在会话里，填卡后筛选仍生效。
+    新的推荐请求重新判断；补预算的追问（意图 unknown）沿用上一轮的偏好。"""
+    state = dict(ctx.session.state or {})
+    intent = rule_intent(text)
+    pref = {} if intent.intent == "wealth" and intent.slots.get("op") == "recommend" else dict(state.get("wealth_pref") or {})
+    if _STEADY_PREFERENCE.search(_NEGATED_STEADY.sub("", text)):
+        pref["steady"] = True
+    elif _NEGATED_STEADY.search(text):
+        pref["steady"] = False
+    if purpose := _RECOMMEND_PURPOSE.search(text):
+        pref["purpose"] = purpose.group()
+    ctx.session.state = {**state, "wealth_pref": pref}
+
+
+def budget_from_card(ctx: ToolContext, selection: dict) -> ToolResult:
+    budget = {"amount_fen": _budget_amount(str(selection.get("amount") or "")[:32]),
+              "retain_fen": _budget_amount(str(selection.get("retain", ""))[:32], True),
+              "need_on": str(selection.get("need_on") or "")[:16]}
+    return _recommend(ctx, budget)
+
+
+def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
     db = ctx.db
     profile = latest_profile(db, ctx.user_id)
     if not _valid(profile):
         reason = (f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，推荐理财前需要重新测评" if profile
                   else "推荐理财前需要先完成风险测评")
         return _quiz(ctx, reason)
-    amount = parse_amount(amount_text) if amount_text else None
-    if amount is not None and not _amount_from_user(db, amount, ctx.user_texts):
-        amount = None  # 金额不是用户说的，不用它过滤
-    horizon = horizon_days(horizon_text)
-    latest_text = ctx.user_texts[0] if ctx.user_texts else ""
-    preference_text = f"{latest_text}\n{horizon_text or ''}"
-    prefers_steady = bool(_STEADY_PREFERENCE.search(_NEGATED_STEADY.sub("", latest_text)))
+    pref = (ctx.session.state or {}).get("wealth_pref") or {}
+    prefers_steady, purpose = bool(pref.get("steady")), pref.get("purpose", "")  # REQ-0004：偏好只往下收风险上限
     risk_limit = min(profile.level, _STEADY_RISK_LIMIT) if prefers_steady else profile.level
-    purpose_match = _RECOMMEND_PURPOSE.search(preference_text)
-    purpose = purpose_match.group() if purpose_match else ""
-    balance = _debit(db, ctx.user_id).balance_fen
-    funds = amount or balance
+    amount, retain = budget.get("amount_fen"), budget.get("retain_fen")
+    try:
+        due = date.fromisoformat(budget.get("need_on") or "")
+        horizon = (due - _today()).days
+        if horizon < 0:
+            raise ValueError
+    except ValueError:
+        due, horizon = None, None
+        budget.pop("need_on", None)
+    available = _spendable(db, _debit(db, ctx.user_id))
+    ctx.session.state = {**(ctx.session.state or {}), "wealth_budget": budget, "wealth_picks": []}
+    common = {"type": "wealth_recommend", "profile": _profile_view(profile), "budget": budget,
+              "available_fen": available, "today": _today().isoformat(), **_meta()}
+    if not amount or retain is None or due is None:
+        _set_question(ctx, {"kind": "wealth", "op": "recommend"})
+        ask = "请填写本笔拟投金额、必须保留金额（可填 0）和最早用款日（今天或以后），再筛选产品。"
+        return ToolResult({"status": "need_budget", "message": ask},
+                          scrub({**common, "needs_budget": True, "items": [], "filtered": [], "reply": ask}))
+    _set_question(ctx, None)
+    funds = min(amount, max(0, available - retain))
     cands, filtered = [], []
     for p in all_products(db):
         if p.status != "on_sale":
-            filtered.append({"name": p.name, "reason": "暂停销售"})
+            filtered.append({"code": p.code, "name": p.name, "reason": "暂停销售"})
         elif p.risk_level > profile.level:
-            filtered.append({"name": p.name, "reason": f"风险等级 {RISK_LABEL[p.risk_level]}，"
-                                                       f"高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"})
+            filtered.append({"code": p.code, "name": p.name, "reason": f"风险等级 {RISK_LABEL[p.risk_level]}，高于你的风险承受能力 {LEVEL_LABEL[profile.level]}"})
         elif p.risk_level > risk_limit:
-            filtered.append({"name": p.name, "reason": "你希望偏稳，已排除 R3 及以上"})
+            filtered.append({"code": p.code, "name": p.name, "reason": "你希望偏稳，已排除 R3 及以上"})
         elif p.min_purchase_fen > funds:
-            filtered.append({"name": p.name, "reason": f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于"
-                                                       f"{'你打算投入的金额' if amount else '可用余额'}"})
-        elif horizon and p.term_days > horizon:
-            filtered.append({"name": p.name, "reason": f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"})
-        elif horizon and p.redeem_fee_bp and p.redeem_fee_days > horizon:
-            filtered.append({"name": p.name, "reason": f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} "
+            filtered.append({"code": p.code, "name": p.name, "reason": f"起购金额 {fmt_yuan(p.min_purchase_fen)} 元，高于"
+                                                       f"本次可投资预算 {fmt_yuan(funds)} 元"})
+        elif p.term_days > horizon:
+            filtered.append({"code": p.code, "name": p.name, "reason": f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"})
+        elif p.term_days + p.settle_days > horizon:
+            earliest = _today() + timedelta(days=p.term_days + p.settle_days)
+            filtered.append({"code": p.code, "name": p.name, "reason": f"预计最早 {earliest} 到账，晚于用款日 {due}"})
+        elif p.redeem_fee_bp and p.redeem_fee_days > horizon - p.settle_days:
+            filtered.append({"code": p.code, "name": p.name, "reason": f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} "
                                                        f"赎回费，不适合短期内要用的钱"})
         else:
             cands.append(p)
@@ -543,16 +673,13 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
         reply = f"按你的风险承受能力 {LEVEL_LABEL[profile.level]}和资金条件，暂时没有合适的在售产品。"
     if filtered:
         reply += f"另有 {len(filtered)} 款不符合条件，原因见卡片。"
-    weights = ("流动性 35%、风险匹配 25%、期限 20%、收益 10%、费率 10%" if horizon and horizon <= 30
+    weights = ("流动性 35%、风险匹配 25%、期限 20%、收益 10%、费率 10%" if horizon is not None and horizon <= 30
                else "收益 25%、风险匹配 25%、流动性 20%、期限 20%、费率 10%")
-    conditions = (f"约 {horizon} 天内不用" if horizon and horizon > 1 else "随时可能要用" if horizon else "",
-                  f"投入 {fmt_yuan(amount)} 元" if amount else "",
-                  "偏稳" if prefers_steady else "",
-                  f"用于{purpose}" if purpose else "")
-    card = scrub({"type": "wealth_recommend", "profile": _profile_view(profile), "items": items, "filtered": filtered,
-                  "diff": diff, "weights": weights, "reply": reply,
-                  "condition": "，".join(filter(None, conditions)),
-                  **_meta()})
+    condition = (f"拟投 {fmt_yuan(amount)} 元，可支配 {fmt_yuan(available)} 元，须留 {fmt_yuan(retain)} 元，"
+                 f"按 {fmt_yuan(funds)} 元筛选，最早用款日 {due}（{horizon} 天后，按模拟自然日估算到账）")
+    condition += "，偏稳" * prefers_steady + (f"，用于{purpose}" if purpose else "")
+    card = scrub({**common, "items": items, "filtered": filtered, "diff": diff, "weights": weights, "reply": reply,
+                  "funds_fen": funds, "condition": condition})
     preference = "偏稳" if prefers_steady else "按测评等级推荐"
     return ToolResult({"profile": LEVEL_LABEL[profile.level], "summary": reply, "diff": diff,
                        "preference": f"{preference}，推荐风险上限 R{risk_limit}",
@@ -926,7 +1053,8 @@ def subscribe_flow(ctx: ToolContext, product_text: str, amount_text: str | int |
                              amount_fen=amount, fields={"op": "subscribe", "product": p.code, "risk_level": p.risk_level,
                                                         "profile_level": profile.level})
     display["warning"] = scrub(_disclosure(p))
-    args = {"product_code": p.code, "amount_fen": amount, "account_id": acct.id, "risk_level": p.risk_level}
+    args = {"product_code": p.code, "amount_fen": amount, "account_id": acct.id, "risk_level": p.risk_level,
+            "sub_fee_bp": p.sub_fee_bp}
     return propose_action(ctx, tool="wealth.subscribe", args=args, display=display, data={
         "product": p.name, "risk": RISK_LABEL[p.risk_level], "profile": LEVEL_LABEL[profile.level],
         "amount_fen": amount, "fee_fen": fee, "disclosure": display["warning"]})
@@ -940,10 +1068,16 @@ def _subscribe_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext
         problem = "该产品暂停销售"
     elif acct is None or acct.user_id != env.user_id or acct.kind != "debit":
         problem = "扣款账户校验失败"
+    elif acct.status != "active":
+        problem = "扣款账户状态不允许申购"
+    elif args.get("sub_fee_bp") != p.sub_fee_bp:
+        problem = "申购费用已调整，请重新核对"
     elif args.get("risk_level") != p.risk_level:
         problem = "产品风险等级已调整，请重新发起申购"
     elif problem := suitability_problem(p, latest_profile(db, env.user_id)):
         pass
+    elif args["amount_fen"] > _spendable(db, acct, env.exclude):
+        problem = "扣款账户可用余额不足（已计入待办预占）"
     elif args["amount_fen"] < p.min_purchase_fen:
         problem = f"{p.name}起购金额 {fmt_yuan(p.min_purchase_fen)} 元"
     return base_context(db, env, tool="wealth.subscribe", amount_fen=args["amount_fen"], block_reason=problem,
@@ -958,11 +1092,17 @@ def subscribe(db: Session, args: dict, *, idempotency_key: str, user_id: int) ->
     p = db.get(WealthProduct, args["product_code"])
     h = ownership.replay(db, WealthHolding, idempotency_key, user_id)
     if h is None:  # 幂等：同一个动作只扣一次款、只记一笔持仓
-        if p is None or (problem := suitability_problem(p, latest_profile(db, user_id))):  # 第三道：执行时再查适当性
-            raise LedgerError(f"适当性校验未通过：{problem or '产品不存在'}")
+        if p is None or p.status != "on_sale":
+            raise LedgerError("该产品暂停销售")
+        if problem := suitability_problem(p, latest_profile(db, user_id)):
+            raise LedgerError(f"适当性校验未通过：{problem}")
+        if p.risk_level != args["risk_level"] or args["amount_fen"] < p.min_purchase_fen:
+            raise LedgerError("产品风险或起购条件已变化，请重新申购")
         acct = db.get(Account, args["account_id"])
-        if acct is None or acct.user_id != user_id:
+        if acct is None or acct.user_id != user_id or acct.kind != "debit" or acct.status != "active":
             raise LedgerError("扣款账户校验失败")
+        if args.get("sub_fee_bp") != p.sub_fee_bp:
+            raise LedgerError("申购费用已调整，请重新核对")
         amount = args["amount_fen"]
         fee = wm.bp_of(amount, p.sub_fee_bp)
         post(db, account=acct, direction="out", amount_fen=amount, counterparty=f"理财申购·{p.name}",
@@ -981,13 +1121,17 @@ def subscribe(db: Session, args: dict, *, idempotency_key: str, user_id: int) ->
     return {"status": "succeeded", "txn_no": txn.txn_no, "receipt_rows": rows}
 
 
-# ---------- F-WM-07 赎回 🟡/🔴 ----------
+# ---------- F-WM-07 赎回 🔴 ----------
 
 def _lot_details(db: Session, p: WealthProduct, plan: list[list[int]], user_id: int, target_fen: int = 0) -> list[dict]:
     """按计划（[[持仓 id, 份额], ...]）和当日净值算每笔的赎回金额、成本、赎回费。持仓不符时抛 LedgerError。
     target_fen：按金额赎回时用户要的金额。份额向上取整会多出一两分钱，从最后一笔扣掉，赎回金额与用户说的一致。"""
     today, unit_nav, out = _today(), nav(p), []
+    if not plan or len({lot_id for lot_id, _ in plan}) != len(plan):
+        raise LedgerError("赎回批次无效")
     for lot_id, units in plan:
+        if units <= 0:
+            raise LedgerError("赎回份额必须大于零")
         h = db.get(WealthHolding, lot_id)
         if h is None or h.user_id != user_id or h.product_code != p.code or h.status != "holding" or h.units_c < units:
             raise LedgerError("持仓已变化")
@@ -1018,7 +1162,7 @@ def _rule(rule_id: str) -> dict:
 @bank_tool(
     name="wealth.redeem_propose", domain="wealth", base_risk=Risk.GREEN,
     description="赎回理财到本人借记卡，生成确认卡，展示赎回金额、赎回费、到账时间和盈亏。封闭期内不能赎回。"
-                "要收赎回费、按当前净值会亏损、或金额较大时，系统会要求强验证。没说金额也没说全部就都不填，系统会追问。",
+                "任何金额均须逐笔确认并完成人脸和短信验证。没说金额也没说全部就都不填，系统会追问。",
     capability="赎回理财", examples=("赎回1万活钱宝",),
     parameters={"type": "object", "properties": {
         "product_text": _PRODUCT_PARAM, "amount_text": _AMOUNT_PARAM,
@@ -1072,7 +1216,14 @@ def propose_redeem(ctx: ToolContext, product_text: str, amount_text: str | None 
     whole = all(d["units"] == d["lot"].units_c for d in details) and len(details) == len(ready)
     rows = [["产品", p.name], ["赎回份额", f"{Decimal(t['units']) / 100:,.2f} 份（{'全部' if whole else '部分'}）"],
             ["参考净值", f"{unit_nav:.4f}（{_today():%Y-%m-%d}）"], ["赎回金额", f"¥{fmt_yuan(t['gross'])}"]]
-    if t["fee"]:
+    for d in details:
+        h = d["lot"]
+        rows.append([f"批次 {h.id}（{h.purchased_at:%Y-%m-%d}）",
+                     f"{Decimal(d['units']) / 100:,.2f} 份，赎回费 ¥{fmt_yuan(d['fee'])}"])
+    rows.append(["预计净到账", f"¥{fmt_yuan(t['net'])}"])
+    if not t["fee"]:
+        rows.append(["赎回费", "¥0.00"])
+    else:
         rows.append(["赎回费", f"¥{fmt_yuan(t['fee'])}（持有不足 {p.redeem_fee_days} 天，按 {wm.pct(p.redeem_fee_bp)} 收取）"])
     rows += [["这部分盈亏", f"{'亏损' if t['pnl'] < 0 else '收益'} ¥{fmt_yuan(abs(t['pnl']))}"],
              ["到账账户", f"{acct.name}（尾号{acct.card_tail}）"],
@@ -1083,13 +1234,14 @@ def propose_redeem(ctx: ToolContext, product_text: str, amount_text: str | None 
         display["warning"] = "提示：" + "；".join(x for x in (
             f"按当前净值赎回，这部分亏损 ¥{fmt_yuan(-t['pnl'])}" if t["pnl"] < 0 else "",
             f"提前赎回要收赎回费 ¥{fmt_yuan(t['fee'])}" if t["fee"] else "") if x) + "。赎回后不能撤销。"
-    args = {"product_code": p.code, "lots": plan, "target_fen": target, "account_id": acct.id}
+    args = {"product_code": p.code, "lots": plan, "target_fen": target, "account_id": acct.id,
+            "quote": [t["gross"], t["fee"], t["net"], p.settle_days]}
     return propose_action(ctx, tool="wealth.redeem", args=args, display=display, data={
         "product": p.name, "gross_fen": t["gross"], "fee_fen": t["fee"], "net_fen": t["net"], "pnl_fen": t["pnl"]})
 
 
 def _redeem_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
-    """赎回的策略上下文：持仓没变、不在封闭期；按当日净值重新算赎回费、盈亏和金额，决定要不要上浮 🔴。"""
+    """赎回的策略上下文：持仓没变、不在封闭期；按当日净值重新算赎回费、盈亏和金额，显示这笔赎回的风险提示。"""
     p = db.get(WealthProduct, args["product_code"])
     acct = db.get(Account, args["account_id"])
     facts, problem = {"op": "redeem"}, None
@@ -1098,6 +1250,8 @@ def _redeem_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     else:
         try:
             t = _totals(_lot_details(db, p, args["lots"], env.user_id, args["target_fen"]))
+            if args.get("quote") != [t["gross"], t["fee"], t["net"], p.settle_days]:
+                problem = "赎回报价已变化，请重新核对费用、净额和到账时间"
             facts |= {"early_fee": t["fee"] > 0, "at_loss": t["pnl"] < 0,
                       "large": t["gross"] >= _rule("wealth_redeem_large")["min_fen"]}
         except LedgerError as e:
@@ -1106,7 +1260,7 @@ def _redeem_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
 
 
 @bank_tool(
-    name="wealth.redeem", domain="wealth", base_risk=Risk.YELLOW, side_effect=True, llm_visible=False,
+    name="wealth.redeem", domain="wealth", base_risk=Risk.RED, side_effect=True, llm_visible=False,
     policy_context=_redeem_context, description="赎回理财到本人账户。只能由工具网关凭执行令牌调用。",
 )
 def redeem(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
@@ -1114,10 +1268,12 @@ def redeem(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> di
     txn = ownership.replay(db, Transaction, idempotency_key, user_id)
     if txn is None:  # 幂等：同一个动作只入账一次
         acct = db.get(Account, args["account_id"])
-        if p is None or acct is None or acct.user_id != user_id:
+        if p is None or acct is None or acct.user_id != user_id or acct.kind != "debit":
             raise LedgerError("产品或到账账户校验失败")
         details = _lot_details(db, p, args["lots"], user_id, args["target_fen"])
         t = _totals(details)
+        if args.get("quote") != [t["gross"], t["fee"], t["net"], p.settle_days]:
+            raise LedgerError("赎回报价已变化，请重新核对费用、净额和到账时间")
         for d in details:
             h = d["lot"]
             h.units_c -= d["units"]
@@ -1172,6 +1328,8 @@ def rule_turn(ctx: ToolContext, intent, text: str) -> str | None:
             return _rule_text(ctx, ToolResult({}, notice_card(msg)))
     if pq.get("kind") != "wealth":
         return None
+    if pq["op"] == "recommend":
+        return _rule_text(ctx, recommend(ctx)) if budget_followup(ctx, text) else None
     p = db.get(WealthProduct, pq["code"])
     amount = amount_text_in(db, text)
     if pq["op"] == "redeem" and _ALL.search(text):
@@ -1231,16 +1389,17 @@ def product_detail(db: Session, user_id: int, code: str) -> dict | None:
     returns = [[label, wm.pct(round(_return_bp(p, days)))] for label, days in (("近1月", 30), ("近3月", 91), ("近1年", 365))]
     profile = latest_profile(db, user_id)
     acct = _debit(db, user_id)
+    available = _spendable(db, acct)
     problem = "该产品暂停销售" if p.status != "on_sale" else suitability_problem(p, profile)
     v = _product_view(p)
-    rows = [["产品代码", p.code], ["产品类型", p.kind], ["风险等级", v["risk"]], [v["yield_label"], v["yield"]],
+    rows = [["条款日期", today.isoformat()], ["产品代码", p.code], ["产品类型", p.kind], ["风险等级", v["risk"]], [v["yield_label"], v["yield"]],
             ["期限", v["term"]], ["流动性", v["liquidity"]], ["起购金额", f"¥{v['min_purchase']}"], ["费用", v["fee"]],
             ["最新净值", f"{nav(p):.4f}（{today:%Y-%m-%d}）"], ["近一年最大回撤", wm.pct(round(_drawdown_bp(p)))]]
     return scrub({**v, "intro": p.intro, "rows": rows, "returns": returns, "series": series,
                   "disclosure": _disclosure(p), "can_buy": problem is None, "problem": problem,
                   "profile": _profile_view(profile), "min_purchase_fen": p.min_purchase_fen,
-                  "account": {"name": acct.name, "tail": acct.card_tail, "balance": fmt_yuan(acct.balance_fen),
-                              "balance_fen": acct.balance_fen}, **_meta()})
+                  "account": {"name": acct.name, "tail": acct.card_tail, "balance": fmt_yuan(available),
+                              "balance_fen": available}, **_meta()})
 
 
 def _rule_text(ctx: ToolContext, r: ToolResult) -> str:
