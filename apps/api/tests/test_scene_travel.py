@@ -266,10 +266,7 @@ def _bank_grant(c, path):
     return {"passenger_ref":passenger, "grant_ref":r.json()["grant_ref"]}
 
 
-def _authorize(c, session, q, expected="RED"):
-    from .conftest import confirm_only
-    from .helpers import pass_auth
-
+def _proposal_card(c, session, q, expected="RED"):
     req = {"operation":q["operation"], "ref":q["quote_ref"], "ref_version":q["version"], "trip_id":q["trip_id"],
            "session_id":session, "request_id":uuid4().hex}
     if q["direction"] == "out":
@@ -281,6 +278,14 @@ def _authorize(c, session, q, expected="RED"):
     assert c.post("/api/scene/proposals", json=req).json()["action_id"] == prop.json()["action_id"]
     card = prop.json()["card"]
     assert card["level"] == expected
+    return card
+
+
+def _authorize(c, session, q, expected="RED"):
+    from .conftest import confirm_only
+    from .helpers import pass_auth
+
+    card = _proposal_card(c, session, q, expected)
     auth = confirm_only(c, card).json()
     assert auth["status"] == "awaiting_auth", auth
     result = pass_auth(c, auth["card"])
@@ -381,3 +386,64 @@ def test_bank_original_ticket_change_only_charges_difference(client, mode):
     assert [t["state"] for t in now["tickets"]] == ["exchanged","issued"]
     assert _ledger_rows() == [("out",item["base_fen"]),("out",3000)]
     assert ledger_ok(client)
+
+
+@pytest.mark.parametrize(("variant", "intent"), [("presale", "presale"), ("paid_standby", "waitlist")])
+def test_bank_expired_deposit_blocks_repurchase_until_refund(client, variant, intent):
+    path, session = _bank_trip(client)
+    item = inventory(client, path, "rail")[variant]
+    _authorize(client, session, quote(client, path, item, intent, **_bank_grant(client, path)).json())
+    client.post("/dev/fast-forward", json={"hours": 5}).raise_for_status()
+    parent = detail(client, path)["intents"][0]
+    assert parent["state"] == "expired"
+    grant = _bank_grant(client, path)
+    denied = quote(client, path, item, **grant)
+    assert denied.status_code == 409 and denied.json()["detail"]["ref"] == parent["order_id"]
+    assert quote(client, path, item, "balance", presale_order_ref=parent["order_id"], **grant).status_code == 409
+    withdraw = quote(client, path, item, "withdraw", intent_id=parent["intent_id"], **grant).json()
+    _authorize(client, session, withdraw)
+    assert quote(client, path, item, **grant).status_code == 409
+    assert _ledger_rows() == [("out", 5000)]
+    refund = detail(client, path)["orders"][-1]
+    assert detail(client, "/api/scene/orders/" + refund["order_id"])["bank_state"] == "refunded"
+    _authorize(client, session, quote(client, path, item, **grant).json())
+    assert _ledger_rows() == [("out", 5000), ("in", 4000), ("out", item["base_fen"])]
+
+
+def test_bank_waitlist_ready_invalidates_prior_withdrawal(client):
+    from .conftest import confirm_only
+    from .helpers import pass_auth
+
+    path, session = _bank_trip(client)
+    item = inventory(client, path, "rail")["paid_standby"]
+    _authorize(client, session, quote(client, path, item, "waitlist", **_bank_grant(client, path)).json())
+    clock.travel(timedelta(hours=2, seconds=-4))
+    parent = detail(client, path)["intents"][0]
+    grant = _bank_grant(client, path)
+    assert parent["state"] == "waiting"
+    old = quote(client, path, item, "withdraw", intent_id=parent["intent_id"], **grant).json()
+    auth = confirm_only(client, _proposal_card(client, session, old)).json()
+    assert auth["status"] == "awaiting_auth"
+    clock.travel(timedelta(seconds=6))
+    assert pass_auth(client, auth["card"])["status"] == "invalidated"
+    view = detail(client, path)
+    assert view["intents"][0]["state"] == "ready" and len(view["orders"]) == 1
+    assert _ledger_rows() == [("out", 5000)]
+    fresh = quote(client, path, item, "withdraw", intent_id=parent["intent_id"], **grant).json()
+    assert fresh["parent_intent_version"] > old["parent_intent_version"]
+    _authorize(client, session, fresh)
+    assert detail(client, path)["intents"][0]["state"] == "withdrawn"
+
+
+def test_buy_and_balance_share_ticket_selection(client_travel):
+    c = client_travel
+    path = start(c)
+    rail = inventory(c, path, "rail")["presale"]
+    air = inventory(c, path, "air")["standard"]
+    deposit = quote(c, path, rail, "presale").json()
+    parent = settle(deposit)
+    advance(hours=1)
+    balance = quote(c, path, rail, "balance", presale_order_ref=parent["order_id"]).json()
+    buy = quote(c, path, air).json()
+    assert balance["intent_key"] == buy["intent_key"] != deposit["intent_key"]
+    assert balance["business_key"] != buy["business_key"]

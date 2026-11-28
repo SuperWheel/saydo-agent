@@ -259,7 +259,14 @@ def options(trip_id: str, uid: Uid, db: Db, mode: Literal["rail", "air"] | None 
 
 
 def _save(t, collection, key, record):
-    setattr(t, collection, {**getattr(t, collection), key: record})
+    records = getattr(t, collection)
+    if collection == "intents":
+        previous = records.get(key)
+        version = previous.get("version", 1) if previous else 1
+        if previous and previous["state"] != record["state"]:
+            version += 1
+        record = {**record, "version": version}
+    setattr(t, collection, {**records, key: record})
 
 
 def _scan(t):
@@ -422,8 +429,17 @@ def _purchase_details(db, uid, t, req):
                 continue
             if i["state"] == "issuing":
                 fail(409, "ISSUANCE_PENDING", "已扣款，正在查询原单出票结果")
-            if (not parent and i["offer_ref"] == opt["offer_ref"] and i["state"] in {"waiting","held","presale","ready"}
-                    and (i["paid_fen"] or i["kind"] == intent)):
+            if parent or i["offer_ref"] != opt["offer_ref"]:
+                continue
+            if i["paid_fen"] and i["state"] == "expired":
+                fail(409, "DEPOSIT_UNSETTLED", "该班次的有款意向已过期，请先按原单条款办理撤回",
+                     ref=i["order_id"])
+            if i["paid_fen"] and i["state"] == "withdrawn":
+                refundable = max(0, i["paid_fen"] - i["cancellation_loss_fen"])
+                original = get_order(db, uid, i["order_id"])
+                if original.data.get("refund_fen", 0) < refundable:
+                    fail(409, "REFUND_PENDING", "原意向退款尚未到账，请先查询原单", ref=i["order_id"])
+            if i["state"] in {"waiting", "held", "presale", "ready"} and (i["paid_fen"] or i["kind"] == intent):
                 fail(409, "INTENT_EXISTS", "已有该班次的有效意向，请查原单继续办理")
     paid = parent["paid_fen"] if parent else 0
     deposit = opt["deposit_fen"] if intent in {"presale", "waitlist"} else 0
@@ -453,10 +469,11 @@ def _purchase_details(db, uid, t, req):
               "risk": "RED" if intent in {"buy","balance","presale"} or amount or loss else "YELLOW"}
     if parent:
         result["parent_order_id"] = parent["order_id"]
+        result["parent_intent_version"] = parent.get("version", 1)
     if intent == "withdraw":
         result["refund_fen"] = amount
     # 两个供应方可并行候补；同一乘客的购票选择则互斥。
-    result["intent_key"] = (f"{t.id}|{req['passenger_ref']}|buy" if intent == "buy" else key)
+    result["intent_key"] = f"{t.id}|{req['passenger_ref']}|buy" if intent in {"buy", "balance"} else key
     passenger = db.get(User, uid)
     result["rows"] = [["乘客", passenger.name[:1] + "*"], ["班次／席舱", opt["service_no"]+" "+opt["class_label"]],
                       ["出发时间", opt["depart_at"]], ["票面金额", fmt_yuan(opt["base_fen"])+" 元"]]
@@ -567,7 +584,8 @@ def resolve(db, uid, operation, ref, version=None):
         current = _aftersale_details(t, q)
     else:
         current = _purchase_details(db, uid, t, q)
-    for k in ("risk", "direction", "total_fen", "business_key", "ticket_version", "refund_parts"):
+    for k in ("risk", "direction", "total_fen", "business_key", "intent_key", "parent_intent_version",
+              "ticket_version", "refund_parts"):
         if q.get(k) != current.get(k):
             fail(409, "QUOTE_STALE", "库存、原单或条款已变化，请重新取得报价")
     return q
