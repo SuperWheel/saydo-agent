@@ -224,7 +224,7 @@ def test_unsigned_mandate_rejected(client):
 def test_subscription_routing_and_overview(client):
     intent = rule_intent("关闭爱奇艺的免密支付")
     assert intent.intent == "sub" and intent.slots["op"] == "cancel"
-    assert say(client, "关闭爱奇艺的免密支付")["cards"][0]["type"] == "sub_guide"
+    assert say(client, "关闭爱奇艺的免密支付")["cards"][0]["fields"]["op"] == "authorize_subscription_read"
     card = say(client, "我的支付授权")["cards"][0]
     assert card["type"] == "payment_overview" and card["agreement"]["signed"] and card["mandate"] is None
     opened = say(client, "去设置", selection={"type": "mandate_offer", "action": "open"})

@@ -19,7 +19,7 @@ from ..cards import auth_reply, notice_card
 from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
-from ..models import ChatMessage, ChatSession, Contact, PendingAction, User
+from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
 from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii
@@ -190,6 +190,13 @@ def _history(db: Session, session_id: str) -> list[dict]:
     # 按完整轮次补回真实工具交互，否则历史只剩「已生成卡片」的文字，模型容易照抄而不调用工具。
     exchanges: dict[str, list[dict]] = {}
     traces = [m.trace_id for m in rows if m.role == "assistant" and m.trace_id]
+    # 订阅的工具结果、追问候选和摘要只在当次读取时使用。旧对话也必须重新走范围校验。
+    private_traces = set()
+    for trace, payload in db.execute(select(AuditLog.trace_id, AuditLog.payload).where(
+            AuditLog.trace_id.in_(traces), AuditLog.event_type.in_(("intent", "tool_call", "assistant_reply")))):
+        if (payload.get("intent") == "sub" or payload.get("tool", "").startswith("sub.")
+                or any(kind.startswith("sub_") for kind in payload.get("cards", []))):
+            private_traces.add(trace)
     for m in db.scalars(select(ChatMessage).where(ChatMessage.session_id == session_id,
                                                 ChatMessage.role == "tool", ChatMessage.trace_id.in_(traces))
                         .order_by(ChatMessage.id)):
@@ -203,6 +210,9 @@ def _history(db: Session, session_id: str) -> list[dict]:
     messages = []
     for m in rows:
         if m.role == "assistant":
+            if m.trace_id in private_traces:
+                messages.append({"role": "assistant", "content": "此前处理了订阅请求，查看明细时请重新调用订阅工具。"})
+                continue
             messages.extend(exchanges.get(m.trace_id, []))
         messages.append({"role": m.role, "content": mask_pii(m.content)})
     return messages

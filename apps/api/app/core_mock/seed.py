@@ -302,11 +302,20 @@ def catch_up(db: Session) -> int:
     mom = _mom(db)
     if acct is None or mom is None:
         return 0
+    bank_agreements: dict[str, list[DebitAgreement]] = {}
+    for agreement in db.scalars(select(DebitAgreement).where(
+            DebitAgreement.user_id == acct.user_id, DebitAgreement.account_id == acct.id)):
+        bank_agreements.setdefault(agreement.merchant, []).append(agreement)
     start, n = date.fromisoformat(through), 0
     for e in calendar(today, mom):
         if e["at"].date() < start:
             continue
         at = e.pop("at")
+        if e.get("channel") == "auto":
+            signed = [a for a in bank_agreements.get(e["merchant"], []) if a.signed_at <= at]
+            if signed and all(a.status == "stopped" and (a.stopped_at is None or a.stopped_at <= at)
+                              for a in signed):
+                continue
         try:
             post(db, account=acct, at=at, **e)
             n += 1
