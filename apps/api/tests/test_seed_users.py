@@ -1,16 +1,43 @@
 """验证各用户的演示种子、重置事务和跨日补账。"""
 
+import json
 from datetime import timedelta
+from hashlib import sha256
 from time import perf_counter
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 
 from app import clock, models
 from app.audit import record
 from app.core_mock.ledger import is_balanced, ledger_balance
-from app.core_mock.seed import CALENDAR_FLAG, TARGET_BALANCE_FEN, calendar_flag, catch_up, reset_user, seed_global, seed_user
-from app.db import new_session
+from app.core_mock.seed import CALENDAR_FLAG, TARGET_BALANCE_FEN, calendar_flag, catch_up, reset_user, seed, seed_global, seed_user
+from app.db import get_engine, new_session
 from app.flags import get_flag, set_flag
+
+
+# 改造前的 seed_user 在 2026-10-30 12:00、预签支付协议时的行数与字段摘要。
+_LEGACY_SEED = {
+    "账户": (1, "06160a0984098e2841443c451bf1b5fd2719a82a5bca10d7028fc5f4de7a02c1"),
+    "流水": (3256, "38ba6e648969b25e59cf4e9a939acbe6ec2bd80bb8c01d4a23cfd629ee513eb4"),
+    "分录": (6512, "581794261a3fcff1aee6ec80482d96b29283c7cb58066c5acafe84815e1ecbff"),
+    "订阅": (204, "118307b7158c1ab174b9df895846993cdb8a79c260527a61907957aac78b0b00"),
+    "联系人": (6, "ffaf3b3acf433e626bef53ca561a2e10f4c948a9ff90e05af87aaf1010c56530"),
+    "卡片": (2, "e88a9a5d91672ab1d0a94cd050f8a49c64f94cc80590f0827c8b1a00cf333ad8"),
+    "持仓": (3, "5f6eacc44ad805aea3fa8bc6540a653aaa2f2b0325db0b167a07e8e48a467ba4"),
+    "代扣协议": (5, "5ce313b1c32a43e035a01b18de09a042977b06ebe386eb45d0d9d494e8e8be9f"),
+    "测评": (1, "5713a565307997d41182d9ff232a512f0897e3e5204199c70e1832076a661221"),
+    "支付协议": (1, "d0bbce913e10bedefdc27b3a45780a57ef536db1f4cc23730614c0f881b59bdf"),
+    "心愿罐": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
+}
+
+
+def _assert_legacy_snapshot(snapshot):
+    assert snapshot["余额"] == 2_865_032
+    assert snapshot["日历进度"] == {"date": "2026-10-30", "seeded": "2026-10-30"}
+    for name, expected in _LEGACY_SEED.items():
+        rows = [tuple(row) for row in snapshot[name]]
+        payload = json.dumps(rows, default=str, sort_keys=True, ensure_ascii=False)
+        assert (len(rows), sha256(payload.encode()).hexdigest()) == expected, name
 
 
 def _add_user(db):
@@ -22,7 +49,8 @@ def _add_user(db):
 
 
 def _account(db, user_id):
-    return db.scalars(select(models.Account).where(models.Account.user_id == user_id)).one()
+    return db.scalars(select(models.Account).where(models.Account.user_id == user_id,
+                                                  models.Account.kind == "debit")).one()
 
 
 def _transactions(db, user_id):
@@ -37,17 +65,37 @@ def _snapshot(db, user_id):
 
     c, h, a = models.Contact, models.WealthHolding, models.DebitAgreement
     r, p = models.RiskProfile, models.PaymentConsent
+    account = _account(db, user_id)
+    t, e = models.Transaction, models.LedgerEntry
+    transactions = db.execute(
+        select(t.created_at, t.direction, t.amount_fen, t.category, t.counterparty, t.memo,
+               t.merchant, t.mcc, t.channel, t.status, t.idempotency_key, c.account_no)
+        .outerjoin(c, c.id == t.contact_id).where(t.account_id == account.id).order_by(t.id)
+    ).all()
+    entries = db.execute(
+        select(e.account_code, e.dr_fen, e.cr_fen).join(t, t.id == e.txn_id)
+        .where(t.account_id == account.id).order_by(t.id, e.id)
+    ).all()
     cards = db.scalars(select(models.Card).where(models.Card.user_id == user_id).order_by(models.Card.kind))
     return {
-        "余额": _account(db, user_id).balance_fen,
-        "流水": _transactions(db, user_id),
-        "联系人": fields(c, c.account_no, c.name, c.aliases, c.bank, c.relation, c.phone, c.first_transfer_at),
-        "卡片": [(card.kind, card.tail, card.limits, card.credit_limit_fen, card.available_fen, card.status)
+        "余额": account.balance_fen,
+        "账户": fields(models.Account, models.Account.kind, models.Account.name, models.Account.card_tail,
+                     models.Account.balance_fen, models.Account.status),
+        "流水": transactions,
+        "分录": [("DEP:本人账户" if code == f"DEP:{account.id}" else code, dr, cr) for code, dr, cr in entries],
+        "订阅": [tuple(row) for row in transactions if row.category == "订阅"],
+        "联系人": fields(c, c.account_no, c.name, c.aliases, c.bank, c.relation, c.phone, c.first_transfer_at,
+                       c.intimacy, c.intimacy_verified_at, c.note, c.status),
+        "卡片": [(card.kind, card.name, card.tail, card.limits, card.credit_limit_fen, card.available_fen,
+                 card.status, card.account_id == account.id, card.one_time)
                  for card in cards],
         "持仓": fields(h, h.product_code, h.principal_fen, h.units_c, h.purchased_at, h.matures_on, h.status),
         "代扣协议": fields(a, a.agreement_no, a.kind, a.merchant, a.signed_at, a.status),
         "测评": fields(r, r.version, r.level, r.score, r.answers, r.assessed_at, r.expires_at),
         "支付协议": fields(p, p.agreement_version, p.agreement_signed_at),
+        "心愿罐": fields(models.WishPot, models.WishPot.purpose, models.WishPot.until, models.WishPot.status,
+                       models.WishPot.locked_fen),
+        "日历进度": get_flag(db, calendar_flag(user_id)),
     }
 
 
@@ -92,6 +140,24 @@ def test_three_more_users_share_only_global_products(client):
         _assert_ledger(db)
 
 
+def test_seed_adds_reset_indexes_to_existing_database(client):
+    engine = get_engine()
+    indexes = {"ledger_entries": {"ix_ledger_entries_txn_id"},
+               "transactions": {"ix_transactions_account_id", "ix_transactions_contact_id"}}
+    with engine.begin() as conn:
+        for names in indexes.values():
+            for name in names:
+                conn.exec_driver_sql(f"DROP INDEX {name}")
+    with new_session() as db:
+        before = _snapshot(db, 1)
+    with new_session() as db:
+        seed(db)
+    for table, names in indexes.items():
+        assert names <= {item["name"] for item in inspect(engine).get_indexes(table)}
+    with new_session() as db:
+        assert _snapshot(db, 1) == before
+
+
 def test_reset_user_restores_only_own_data(client):
     with new_session() as db:
         uid = _add_user(db)
@@ -106,6 +172,10 @@ def test_reset_user_restores_only_own_data(client):
         card.status = "locked"
         db.add(models.CardReveal(id="test-reveal", user_id=uid, card_id=card.id, digest="draft", expires_at=clock.now()))
         db.add(models.PaymentMandate(user_id=uid, card_id=card.id, single_max_fen=100, daily_max_fen=500))
+        pot_account = models.Account(user_id=uid, kind="pot", name="心愿罐", card_tail="0001", balance_fen=100)
+        db.add(pot_account)
+        db.flush()
+        db.add(models.WishPot(id="test-pot", user_id=uid, account_id=pot_account.id, purpose="旅行", locked_fen=100))
         _account(db, uid).balance_fen = 17
         set_flag(db, "kill_switch", {"enabled": True})
         record(db, "test-reset", "test", {"user_id": uid}, "test-session")
@@ -121,6 +191,7 @@ def test_reset_user_restores_only_own_data(client):
         assert _account(db, uid).balance_fen == 17
         assert db.get(models.ImBinding, binding_id).session_id == "test-session"
         assert db.get(models.CardReveal, "test-reveal")
+        assert db.get(models.WishPot, "test-pot").account_id == pot_account.id
         reset_user(db, uid)
         db.commit()
 
