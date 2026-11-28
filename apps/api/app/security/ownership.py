@@ -109,19 +109,25 @@ def _foreign(db: Session, model, record_id, user_id: int) -> bool:
     return owned(db, model, record_id, user_id) is None and _exists(db, model, record_id)
 
 
-def foreign_chat_refs(db: Session, user_id: int, session_id: str | None, selection: dict | None) -> tuple[bool, bool]:
+_MISSING = {int: 0, str: "-"}  # 不对应任何记录的编号：主键从 1 开始，字符串编号不会是「-」
+
+
+def foreign_chat_refs(db: Session, user_id: int, session_id: str | None,
+                      selection: dict | None) -> tuple[bool, dict | None]:
     """检查对话请求里的会话编号和选择里的记录编号。别人的每一项各记一条拒绝审计并提交。
 
-    返回（会话属于别人，选择里有别人的记录）。调用方据此改用新会话、直接回失效提示，不把别人的编号交给后续流程。
+    返回（会话属于别人，替换后的选择）：选择里别人的记录编号换成不存在的编号，后续流程和猜了一个不存在的编号走同一条路，
+    对外的响应一致，看不出别人的记录是否存在；是否越权只记在审计里。
     """
     foreign_session = session_id is not None and _foreign(db, ChatSession, session_id, user_id)
     if foreign_session:
         record_denied(db, user_id, ChatSession, session_id)
-    foreign_selection = False
-    for model, value in _references(selection or {}):
-        if _foreign(db, model, value, user_id):
+    masked = dict(selection) if selection else selection
+    for key, value in (selection or {}).items():
+        model = _SELECTION_MODELS.get(key)
+        if model is not None and value is not None and _foreign(db, model, value, user_id):
             record_denied(db, user_id, model, value)
-            foreign_selection = True
-    if foreign_session or foreign_selection:
+            masked[key] = _MISSING[type(value)]
+    if foreign_session or masked != selection:
         db.commit()
-    return foreign_session, foreign_selection
+    return foreign_session, masked

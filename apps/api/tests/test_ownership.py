@@ -104,14 +104,17 @@ def assert_private_absent(response):
         assert marker not in response.text
 
 
-def assert_denied(response, ids, key, before, count, *, status=(403, 404)):
+def assert_denied(response, ids, key, before, count, *, status=(403, 404), exact=True):
+    """exact=False：对话入口把别人的编号换成不存在的编号后，下游可能再为这个不存在的编号记一条拒绝。"""
     assert response.status_code in status
     assert_private_absent(response)
     assert snapshot(ids) == before
-    assert denied_count() == count + 1
+    assert denied_count() == count + 1 if exact else denied_count() >= count + 1
+    expected = {"user_id": 1, "resource_type": KEYS[key].__tablename__, "resource_id": ids[key]}
     with new_session() as db:
-        event = db.scalar(select(AuditLog).where(AuditLog.event_type == "access_denied").order_by(AuditLog.id.desc()))
-        assert event.payload == {"user_id": 1, "resource_type": KEYS[key].__tablename__, "resource_id": ids[key]}
+        events = db.scalars(select(AuditLog).where(AuditLog.event_type == "access_denied")
+                            .order_by(AuditLog.id.desc()).limit(denied_count() - count)).all()
+        event = next(e for e in events if e.payload == expected)
         assert event.session_id is None and event.trace_id != "other-trace"
         assert audit.verify(db)["ok"]
 
@@ -157,12 +160,22 @@ def test_foreign_chat_session_starts_new_session(client, other):
     assert response.json()["session_id"] != other["session"]
 
 
+def _shape(response):
+    """去掉每次都不同的字段（trace_id、会话编号、耗时），剩下的就是用户能看到的内容。"""
+    body = response.json()
+    assert body["trace_id"]
+    return {**body, "trace_id": None, "session_id": None, "reply": {**body["reply"], "elapsed_ms": None}}
+
+
 @pytest.mark.parametrize("kind,field,key", SELECTIONS)
 def test_foreign_chat_selection(client, other, kind, field, key):
     before, count = snapshot(other), denied_count()
     response = client.post("/api/chat", json={"selection": {"type": kind, field: other[key], "op": "cancel"}})
-    assert_denied(response, other, key, before, count, status=(200,))
-    assert [c["type"] for c in response.json()["cards"]] == ["notice"]
+    assert_denied(response, other, key, before, count, status=(200,), exact=False)
+    # 和猜一个不存在的编号得到的响应完全一样，看不出别人的记录是否存在
+    missing = 987_654_320 if isinstance(other[key], int) else "X-not-exist"
+    guess = client.post("/api/chat", json={"selection": {"type": kind, field: missing, "op": "cancel"}})
+    assert guess.status_code == 200 and _shape(response) == _shape(guess)
 
 
 def test_stale_selection_after_reset_is_not_denied(client):
@@ -181,7 +194,10 @@ def test_chat_preflight_commits_only_denial(other, field, key):
             result = ownership.foreign_chat_refs(db, 1, other[key], None)
         else:
             result = ownership.foreign_chat_refs(db, 1, None, {field: other[key]})
-    assert result == ((True, False) if field == "session_id" else (False, True))
+    if field == "session_id":
+        assert result == (True, None)
+    else:
+        assert result[0] is False and result[1][field] in (0, "-")
     assert denied_count() == count + 1
 
 

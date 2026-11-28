@@ -1,5 +1,6 @@
 """数据表（M0 子集）。金额字段一律是整数分。"""
 
+import secrets
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, Text
@@ -7,6 +8,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .clock import now
 from .db import Base
+
+
+def new_session_ver(old: int | None = None) -> int:
+    """会话版本取 53 位以内的随机数（JSON 和前端都能精确表示），保证和旧值不同。"""
+    while (ver := secrets.randbelow(2**53 - 1) + 1) == old:
+        pass
+    return ver
 
 
 class User(Base):
@@ -18,7 +26,9 @@ class User(Base):
     # 手机号登录（REQ-0011）：只存手机号哈希和尾号，不存完整手机号；种子用户（李明）这三项为空 / 0
     phone_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     phone_tail: Mapped[str | None] = mapped_column(String(4))
-    session_ver: Mapped[int] = mapped_column(Integer, default=0)  # 会话版本：退出登录加一，之前签发的会话全部作废
+    # 会话版本：建用户时取随机数，退出登录换一个新随机数，之前签发的会话全部作废。
+    # 用随机数而不是从 0 递增：数据库从备份恢复后用户编号可能被新账号复用，旧会话的版本对不上新账号
+    session_ver: Mapped[int] = mapped_column(BigInteger, default=lambda: new_session_ver())
     entry_ver: Mapped[int] = mapped_column(Integer, default=0)  # 进入凭证批次：重置本人演示数据加一，本人的进入凭证作废
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=now)
 

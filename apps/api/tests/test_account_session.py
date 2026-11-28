@@ -335,3 +335,63 @@ def test_transfer_by_a_leaves_b_unchanged_and_b_cannot_touch_a_action(browser):
         assert txn_count(a["id"]) == b_txns + 1
     finally:
         b_browser.close()
+
+
+def test_malformed_cookies_and_entry_tokens_are_treated_as_logged_out(browser):
+    """坏 cookie（非 ASCII、超长、嵌套过深）一律按未登录 401，坏进入凭证按未核身 401，都不是 500。"""
+    import base64
+
+    from app.auth import entry, session
+
+    deep = base64.urlsafe_b64encode(b"[" * 50_000 + b"]" * 50_000).decode().rstrip("=")
+    sig = "A" * 43
+    for bad in ("签名." + sig, "eyJ1aWQiOjF9." + "签" * 43, f"{deep}.{sig}", "a.b.c", ""):
+        assert session.decode(bad) is None
+        with new_session() as db, pytest.raises(entry.EntryError):
+            entry.check(db, bad, 1)
+    # 签名正确但载荷超长、嵌套很深：载荷长度上限先挡住，解析时的 RecursionError 也会按未登录处理
+    nested = base64.urlsafe_b64encode(b"[" * 200 + b"]" * 200).decode().rstrip("=")
+    assert session.decode(f"{nested}.{session._sign(nested.encode())}") is None
+    raw = f"{COOKIE}=签名.{sig}".encode()
+    assert_login_required(browser.get("/api/me", headers={"Cookie": raw}))
+    sign_in(browser)
+    response = browser.get("/api/accounts", headers={"X-Entry-Token": "签名.签名".encode()})
+    assert response.status_code == 401 and response.headers["X-Entry-Required"] == "1"
+
+
+def test_reused_user_id_after_restore_rejects_old_cookie(browser):
+    """数据库从备份恢复后，同一个用户编号被新账号复用：旧会话的版本对不上新账号，按未登录处理。"""
+    from app.models import new_session_ver
+
+    uid = sign_in(browser)["user"]["id"]
+    old = browser.cookies.get(COOKIE)
+    with new_session() as db:
+        user = db.get(User, uid)
+        assert 0 < user.session_ver < 2**53
+        # 模拟恢复后编号被另一个手机号的新账号占用：建用户时会话版本重新取随机数
+        user.phone_hash, user.phone_tail, user.session_ver = "f" * 64, "9999", new_session_ver(user.session_ver)
+        db.commit()
+    assert_login_required(browser.get("/api/me", headers={"Cookie": f"{COOKIE}={old}"}))
+
+
+def test_rotating_session_secret_revokes_sessions_and_keeps_accounts(browser, monkeypatch):
+    """恢复数据库后轮换 SESSION_SECRET：所有旧会话作废，手机号仍然登录回原账号。"""
+    first = sign_in(browser)["user"]
+    old = browser.cookies.get(COOKIE)
+    monkeypatch.setenv("SESSION_SECRET", "rotated-session-secret-0123456789")
+    get_settings.cache_clear()
+    assert_login_required(browser.get("/api/me", headers={"Cookie": f"{COOKIE}={old}"}))
+    advance(monkeypatch, 31)
+    again = sign_in(browser)
+    assert again["created"] is False and again["user"] == first
+    assert browser.get("/api/me").status_code == 200
+
+
+def test_logout_changes_session_ver_to_new_random_value(browser):
+    uid = sign_in(browser)["user"]["id"]
+    with new_session() as db:
+        before = db.get(User, uid).session_ver
+    assert browser.post("/api/auth/logout").json() == {"ok": True}
+    with new_session() as db:
+        after = db.get(User, uid).session_ver
+    assert after != before and 0 < after < 2**53
