@@ -123,7 +123,7 @@ def test_recommend_model_tool_gets_preference_from_latest_user_text(llm_client, 
                    if message["role"] == "tool")
     assert payload["filtered"] == card["filtered"]
     assert payload["filtered_total"] == card["filtered_total"] > len(card["filtered"])
-    assert f"另有 {card['filtered_total']} 款不符合条件" in card["reply"]
+    assert "不符合条件" not in card["reply"]  # 有推荐时回复只说推荐结果
     assert payload["preference"] == "偏稳，推荐风险上限 R2"
 
 

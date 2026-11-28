@@ -739,8 +739,8 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
                  f"排在前面的是{'、'.join(p.name for p in ranked[:2])}。")
     else:
         reply = f"按你的风险承受能力 {LEVEL_LABEL[profile.level]}和资金条件，暂时没有合适的在售产品。"
-    if filtered_total:
-        reply += f"另有 {filtered_total} 款不符合条件，原因示例见卡片。"
+        if filtered_total:
+            reply += f"{filtered_total} 款不符合条件，原因示例见卡片。"
     weights = ("流动性 35%、风险匹配 25%、期限 20%、收益 10%、费率 10%" if horizon is not None and horizon <= 30
                else "收益 25%、风险匹配 25%、流动性 20%、期限 20%、费率 10%")
     condition = (f"拟投 {fmt_yuan(amount)} 元，可支配 {fmt_yuan(available)} 元，须留 {fmt_yuan(retain)} 元，"

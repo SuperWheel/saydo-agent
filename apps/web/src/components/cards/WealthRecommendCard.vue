@@ -109,7 +109,8 @@ function buy(b) {
     <button v-if="picked.length >= 2" type="button" class="cmp-btn" data-testid="wealth-compare-go" @click="openCompare">对比所选（{{ picked.length }} 款）</button>
     <div v-if="card.items.length" class="how">点产品查看详情并申购，也可以直接说「买第一个，1万」。勾选两款以上可以对比。</div>
     <div v-if="card.diff" class="diff">{{ card.diff }}</div>
-    <template v-if="filtered.length || moreFiltered">
+    <!-- 有推荐时只展示前三款；一款都没有时才列出不符合条件的原因 -->
+    <template v-if="!card.items.length && (filtered.length || moreFiltered)">
       <div class="sec">没有推荐的产品</div>
       <div v-for="f in filtered" :key="f.name" class="row small">
         <button type="button" class="public-detail" @click="open = f.code">{{ f.name }} · 公开资料</button>
@@ -117,7 +118,6 @@ function buy(b) {
       </div>
       <div v-if="moreFiltered" class="more-filtered">另有 {{ moreFiltered }} 款不符合条件</div>
     </template>
-    <div v-if="card.weights" class="meta">打分权重：{{ card.weights }}</div>
     <div class="meta">{{ card.disclaimer }}</div>
     <div class="meta">条款与数据截至 {{ card.as_of }} · {{ card.source }}</div>
     <van-popup :show="!!open" position="bottom" round closeable class="sheet-pop" :style="{ maxHeight: '86%' }" teleport="body"
