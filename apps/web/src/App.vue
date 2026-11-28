@@ -1,8 +1,10 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, readonly, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { adminPassword, api, entryPass, onAdminPasswordNeeded, onLoginLost } from './api'
 import { icon } from './icons'
+import { normalizeWelcome, placeWelcome, timedRequest, welcomeText } from './lib/welcome'
+import { createConversation } from './lib/conversation'
 import AuditTimeline from './components/AuditTimeline.vue'
 import BootScreen from './components/BootScreen.vue'
 import CardHost from './components/CardHost.vue'
@@ -23,8 +25,12 @@ const QUICK = ['我还有多少钱', '给我妈转500，备注生活费', '再�
 QUICK.push('下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐', '蛋糕不要了', '撤销锁定', '每月15号给我妈转500') // 跨场景（WS7）
 QUICK.push('我的联系人', '开通免密支付', '我的心愿罐') // 联系人管理、免密支付授权、心愿罐管理
 
-const WELCOME = { id: 0, role: 'assistant', text: '你好，我是言行。可以帮你查余额、转账和 AA 收款、分析账单、管理银行卡、理财、订阅扣费，还能一句话办好订花订蛋糕这类多步的事。转账、锁卡这类操作我会先出示确认卡，由你确认后才执行。', source: 'template', cards: [] }
-const messages = ref([{ ...WELCOME }])
+// 第一条消息是欢迎（REQ-0014）：问候气泡 + 欢迎卡。进了聊天页（过了登录和进入核身）才请求 /api/welcome，
+// 回来前先不渲染（文字为空），回来或 3 秒超时后气泡和卡片一起出现，不闪、不跳；接口失败用 lib/welcome.js 的默认数据
+// 对话代次（P2-6）：开新对话时加一并中止旧对话的在途请求；每条消息记下自己属于哪一代，异步回调回来时代次变了就整体丢弃
+const conv = createConversation()
+const blankWelcome = () => ({ id: 0, role: 'assistant', text: '', source: 'template', cards: [], gen: conv.gen })
+const messages = ref([blankWelcome()])
 const input = ref('')
 const sending = ref(false)
 const sessionId = ref(null)
@@ -43,6 +49,7 @@ const handoffFrom = ref('') // 原话带入提示：公众号 / 企业微信；�
 let pwResolve = null
 let waitTimer
 let seq = 1
+provide('sending', readonly(sending)) // 欢迎卡：等回复时不接受点击
 
 // 进入前人脸核身：本标签页里有未过期的进入凭证就直接进聊天页，否则先过人脸页（EntryFace）。
 // 凭证过期、后端说无效（重置演示数据）都回到人脸页；聊天记录留在内存里，验证后接着聊
@@ -78,6 +85,37 @@ const pendingBind = ref(null) // 等登录完成后要绑定的链接令牌
 const pendingHandoff = ref(null) // 办理链接带来的原话：过了人脸再填进输入框
 let pendingOpen = null // 办理 / 结果链接打开时会话失效，登录后再打开一次
 
+// 欢迎数据每段对话只取一次：人脸过期重验、重新登录（同一账号）都保留原来的第一条，不重复插卡、不重复请求。
+// 这一次失败、超时（哪怕失败时已回到人脸页 / 登录页）也算取过了，这段对话用默认数据；只有新对话（换账号、退出登录、
+// 两种重置演示数据）才重新取。带着任务进来的（公众号办理 / 结果链接、旧的 ?r= 转交码）第一条只放问候气泡，不放欢迎卡
+let welcomeAsked = false
+let welcomeReq = null // 在途的那次请求：超时或对话被清空时中止 fetch，它晚到的 401 不会再触发回登录 / 人脸页
+let welcomeCard = !fromHandoff.value
+
+async function loadWelcome() {
+  if (welcomeAsked) return
+  welcomeAsked = true
+  const gen = conv.gen // 对话被清空（换账号、退出登录、重置演示数据）后作废还没回来的那次请求
+  const req = timedRequest((signal) => api.welcome(signal))
+  welcomeReq = req
+  let data = null
+  try {
+    data = await req.promise
+  } catch { /* 失败、超时、被中止：下面用默认数据 */ }
+  if (welcomeReq === req) welcomeReq = null
+  if (!conv.isCurrent(gen)) return
+  const w = normalizeWelcome(data)
+  // 第一条问候占位不在了（防御）就重建一条，不给不存在的消息赋值
+  placeWelcome(messages.value, {
+    text: welcomeText(w),
+    how: '系统回复 · 不调模型', // 设计稿：欢迎是本地拼的，不经模型，绿点
+    cards: welcomeCard ? [{ type: 'welcome', questions: w.questions, services: w.services }] : [],
+  }, blankWelcome)
+}
+
+// 正在显示聊天页时才取（登录页、人脸页、链接落地页上不取）
+const inChat = () => entered.value && !showLogin.value && !linkView.value && !booting.value
+
 function armEntryExpiry() {
   clearTimeout(entryTimer)
   const p = entryPass.get()
@@ -107,13 +145,25 @@ function closeSheets() {
   if (pwOpen.value) { pwOpen.value = false; pwResolve?.(false) }
 }
 
-function resetConversation() {
+// 开始新对话：对话代次加一，中止旧对话在途的聊天 / 计划同步请求（回来的结果也按代次丢弃），清空消息和输入框、
+// 作废并中止还没回来的欢迎请求，结束「正在处理」状态。keepLinkEntry：保留「带着任务进来」标志（第一条只放问候），
+// 用于打开链接后才第一次登录 / 换成链接里的账号，这仍是链接带来的那段对话
+function resetConversation({ keepLinkEntry = false } = {}) {
+  conv.reset()
   input.value = ''
   pendingHandoff.value = null
   handoffFrom.value = ''
   fromHandoff.value = new URLSearchParams(location.search).has('r') ? 'code' : ''
   sessionId.value = null
-  messages.value = [{ ...WELCOME }]
+  messages.value = [blankWelcome()]
+  sending.value = false
+  clearInterval(waitTimer)
+  waited.value = 0
+  welcomeReq?.abort()
+  welcomeReq = null
+  welcomeAsked = false
+  if (!keepLinkEntry) welcomeCard = true
+  if (inChat()) loadWelcome()
 }
 
 // 任何接口返回 401 + X-Login-Required：会话没了，回到登录页（聊天记录先留着，同一账号重新登录后接着聊）
@@ -171,7 +221,7 @@ function applyHealth(h) {
   if (entered.value) return
   entered.value = true
   // 登录信息先到、已经显示了人脸页：这时直接进聊天页，补上原话带入（还在启动或确认账号时，由那边接着处理）
-  if (booted && !booting.value && !linkView.value && !showLogin.value) takeHandoff()
+  if (booted && !booting.value && !linkView.value && !showLogin.value) { loadWelcome(); takeHandoff() }
 }
 
 function retryBoot() {
@@ -198,11 +248,13 @@ async function boot() {
   if (token) { await openLink(token); return }
   if (!entered.value || showLogin.value) return
   armEntryExpiry()
+  loadWelcome()
   await takeHandoff()
 }
 
 async function onLoggedIn(user) {
-  if (convUserId !== user.id) resetConversation()
+  // 这页第一次登录（之前没有账号的对话，比如先看了结果链接再点「进入言行继续」）：仍清空、作废旧请求，但保留链接进入标志
+  if (convUserId !== user.id) resetConversation({ keepLinkEntry: convUserId === null })
   convUserId = user.id
   me.value = user
   authMode.value = 'session'
@@ -211,8 +263,9 @@ async function onLoggedIn(user) {
   loginNotice.value = ''
   dropEntry() // 进入凭证按用户签发：登录后重新过人脸
   if (pendingBind.value) { await bindLink(pendingBind.value); return }
-  if (pendingOpen) { const t = pendingOpen; pendingOpen = null; await openLinkPost(t) }
-  else if (entered.value) await takeHandoff()
+  if (pendingOpen) { const t = pendingOpen; pendingOpen = null; await openLinkPost(t); return }
+  if (inChat()) loadWelcome() // 后端关了进入前核身：登录后直接进聊天页
+  if (entered.value) await takeHandoff()
 }
 
 function onLogout() {
@@ -226,9 +279,20 @@ function onLogout() {
   resetConversation()
 }
 
-function onMineReset() {
-  settingsOpen.value = false
+// 重置演示数据（本人的「重置我的演示数据」、运营后台的「重置演示数据」）后，后端已作废之前的进入凭证（entry_ver 加一）。
+// 按会话失效处理：先丢掉作废的凭证、回到人脸页，再开一段新对话；这时不在聊天页，resetConversation 不取欢迎数据，
+// 重新验证后由 onEntered 用新凭证取一次，第一条按新对话重建（问候 + 欢迎卡）。后端关了进入前核身时直接留在聊天页取一次
+function restartAfterReset(notice) {
+  closeSheets()
+  lockEntry(notice)
+  entered.value = faceOptional
+  pendingHandoff.value = null
+  handoffFrom.value = ''
   resetConversation()
+}
+
+function onMineReset() {
+  restartAfterReset('演示数据已恢复，请重新完成人脸验证')
   showToast('你的演示数据已恢复为初始状态')
 }
 
@@ -297,6 +361,7 @@ async function openLinkPost(token) {
   } catch (e) {
     if (e.badResponse) { // 2xx 但正文没读完：令牌可能已经用掉、会话 cookie 可能已经换成链接所属账号，按已兑换处理
       leaveLinkUrl()
+      welcomeCard = false
       await confirmLinkAccount(before, null)
       return
     }
@@ -307,6 +372,7 @@ async function openLinkPost(token) {
     return
   }
   leaveLinkUrl()
+  welcomeCard = false // 带着任务进来：回到聊天页时第一条只放问候
   if (r.purpose === 'result') {
     linkView.value = { state: 'result', text: r.reply?.text || '' }
     return
@@ -346,7 +412,7 @@ async function confirmLinkAccount(before, handoff, retried = false) {
   booting.value = false
   const now = me.value?.id ?? null
   if (!before || now !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
-    if (convUserId !== now) resetConversation()
+    if (convUserId !== now) resetConversation({ keepLinkEntry: true })
     convUserId = now
     dropEntry()
   }
@@ -363,19 +429,29 @@ async function confirmLinkAccount(before, handoff, retried = false) {
     else if (!entered.value) entryNotice.value = notice
     else showToast(notice)
   }
-  if (entered.value && !showLogin.value) { armEntryExpiry(); await takeHandoff() }
+  if (entered.value && !showLogin.value) { armEntryExpiry(); loadWelcome(); await takeHandoff() }
 }
 
 function leaveLink() {
   leaveLinkUrl()
   linkView.value = null
-  if (entered.value && !showLogin.value) armEntryExpiry()
+  if (entered.value && !showLogin.value) { armEntryExpiry(); loadWelcome() }
 }
 
 async function onEntered() {
+  // 人脸页期间别的标签页可能换了账号（会话 cookie 共用）：过人脸后核对账号，换了就清空对话、按新账号重取欢迎数据
+  // 这次身份查询失败（超时、5xx、网络错误）：查不到就不核对，按原账号进入，不挡住刚过人脸的用户
+  if (authMode.value === 'session') {
+    let checked = true
+    try { await loadMe() } catch { checked = false }
+    const uid = me.value?.id ?? null
+    if (checked && convUserId !== null && uid !== convUserId) resetConversation()
+    if (checked) convUserId = uid
+  }
   entered.value = true
   entryNotice.value = ''
   armEntryExpiry()
+  loadWelcome()
   await takeHandoff()
 }
 
@@ -523,15 +599,18 @@ async function takeHandoff() {
   const code = url.searchParams.get('r')
   if (!code || takingHandoff) return
   const owner = convUserId
+  const gen = conv.gen
   takingHandoff = true
   try {
     const draft = await api.handoff(code)
-    if (owner !== convUserId || !entered.value || showLogin.value) return
+    // 期间开了新对话、换了账号或回到人脸页 / 登录页：旧对话带入的话不再填进输入框
+    if (owner !== convUserId || !conv.isCurrent(gen) || !entered.value || showLogin.value) return
     input.value = draft.text
     handoffFrom.value = '企业微信'
     await nextTick()
     inputRef.value?.focus()
   } catch (e) {
+    if (!conv.isCurrent(gen)) return
     if (e.status !== 404) {
       if (entered.value) showToast('暂时无法带入原请求，请重新打开引导链接')
       return
@@ -555,7 +634,7 @@ function push(msg) {
   const cards = (msg.cards || []).map((card) => card.expires_in_s == null ? card : {
     ...card, deadline_at: Date.now() + card.expires_in_s * 1000,
   })
-  messages.value.push({ id: seq++, ...msg, cards })
+  messages.value.push({ id: seq++, ...msg, cards, gen: conv.gen })
   voidStaleCards(cards)
   scrollDown()
 }
@@ -587,9 +666,12 @@ async function send(text, selection) {
   sending.value = true
   waited.value = 0
   waitTimer = setInterval(() => { waited.value += 1 }, 1000)
+  // 记下发出时的对话代次：期间重置了（设置里重置我的演示数据、运营后台重置、换账号、退出登录），请求被中止，
+  // 成功或失败的结果都整体丢弃：不写 session_id、不追加消息和卡片、不撤回、不回填输入框，「正在处理」由 resetConversation 结束
+  const op = conv.begin()
   try {
-    const r = await api.chat({ session_id: sessionId.value, text: t, selection })
-    if (owner !== convUserId) return
+    const r = await api.chat({ session_id: sessionId.value, text: t, selection }, op.signal)
+    if (!op.alive() || owner !== convUserId) return
     sessionId.value = r.session_id
     if (t && mayContainCredential) {
       push({ role: 'user', text: r.hide_user_text ? '已隐藏涉及密码或验证码的消息' : t })
@@ -597,8 +679,8 @@ async function send(text, selection) {
     push({ role: 'assistant', text: r.reply.text, source: r.reply.source, workflow: r.reply.workflow,
            ms: r.reply.elapsed_ms, cards: r.cards, trace: r.trace_id })
   } catch (e) {
-    if (owner !== convUserId) return
-    if (!entered.value || showLogin.value) {
+    if (!op.alive() || owner !== convUserId) return // 含重置时被中止的请求（AbortError）
+    if (!entered.value || showLogin.value) { // 核身过期 / 演示数据重置 / 会话失效：撤回这句，验证后原话还在输入框里
       if (t && !mayContainCredential) {
         messages.value.pop()
         input.value = t
@@ -608,12 +690,20 @@ async function send(text, selection) {
     }
     push({ role: 'assistant', text: `出错了：${e.message}`, source: 'template' })
   } finally {
-    sending.value = false
-    clearInterval(waitTimer)
+    op.end()
+    if (op.alive()) { // 旧对话的请求不动新对话的「正在处理」状态和计时器
+      sending.value = false
+      clearInterval(waitTimer)
+    }
   }
 }
 
-function onOutcome(out, sourceCard) {
+// 卡片回调都带上卡片所在的那条消息 m：消息属于旧对话（期间重置过）就丢弃，不往新对话里追加。
+// 被替换掉的卡片组件已卸载，Vue 不再派发它的事件；这里再按代次挡一层（确认 / 取消、人脸 / 短信验证、计划事件都走 outcome）
+const stale = (m) => !!m && !conv.isCurrent(m.gen)
+
+function onOutcome(out, m, sourceCard) {
+  if (stale(m)) return
   if (out.closed_label && sourceCard) sourceCard.closed_label = out.closed_label
   // extra_cards：追加在回执后面的卡（如首次支付成功后的免密邀请）
   const cards = out.cards || [out.card, ...(out.extra_cards || [])].filter(Boolean)
@@ -624,18 +714,27 @@ function onOutcome(out, sourceCard) {
 // 跨场景计划（WS7）：确认卡办完后让计划往下走一步（出下一张确认卡）；没有进行中的计划时后端返回空
 async function syncPlan() {
   if (!sessionId.value) return
+  const op = conv.begin() // 期间重置：中止请求，回来的计划卡也不写进新对话
   try {
-    const r = await api.planSync(sessionId.value)
-    if (r.cards.length) push({ role: 'assistant', text: r.text, source: 'template', cards: r.cards, trace: r.trace_id })
-  } catch { /* 同步失败不影响已完成的操作，用户可以说「继续」 */ }
+    const r = await api.planSync(sessionId.value, op.signal)
+    if (op.alive() && r.cards.length) push({ role: 'assistant', text: r.text, source: 'template', cards: r.cards, trace: r.trace_id })
+  } catch { /* 同步失败不影响已完成的操作，用户可以说「继续」 */ } finally {
+    op.end()
+  }
 }
 
-function onSelect(option) {
+function onSelect(option, m) {
+  if (stale(m)) return
   push({ role: 'user', text: `选择：${option.label}（${option.detail}）` })
   send('', option.selection)
 }
 
-function onModify() {
+function onSay(text, m) {
+  if (!stale(m)) send(text)
+}
+
+function onModify(m) {
+  if (stale(m)) return
   showToast('原确认卡已作废，请重新说一遍要办的事，比如改成多少钱、给谁')
   nextTick(() => inputRef.value?.focus())
 }
@@ -697,21 +796,19 @@ async function resetDemo() {
     showToast(e.message) // 没输口令或口令不对：数据没动，不清空对话、不回人脸页
     return
   }
-  sessionId.value = null
-  messages.value = messages.value.slice(0, 1)
-  lockEntry('演示数据已重置，请重新完成人脸验证') // 后端已作废之前的进入凭证
+  restartAfterReset('演示数据已重置，请重新完成人脸验证')
   showToast('演示数据已重置')
 }
 
 const SOURCE_LABEL = { llm: 'AI 生成', rule: '规则引擎', template: '系统回复' }
 // 气泡下方：这句话是怎么答的、服务端用了多久。固定流程走确定性工作流，毫秒级；开放问题交给模型，要几秒
 function tagText(m) {
-  const how = m.workflow ? '确定性工作流 · 不调模型' : SOURCE_LABEL[m.source]
+  const how = m.how || (m.workflow ? '确定性工作流 · 不调模型' : SOURCE_LABEL[m.source])
   if (m.ms == null) return how
   return `${how} · ${m.ms < 1000 ? (m.ms / 1000).toFixed(2) : (m.ms / 1000).toFixed(1)} 秒`
 }
 // 标签前的小圆点：确定性工作流 / 规则为绿，模型生成为蓝，系统回复为灰
-const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source === 'llm' ? 'ai' : 'sys')
+const tagKind = (m) => (m.how || m.workflow || m.source === 'rule' ? 'det' : m.source === 'llm' ? 'ai' : 'sys')
 </script>
 
 <template>
@@ -737,11 +834,11 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
     <main ref="scroller" class="chat" :inert="compareCodes !== null">
       <div v-for="m in messages" :key="m.id" class="msg" :class="m.role">
         <div v-if="m.text" class="bubble">{{ m.text }}</div>
-        <div v-if="m.role === 'assistant' && m.text && m.id" class="tag" :class="tagKind(m)">
+        <div v-if="m.role === 'assistant' && m.text" class="tag" :class="tagKind(m)">
           <i class="dot" />{{ tagText(m) }}<span v-if="m.trace" class="replay" @click="openAudit(m.trace)"> · 回放</span>
         </div>
         <CardHost v-for="(c, i) in m.cards" :key="i" :card="c"
-                  @outcome="onOutcome($event, c)" @modify="onModify" @select="onSelect" @say="send" />
+                  @outcome="onOutcome($event, m, c)" @modify="onModify(m)" @select="onSelect($event, m)" @say="onSay($event, m)" />
       </div>
       <div v-if="sending" class="msg assistant"><div class="bubble typing"><van-loading size="16" /> {{ waitText }}</div></div>
     </main>

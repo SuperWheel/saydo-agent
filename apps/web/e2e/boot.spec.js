@@ -39,7 +39,7 @@ test.describe('启动加载页', () => {
     await expect(error).toContainText('网络较慢或服务繁忙')
     await expect(error).toContainText('暂时连不上服务。请稍后重试。')
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
-    await expect(page.getByText('你好，我是言行')).toHaveCount(0)
+    await expect(page.getByText('我是言行')).toHaveCount(0)
     fail = false
     await error.getByRole('button', { name: '重试' }).click()
     await expect(page.getByTestId('entry-face')).toBeVisible()
@@ -132,7 +132,7 @@ test.describe('启动加载页', () => {
     await expect(error).toContainText('网络较慢或服务繁忙')
     await expect(error).toContainText('暂时连不上服务。请稍后重试。')
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
-    await expect(page.getByText('你好，我是言行')).toHaveCount(0)
+    await expect(page.getByText('我是言行')).toHaveCount(0)
     broken = false
     await error.getByRole('button', { name: '重试' }).click()
     await expect(page.getByTestId('entry-face')).toBeVisible()
@@ -176,7 +176,7 @@ test.describe('启动加载页', () => {
     await expect(error).toContainText('服务繁忙，请稍后重试。')
     expect(st.opens).toBe(1)
     await expect(page.getByTestId('account-name')).toHaveCount(0)
-    await expect(page.getByText('你好，我是言行')).toHaveCount(0)
+    await expect(page.getByText('我是言行')).toHaveCount(0)
     await expect(page.getByPlaceholder(/说点什么/)).toHaveCount(0)
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
     await expect(page).toHaveURL(/\/$/) // 链接已兑换，地址改回首页

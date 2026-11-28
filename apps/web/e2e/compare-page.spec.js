@@ -29,7 +29,7 @@ test.describe('REQ-0004 对比页', () => {
     await comparePage(page).getByRole('button', { name: '返回对话' }).click()
     await expect(comparePage(page)).toHaveCount(0)
     expect(hasCompare(page)).toBe(false)
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
   })
 
   test('网址带 3 款产品打开，刷新后仍是同样 3 款；返回对话去掉 compare', async ({ page }) => {
@@ -48,7 +48,7 @@ test.describe('REQ-0004 对比页', () => {
     await comparePage(page).getByRole('button', { name: '返回对话' }).click()
     await expect(comparePage(page)).toHaveCount(0)
     expect(hasCompare(page)).toBe(false)
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
   })
 
   test('网址含小写 wm01：弹层标为已选，移除后更新网址', async ({ page }) => {

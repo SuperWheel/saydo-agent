@@ -31,6 +31,7 @@ import PaymentOverviewCard from './cards/PaymentOverviewCard.vue'
 import ContactsCard from './cards/ContactsCard.vue'
 import PotDetailCard from './cards/PotDetailCard.vue'
 import PotsCard from './cards/PotsCard.vue'
+import WelcomeCard from './cards/WelcomeCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -64,6 +65,7 @@ const CARDS = {
   contacts: ContactsCard,
   pot_detail: PotDetailCard,
   pots: PotsCard,
+  welcome: WelcomeCard, // 新对话第一条消息里的欢迎卡（前端生成，不来自后端）
 }
 
 defineProps({ card: { type: Object, required: true } })
