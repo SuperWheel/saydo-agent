@@ -1,0 +1,11 @@
+pm:
+  title: 【缺陷】场景3 理财操作：赎回时产品名说得不全（如「灵泉日开9号」）回复「你没有持有这款产品」，应按已购产品模糊识别后出确认卡
+  version: 0.2.0
+  creator: leeyl
+  creator_name: Leeyl
+  requirement: REQ-0017
+  prd: docs/prd/2026-11-29-v0.2.0-REQ-0017.md
+  previous_names: []
+  archived: 2026-11-29
+schema: pmspec
+created: 2026-11-29

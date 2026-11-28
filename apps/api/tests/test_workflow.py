@@ -3,8 +3,10 @@
 import pytest
 
 from app.agent import loop
+from app.nlu import rule_intent
 
 from .conftest import say, text, tool
+from .test_wealth import set_profile
 
 FAST = set(loop.FAST_INTENTS)  # conftest 的 fake 夹具会把名单收窄成只剩查余额，这里先记下完整名单
 
@@ -59,6 +61,82 @@ def test_fixed_flows_skip_model(llm_client, workflow, words, cards):
     f = workflow(text("不该被调用"))
     r = say(llm_client, words)
     assert [c["type"] for c in r["cards"]] == cards and f.calls == [] and r["reply"]["source"] == "rule"
+
+
+_WEALTH_HOLDINGS_QUERIES = (
+    "我已买理财产品", "我买的理财产品", "我已经买了哪些理财", "已购理财",
+    "我买过哪些理财", "我买了哪些理财", "我持有的理财产品", "我的理财产品",
+)
+_WEALTH_RECOMMEND_QUERIES = ("推荐理财产品", "有什么理财产品", "我想买理财产品")
+
+
+@pytest.mark.parametrize("words", _WEALTH_HOLDINGS_QUERIES)
+def test_wealth_holdings_is_workflow(llm_client, workflow, words):
+    f = workflow(text("不该被调用"))
+    r = say(llm_client, words)
+    assert [c["type"] for c in r["cards"]] == ["wealth_holdings"]
+    assert f.calls == [] and r["reply"]["workflow"] is True and r["reply"]["source"] == "rule"
+
+
+@pytest.fixture
+def wealth_recommendation(llm_client, workflow):
+    f = workflow(text("不该被调用"))
+    set_profile(3)
+    r = say(llm_client, "推荐理财 拟投20000元 保留0元 365天后用款")
+    assert [c["type"] for c in r["cards"]] == ["wealth_recommend"]
+    assert r["cards"][0]["items"] and f.calls == []
+    return r, f
+
+
+@pytest.mark.parametrize("words", _WEALTH_RECOMMEND_QUERIES)
+def test_wealth_recommendation_with_budget(llm_client, wealth_recommendation, words):
+    previous, f = wealth_recommendation
+    r = say(llm_client, words, previous["session_id"])
+    assert [c["type"] for c in r["cards"]] == ["wealth_recommend"]
+    assert r["cards"][0]["items"] and f.calls == [] and r["reply"]["workflow"] is True
+
+
+@pytest.mark.parametrize("words, op, code", [
+    ("买1万安享90天", "subscribe", "WM04"),
+    ("赎回1万活钱宝", "redeem", "WM01"),
+])
+def test_named_wealth_transaction_is_workflow(llm_client, workflow, words, op, code):
+    f = workflow(text("不该被调用"))
+    set_profile(3)
+    r = say(llm_client, words)
+    assert [c["type"] for c in r["cards"]] == ["confirm"]
+    assert r["cards"][0]["fields"]["op"] == op and r["cards"][0]["fields"]["product"] == code
+    assert f.calls == [] and r["reply"]["workflow"] is True
+
+
+def test_wealth_redeem_without_amount_asks_for_amount(llm_client, workflow):
+    f = workflow(text("不该被调用"))
+    r = say(llm_client, "我想赎回活钱宝")
+    assert r["cards"] == []
+    assert r["reply"]["text"].startswith("赎回多少？") and "活钱宝" in r["reply"]["text"]
+    assert f.calls == [] and r["reply"]["workflow"] is True
+
+
+def test_wealth_subscribe_by_ordinal_after_recommendation(llm_client, wealth_recommendation):
+    previous, f = wealth_recommendation
+    r = say(llm_client, "买第一个", previous["session_id"])
+    assert [c["type"] for c in r["cards"]] == ["clarify"]
+    selection = r["cards"][0]["options"][0]["selection"]
+    assert selection["op"] == "subscribe" and selection["codes"] == [previous["cards"][0]["items"][0]["code"]]
+    assert f.calls == [] and r["reply"]["workflow"] is True
+
+
+@pytest.mark.parametrize("words, op, wealth_context", [
+    *((words, "holdings", False) for words in _WEALTH_HOLDINGS_QUERIES),
+    *((words, "recommend", False) for words in _WEALTH_RECOMMEND_QUERIES),
+    ("买1万安享90天", "subscribe", False),
+    ("赎回1万活钱宝", "redeem", False),
+    ("我想赎回活钱宝", "redeem", False),
+    ("买第一个", "subscribe", True),
+])
+def test_wealth_query_and_transaction_rule_intents(words, op, wealth_context):
+    result = rule_intent(words, wealth_context=wealth_context)
+    assert result.intent == "wealth" and result.slots == {"op": op}
 
 
 @pytest.mark.parametrize("words", [

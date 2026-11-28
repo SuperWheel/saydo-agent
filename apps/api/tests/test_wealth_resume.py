@@ -216,3 +216,40 @@ def test_empty_buy_card_cannot_reuse_previous_message_amount(client):
     card, = save(client, sid, qid)
     assert card["type"] == "notice" and card["text"].startswith("买多少？")
     assert subscriptions(sid) == []
+
+
+@pytest.mark.parametrize("profile", ["expired", "missing"])
+def test_repurchase_card_resumes_same_product_without_amount(client, profile):
+    from app.models import RiskProfile
+
+    if profile == "missing":
+        with new_session() as db:
+            for previous in db.scalars(select(RiskProfile).where(RiskProfile.user_id == 1)):
+                db.delete(previous)
+            db.commit()
+    turn = say(client, "我的理财")
+    row = next(item for item in only(turn)["items"] if item["code"] == "WM04")
+    sid = turn["session_id"]
+    quiz_card = only(say(client, "", sid, selection={"type": "wealth_buy", "code": row["code"]}))
+    assert quiz_card["type"] == "wealth_quiz"
+    resume = resume_state(sid)
+    assert resume["code"] == row["code"] and resume["amount_text"] is None and resume["qid"] == quiz_card["qid"]
+    notice, = save(client, sid, quiz_card["qid"])
+    assert notice["type"] == "notice" and notice["text"].startswith("买多少？") and row["name"] in notice["text"]
+    assert resume_state(sid) is None and subscriptions(sid) == []
+    purchase = only(say(client, "5000", sid))
+    assert purchase["type"] == "confirm" and purchase["fields"]["product"] == row["code"]
+    assert purchase["amount"] == "5,000.00" and "风险揭示" in purchase["warning"]
+
+
+def test_repurchase_card_rechecks_sale_after_assessment(client):
+    from app.models import WealthProduct
+
+    turn = say(client, "", selection={"type": "wealth_buy", "code": "WM04"})
+    sid, qid = turn["session_id"], only(turn)["qid"]
+    with new_session() as db:
+        db.get(WealthProduct, "WM04").status = "closed"
+        db.commit()
+    notice, = save(client, sid, qid)
+    assert notice["type"] == "notice" and "暂停销售" in notice["text"]
+    assert resume_state(sid) is None and subscriptions(sid) == []

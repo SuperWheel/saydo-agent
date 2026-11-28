@@ -394,3 +394,272 @@ def test_named_request_invalidates_pick_before_model_reply(llm_client, fake):
     assert say(llm_client, "买活钱宝", sid)["reply"]["text"] == "买多少？"
     assert_expired(say(llm_client, "", sid, selection=old))
     assert proposal_count() == 0
+
+
+_LINGQUAN_NAMES = {"WM016": "言行灵泉日开9号（虚构）", "WM026": "言行灵泉日开19号（虚构）"}
+
+
+def _add_lingquan_holdings():
+    from app.clock import now
+    from app.core_mock import wealth as wm
+    from app.models import WealthHolding, WealthProduct
+    from app.tools import wealth
+
+    principal = 123_456
+    with new_session() as db:
+        for code in _LINGQUAN_NAMES:
+            product = db.get(WealthProduct, code)
+            purchased_at = now() - timedelta(days=1)
+            units = wm.units_for(principal - wm.bp_of(principal, product.sub_fee_bp),
+                                 wealth.nav(product, purchased_at.date()))
+            db.add(WealthHolding(user_id=1, product_code=code, purchased_at=purchased_at,
+                                 units_c=units, principal_fen=principal, matures_on=None))
+        db.commit()
+
+
+def _assert_lingquan_pick(response):
+    card = only(response)
+    assert card["type"] == "clarify"
+    assert len(card["options"]) == len(_LINGQUAN_NAMES)
+    assert {opt["selection"]["code"]: opt["label"] for opt in card["options"]} == _LINGQUAN_NAMES
+    return card
+
+
+def _redeem_selection(card, code):
+    options = {opt["selection"]["code"]: opt["selection"] for opt in card["options"]}
+    assert code in options
+    selection = options[code]
+    assert selection["pid"]
+    assert selection == {"type": "wealth_pick_confirm", "op": "redeem", "pid": selection["pid"], "code": code}
+    return selection
+
+
+def _start_lingquan_pick(client, phrase="赎回灵泉 100"):
+    _add_lingquan_holdings()
+    response = say(client, phrase)
+    return response["session_id"], _redeem_selection(_assert_lingquan_pick(response), "WM016")
+
+
+def _assert_redeem_100(response, name):
+    card = only(response)
+    assert card["type"] == "confirm" and card["level"] == "RED"
+    assert ["产品", name] in card["rows"]
+    assert ["赎回金额", "¥100.00"] in card["rows"]
+
+
+def _pending_action_count():
+    with new_session() as db:
+        return db.scalar(select(func.count()).select_from(PendingAction))
+
+
+def test_redeem_multi_hit_pick_uses_original_amount(client):
+    sid, selection = _start_lingquan_pick(client)
+    _assert_redeem_100(say(client, "", sid, selection=selection), _LINGQUAN_NAMES["WM016"])
+
+
+def test_redeem_zero_hit_pick_uses_original_amount(client):
+    response = say(client, "赎回远见精选 100")
+    card = only(response)
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    selection = _redeem_selection(card, "WM01")
+    result = say(client, "", response["session_id"], selection=selection)
+    _assert_redeem_100(result, "言行活钱宝（虚构）")
+
+
+def test_redeem_pick_without_amount_asks_then_resumes(client):
+    sid, selection = _start_lingquan_pick(client, "赎回灵泉")
+    result = say(client, "", sid, selection=selection)
+    assert result["cards"] == [] and _pending_action_count() == 0
+    assert "赎回多少" in result["reply"]["text"]
+    assert f"{_LINGQUAN_NAMES['WM016']}当前可赎回约" in result["reply"]["text"]
+    _assert_redeem_100(say(client, "100 元", sid), _LINGQUAN_NAMES["WM016"])
+
+
+def test_redeem_pick_rejects_code_outside_candidates(client):
+    sid, selection = _start_lingquan_pick(client)
+    assert_expired(say(client, "", sid, selection={**selection, "code": "WM01"}))
+    assert _pending_action_count() == 0
+
+
+def test_redeem_pick_ignores_client_amount(client):
+    sid, selection = _start_lingquan_pick(client)
+    result = say(client, "", sid, selection={**selection, "amount_text": "200"})
+    _assert_redeem_100(result, _LINGQUAN_NAMES["WM016"])
+
+
+def test_redeem_pick_cannot_cross_sessions(client):
+    sid, selection = _start_lingquan_pick(client)
+    other_sid = say(client, "赎回远见精选 100")["session_id"]
+    assert other_sid != sid
+    assert_expired(say(client, "", other_sid, selection=selection))
+    assert _pending_action_count() == 0
+
+
+def test_redeem_pick_expires_after_thirty_minutes(client):
+    from app.clock import now
+
+    sid, selection = _start_lingquan_pick(client)
+    with new_session() as db:
+        session = db.get(ChatSession, sid)
+        pending = {**session.state["wealth_redeem_pick_pending"],
+                   "at": (now() - timedelta(minutes=30, seconds=1)).isoformat()}
+        session.state = {**session.state, "wealth_redeem_pick_pending": pending}
+        db.commit()
+    assert_expired(say(client, "", sid, selection=selection))
+    assert _pending_action_count() == 0
+
+
+def test_redeem_pick_replay_creates_only_one_action(client):
+    sid, selection = _start_lingquan_pick(client)
+    assert _pending_action_count() == 0
+    _assert_redeem_100(say(client, "", sid, selection=selection), _LINGQUAN_NAMES["WM016"])
+    assert_expired(say(client, "", sid, selection=selection))
+    assert _pending_action_count() == 1
+
+
+def test_redeem_pick_rechecks_holding_before_proposing(client):
+    from app.models import WealthHolding
+
+    sid, selection = _start_lingquan_pick(client)
+    with new_session() as db:
+        holding = db.scalars(select(WealthHolding).where(
+            WealthHolding.user_id == 1, WealthHolding.product_code == "WM016")).one()
+        holding.status = "redeemed"
+        db.commit()
+    card = only(say(client, "", sid, selection=selection))
+    assert card["type"] == "notice" and "当前无法赎回" in card["text"]
+    assert _pending_action_count() == 0
+
+
+def _redeem_tool_outcomes(client, response):
+    audit = client.get(f"/admin/audit?trace_id={response['trace_id']}")
+    assert audit.status_code == 200, audit.text
+    return [(event["payload"]["status"], event["payload"]["card"])
+            for event in audit.json()
+            if event["event"] == "tool_call" and event["payload"]["tool"] == "wealth.redeem_propose"]
+
+
+def test_model_redeem_accepts_short_name_and_user_amount(llm_client, fake):
+    _add_lingquan_holdings()
+    fake(tool("wealth_redeem_propose", product_text="灵泉9号", amount_text="100"))
+    result = say(llm_client, "赎回灵泉9号 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("pending_confirmation", "confirm")]
+    _assert_redeem_100(result, _LINGQUAN_NAMES["WM016"])
+
+
+def test_model_redeem_rejects_issue_number_as_amount(llm_client, fake):
+    _add_lingquan_holdings()
+    fake(tool("wealth_redeem_propose", product_text="灵泉9号", amount_text="9"))
+    result = say(llm_client, "赎回灵泉9号 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("amount_not_from_user", "notice")]
+    card = only(result)
+    assert card["type"] == "notice" and card["level"] == "warning"
+    assert "请再说一下要赎回多少" in card["text"]
+    assert _pending_action_count() == 0
+
+
+def test_model_redeem_cannot_choose_for_ambiguous_user(llm_client, fake):
+    _add_lingquan_holdings()
+    fake(tool("wealth_redeem_propose", product_text="言行灵泉日开9号", amount_text="100"))
+    result = say(llm_client, "赎回灵泉 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("need_redeem_pick", "clarify")]
+    _assert_lingquan_pick(result)
+    assert _pending_action_count() == 0
+
+
+def test_model_redeem_same_batch_cannot_bypass_pick(llm_client, fake):
+    _add_lingquan_holdings()
+    reply = tool("wealth_redeem_propose", product_text="灵泉", amount_text="100")
+    followup = tool("wealth_redeem_propose", product_text="灵泉日开9号", amount_text="100").tool_calls[0]
+    followup.id = "call_2"
+    reply.tool_calls.append(followup)
+    fake(reply)
+    result = say(llm_client, "赎回灵泉 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("need_redeem_pick", "clarify"), ("need_redeem_pick", None)]
+    _assert_lingquan_pick(result)
+    assert _pending_action_count() == 0
+
+
+def test_model_redeem_cannot_swap_user_product(llm_client, fake):
+    from .test_wealth import _add_redeem_holding
+
+    _add_redeem_holding("WM026")
+    fake(tool("wealth_redeem_propose", product_text="灵泉19号", amount_text="100"))
+    result = say(llm_client, "赎回灵泉9号 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("need_redeem_pick", "clarify")]
+    card = only(result)
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    _redeem_selection(card, "WM026")
+    assert _pending_action_count() == 0
+
+    _add_redeem_holding("WM016")
+    fake(tool("wealth_redeem_propose", product_text="灵泉日开19号", amount_text="100"))
+    result = say(llm_client, "赎回灵泉9号 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("pending_confirmation", "confirm")]
+    _assert_redeem_100(result, _LINGQUAN_NAMES["WM016"])
+
+
+def test_model_redeem_all_is_ignored_for_pick(llm_client, fake):
+    _add_lingquan_holdings()
+    fake(tool("wealth_redeem_propose", product_text="灵泉", amount_text="100", redeem_all=True))
+    result = say(llm_client, "赎回灵泉 100")
+    assert _redeem_tool_outcomes(llm_client, result) == [("need_redeem_pick", "clarify")]
+    selection = _redeem_selection(_assert_lingquan_pick(result), "WM016")
+    assert _pending_action_count() == 0
+
+    picked = say(llm_client, "", result["session_id"], selection=selection)
+    _assert_redeem_100(picked, _LINGQUAN_NAMES["WM016"])
+
+
+def test_redeem_amount_masks_series_name_and_unknown_code(client):
+    from .test_wealth import _add_redeem_holding
+
+    _add_redeem_holding("WM317")
+    _assert_redeem_100(say(client, "赎回四季配置 100元"), "言行四季配置日开15号（虚构）")
+
+    result = say(client, "赎回WM999 100元")
+    card = only(result)
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    selection = _redeem_selection(card, "WM01")
+    picked = say(client, "", result["session_id"], selection=selection)
+    _assert_redeem_100(picked, "言行活钱宝（虚构）")
+
+
+def test_redeem_issue_with_preceding_space_matches_whole_number(client):
+    from .test_wealth import _add_redeem_holding
+
+    _add_redeem_holding("WM026")
+    card = only(say(client, "赎回灵泉 9号 100元"))
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    assert {option["selection"]["code"] for option in card["options"]} == {"WM01", "WM06", "WM026"}
+    assert _pending_action_count() == 0
+
+    _add_redeem_holding("WM016")
+    _assert_redeem_100(say(client, "赎回灵泉 9号 100元"), _LINGQUAN_NAMES["WM016"])
+
+
+def test_model_redeem_continue_reissues_pick_and_expires_old_pid(llm_client, fake):
+    fake(tool("wealth_redeem_propose", product_text="灵泉", amount_text="100"))
+    sid, old = _start_lingquan_pick(llm_client)
+
+    fake(tool("wealth_redeem_propose", product_text="言行灵泉日开9号", amount_text="100"))
+    result = say(llm_client, "继续", sid)
+    assert _redeem_tool_outcomes(llm_client, result) == [("need_redeem_pick", "clarify")]
+    current = _redeem_selection(_assert_lingquan_pick(result), "WM016")
+    assert current["pid"] != old["pid"]
+    assert_expired(say(llm_client, "", sid, selection=old))
+    assert _pending_action_count() == 0
+
+    _assert_redeem_100(say(llm_client, "", sid, selection=current), _LINGQUAN_NAMES["WM016"])
+
+
+def test_redeem_zero_hit_pick_retires_previous_amount_question(client):
+    result = say(client, "赎回活钱宝")
+    sid = result["session_id"]
+    assert result["cards"] == [] and "赎回多少" in result["reply"]["text"]
+
+    card = only(say(client, "赎回远见精选", sid))
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    result = say(client, "100", sid)
+    assert all(card["type"] != "confirm" for card in result["cards"]), result["cards"]
+    assert _pending_action_count() == 0
