@@ -159,7 +159,7 @@ function goConfirm() {
   phase.value = 'checkout'
   const rows = [['商品', goodsLabel.value], ['收款方', sel.merchant], ['预计送达', deliveryLabel.value]].filter(([, v]) => v)
   emit('outcome', { cards: [{ type: 'scene_checkout', operation: 'shop.buy', ref: q.quote_ref, ref_version: q.version,
-    title: '网购下单', amount_fen: q.total_fen, fees_fen: q.fees_fen ?? q.shipping_fen, expires_at: q.expires_at, rows,
+    title: '网购下单', amount_fen: q.total_fen, fees_fen: q.fees_fen ?? q.shipping_fen, expires_at: q.expires_at, deadline_ms: q.deadline_ms, rows,
     grant_ref: sel.grant_ref }] })
 }
 

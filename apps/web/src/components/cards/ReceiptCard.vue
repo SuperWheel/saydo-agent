@@ -1,6 +1,8 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { icon } from '../../icons'
+import { order as fetchOrder } from '../../sceneApi'
+import { bankState, fen, hm, mdhm, providerName, providerState } from '../../sceneLabels'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const sources = { bank_app: '银行网页', plan: '已核身的购物计划授权' }
@@ -17,6 +19,39 @@ const authorizationRows = computed(() => {
     ['验证时间', verificationTime(proof.verified_at)],
   ].filter(([, value]) => value)
 })
+
+// 跨场景原单（REQ-0007 §6.5）：有 order_id 时可以打开订单详情；结果未定时可以按原单查一次 H12，不新建订单
+const scene = inject('scene', null)
+// 兜底：后端回执暂缺 order_id 字段，订单号只在 rows 里的「订单号」一行。只认场景回执（banking.execute 的 receipt_rows
+// 带「机构状态」行）；旧的鲜花、蛋糕回执也有「订单号」，但那是 MerchantOrder，H12 查不到，不出原单入口
+const orderId = computed(() => {
+  if (props.card.order_id) return props.card.order_id
+  const rows = props.card.rows || []
+  if (!rows.some(([k]) => k === '机构状态')) return ''
+  return rows.find(([k]) => k === '订单号')?.[1] || ''
+})
+const querying = ref(false)
+const queried = ref('')
+const queryError = ref('')
+async function queryOrder() {
+  if (querying.value || !orderId.value) return
+  querying.value = true
+  queryError.value = ''
+  try {
+    const o = await fetchOrder(orderId.value)
+    const bank = `银行：${bankState(o.bank_state).label}${o.amount_fen != null ? ` ${fen(o.amount_fen)}` : ''}；${providerName(o.domain)}：`
+    // 机构服务断开时状态是旧的：写停在什么时候，不写「更新」
+    if (o.stale) queried.value = `${bank}服务未连接，状态停在 ${mdhm(o.as_of)}`
+    else {
+      const asOf = hm(o.as_of)
+      queried.value = `${bank}${providerState(o.domain, o.provider_state).label}${asOf ? `，${asOf} 更新` : ''}`
+    }
+  } catch (e) {
+    queryError.value = e.status ? `原单查询失败：${e.message}` : '网络中断，原单没有查到，请重试'
+  } finally {
+    querying.value = false
+  }
+}
 </script>
 
 <template>
@@ -34,6 +69,14 @@ const authorizationRows = computed(() => {
     <div v-if="card.status === 'unknown'" class="pending-note" role="status">
       <div v-if="card.txn_no || card.action_id">原单查询编号 {{ card.txn_no || card.action_id }}</div>
       请按回执中的原单信息向银行查询处理结果。查询期间请勿重复提交或付款。
+      <div v-if="queried" class="queried" data-testid="receipt-order-state">{{ queried }}</div>
+    </div>
+    <template v-if="card.status === 'unknown' && orderId">
+      <van-button class="query" size="small" block :loading="querying" @click="queryOrder">查询原单</van-button>
+      <p v-if="queryError" class="query-err" role="alert">{{ queryError }}</p>
+    </template>
+    <div v-if="orderId" class="to-order">
+      <button type="button" class="link" @click="scene?.openOrder(orderId)">查看原单 ›</button>
     </div>
     <div class="meta">回执由交易系统签发，非 AI 生成 · {{ card.source }}</div>
   </div>
@@ -56,4 +99,9 @@ const authorizationRows = computed(() => {
 .center { text-align: center; margin: var(--space-1) 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .authorization { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .pending-note { margin-top: var(--space-2); font-size: var(--fs-sm); line-height: 1.55; color: var(--yellow-ink); }
+.queried { margin-top: var(--space-1); font-weight: 600; }
+.query { position: relative; margin-top: var(--space-2); height: 38px; }
+.query-err { margin: var(--space-1) 0 0; font-size: var(--fs-xs); line-height: 18px; color: var(--red-ink); }
+.to-order { position: relative; display: flex; justify-content: flex-end; margin-top: var(--space-2); }
+.link { padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-sm); line-height: 20px; color: var(--brand); cursor: pointer; }
 </style>

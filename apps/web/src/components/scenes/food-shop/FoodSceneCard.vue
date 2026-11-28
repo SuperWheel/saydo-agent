@@ -269,7 +269,7 @@ function goConfirm() {
   checkoutFen.value = q.total_fen
   phase.value = 'checkout'
   emit('outcome', { cards: [{ type: 'scene_checkout', operation: 'food.buy', ref: q.quote_ref, ref_version: q.version,
-    title: '外卖下单', amount_fen: q.total_fen, fees_fen: q.fees_fen, expires_at: q.expires_at, rows,
+    title: '外卖下单', amount_fen: q.total_fen, fees_fen: q.fees_fen, expires_at: q.expires_at, deadline_ms: q.deadline_ms, rows,
     grant_ref: sel.grant_ref }] })
 }
 

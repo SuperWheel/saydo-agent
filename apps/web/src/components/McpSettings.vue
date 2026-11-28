@@ -3,11 +3,18 @@
 // 「断开连接」只弹提示，不改状态、不调接口。设计规范 apps/web/design/req-0007-mcp-settings.md。
 // 详情子页压一条返回记录（backstack.sheetEntry），手机返回键 / 浏览器后退先回到列表，再按才关设置弹层。
 // 列表和详情的状态只在组件内：切到别的页签或关掉设置时组件卸载，下次进来回到列表。
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+// focus（REQ-0007 5.2，规范 §6.2）：从对话里的「服务未连接」卡进来时传模块 key，滚到那一行、高亮 2 秒，
+// 汇总行下方加一条说明；行徽章仍写已连接（5.1 定九项始终已连接）。不传时和原来一样。
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { showToast } from 'vant'
 import { iconUrl } from '../icons'
 import { sheetEntry } from '../backstack'
 import { MCP_GROUPS, MCP_TOTAL } from '../mcpServices'
+
+const props = defineProps({ focus: { type: String, default: '' }, hasRetry: { type: Boolean, default: false } })
+const focusSvc = computed(() => MCP_GROUPS.flatMap((g) => g.services).find((s) => s.key === props.focus) || null)
+const lit = ref('') // 正在高亮的那一行
+let litTimer = 0
 
 const current = ref(null) // { svc, group }，null 时显示列表
 const dir = ref('mcp-fwd') // 切换方向：进入详情向左滑，返回向右滑
@@ -37,9 +44,24 @@ onMounted(() => {
     ro = new ResizeObserver(measure)
     ro.observe(scroller)
   }
+  if (focusSvc.value) locate(focusSvc.value.key)
 })
 
+// 滚到目标行（只滚页签内容区，不带动弹层），下一帧加高亮类让背景 200ms 淡入，2 秒后去掉、200ms 淡出
+function locate(key) {
+  const row = root.value?.querySelector(`.list .svc[data-svc="${key}"]`)
+  if (!row) return
+  if (scroller) {
+    const r = row.getBoundingClientRect()
+    const c = scroller.getBoundingClientRect()
+    scroller.scrollTop += r.top - c.top - Math.max(0, (scroller.clientHeight - r.height) / 2)
+  }
+  requestAnimationFrame(() => { lit.value = key })
+  litTimer = setTimeout(() => { lit.value = '' }, 2200)
+}
+
 onBeforeUnmount(() => {
+  clearTimeout(litTimer)
   ro?.disconnect()
   back.close()
 })
@@ -83,6 +105,9 @@ function disconnect() {
             <van-tag plain size="medium">比赛模拟</van-tag>
           </div>
           <span class="caption">九项服务都已连接，可以直接开始办理业务。</span>
+          <p v-if="focusSvc" class="callout" role="status" data-testid="mcp-focus-note">
+            {{ focusSvc.name }}服务已在演示后台暂停。比赛版设置页不提供重新连接，{{ hasRetry ? '恢复后回到对话会自动重新查询。' : '恢复后请回到对话重新发起。' }}
+          </p>
         </div>
 
         <div v-for="g in MCP_GROUPS" :key="g.key" class="group">
@@ -98,7 +123,7 @@ function disconnect() {
             </button>
           </div>
           <div v-show="!collapsed[g.key]" :id="`mcp-grp-${g.key}`" class="rows">
-            <button v-for="s in g.services" :key="s.key" type="button" class="svc" :data-svc="s.key"
+            <button v-for="s in g.services" :key="s.key" type="button" class="svc" :class="{ focus: lit === s.key }" :data-svc="s.key"
                     :aria-label="`${s.name}，已连接，查看详情`" @click="openDetail(s, g)">
               <img :src="iconUrl(s.icon)" alt="">
               <span class="tx"><b>{{ s.name }}</b><span>{{ s.brief }}</span></span>
@@ -173,6 +198,10 @@ function disconnect() {
 .sum { font-size: var(--fs-body); line-height: 21px; font-weight: 600; color: var(--ink); }
 .num { font-variant-numeric: tabular-nums; }
 .caption { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.callout {
+  margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm);
+  background: var(--yellow-tint); color: var(--yellow-ink); font-size: var(--fs-sm); line-height: 20px;
+}
 
 /* 分组 */
 .grp { display: flex; align-items: baseline; justify-content: space-between; margin: 0 var(--space-1) var(--space-2); }
@@ -194,8 +223,9 @@ function disconnect() {
   width: 100%; height: 68px; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-3);
   padding: 0 var(--space-3) 0 var(--space-4); border: 0; margin: 0; background: var(--surface);
   font: inherit; color: var(--ink); text-align: left; cursor: pointer; box-shadow: inset 0 -1px 0 var(--line-soft);
-  -webkit-tap-highlight-color: transparent;
+  -webkit-tap-highlight-color: transparent; transition: background-color 0.2s ease-out;
 }
+.svc.focus { background: var(--brand-soft); }
 .svc:last-child { box-shadow: none; }
 .svc:active { background: var(--surface-2); }
 .svc:focus-visible, .fold:focus-visible, .back:focus-visible, .off:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
@@ -237,6 +267,6 @@ function disconnect() {
 .mcp-fwd-enter-from, .mcp-back-leave-to { transform: translateX(100%); }
 .mcp-fwd-leave-to, .mcp-back-enter-from { transform: translateX(-100%); }
 @media (prefers-reduced-motion: reduce) {
-  .mcp-fwd-enter-active, .mcp-fwd-leave-active, .mcp-back-enter-active, .mcp-back-leave-active, .fold svg { transition: none; }
+  .mcp-fwd-enter-active, .mcp-fwd-leave-active, .mcp-back-enter-active, .mcp-back-leave-active, .fold svg, .svc { transition: none; }
 }
 </style>

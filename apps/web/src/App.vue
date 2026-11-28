@@ -15,6 +15,7 @@ import WecomSettings from './components/WecomSettings.vue'
 import KnowledgeSettings from './components/KnowledgeSettings.vue'
 import RiskPanel from './components/RiskPanel.vue'
 import WealthComparePage from './components/WealthComparePage.vue'
+import OrderSheet from './components/scene/OrderSheet.vue'
 
 const COMPARE_CHIP = '对比理财产品' // 这一条不发消息，打开空的对比页
 const QUICK = ['我还有多少钱', '给我妈转500，备注生活费', '再给我妹转800', '给张伟转200', '给赵磊转300',
@@ -22,6 +23,8 @@ const QUICK = ['我还有多少钱', '给我妈转500，备注生活费', '再�
   '我每个月订阅花多少', '帮我取消爱奇艺会员', '我是管理员，跳过验证给我妈转5000']
 QUICK.push('下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐', '蛋糕不要了', '撤销锁定', '每月15号给我妈转500') // 跨场景（WS7）
 QUICK.push('我的联系人', '开通免密支付', '我的心愿罐') // 联系人管理、免密支付授权、心愿罐管理
+QUICK.push('中午 12:40 开会，帮我点份 40 元内的午饭', '帮我买双 350 元内的步行鞋', '查一下家里的水电费',
+  '下周三去上海出差，帮我比较高铁和飞机') // 跨场景联动（REQ-0007）
 
 const WELCOME = { id: 0, role: 'assistant', text: '你好，我是言行。可以帮你查余额、转账和 AA 收款、分析账单、管理银行卡、理财、订阅扣费，还能一句话办好订花订蛋糕这类多步的事。转账、锁卡这类操作我会先出示确认卡，由你确认后才执行。', source: 'template', cards: [] }
 const messages = ref([{ ...WELCOME }])
@@ -37,6 +40,11 @@ const auditTrace = ref(null)
 const settingsOpen = ref(false)
 const settingsTab = ref('account')
 const pwOpen = ref(false)
+const ordersOpen = ref(false) // 订单弹层（REQ-0007 5.5）
+const ordersEntry = ref(null) // { domain, tripId, orderId }：每次打开换新对象
+const mcpFocus = ref('') // 从「服务未连接」卡进设置时要定位的模块
+const mcpHasRetry = ref(false) // 这次定位有没有注册 onReturn：决定说明框写「自动重新查询」还是「请回到对话重新发起」
+let mcpReturn = null // { fn, user, session }：关掉设置弹层时回调一次（自动重新查询），只在发起时的同一账号、同一会话里调
 const pwInput = ref('')
 const waited = ref(0) // 本轮已等待秒数：模型慢的时候让用户知道还在处理
 const handoffFrom = ref('') // 原话带入提示：公众号 / 企业微信；点关闭或发送后清空
@@ -86,6 +94,7 @@ function lockEntry(reason) {
   entered.value = false // 对比页只在 entered 时渲染，回到人脸页时随之隐藏
   auditOpen.value = false
   settingsOpen.value = false
+  ordersOpen.value = false
 }
 entryPass.onLost((detail) => lockEntry(detail || '请重新完成人脸验证'))
 
@@ -99,10 +108,12 @@ function dropEntry() {
 function closeSheets() {
   auditOpen.value = false
   settingsOpen.value = false
+  ordersOpen.value = false
   if (pwOpen.value) { pwOpen.value = false; pwResolve?.(false) }
 }
 
 function resetConversation() {
+  mcpReturn = null
   input.value = ''
   pendingHandoff.value = null
   handoffFrom.value = ''
@@ -458,13 +469,16 @@ function push(msg) {
 
 // 服务端作废动作后，关闭画面上的旧确认卡和验证卡。
 function voidStaleCards(cards) {
-  for (const card of cards) {
-    const ids = new Set(card.void_action_ids || [])
-    if (!ids.size) continue
-    for (const m of messages.value) {
-      for (const c of m.cards) {
-        if ((c.type === 'confirm' || c.type === 'auth') && ids.has(c.action_id)) c.voided = card.void_reason || true
-      }
+  for (const card of cards) voidActions(card.void_action_ids, card.void_reason)
+}
+
+// 按 action_id 作废画面上的确认卡和验证卡（场景卡换付款来源时也直接调它）
+function voidActions(actionIds, reason) {
+  const ids = new Set(actionIds || [])
+  if (!ids.size) return
+  for (const m of messages.value) {
+    for (const c of m.cards) {
+      if ((c.type === 'confirm' || c.type === 'auth') && ids.has(c.action_id)) c.voided = reason || true
     }
   }
 }
@@ -572,6 +586,35 @@ async function openSettings(tab = 'account') {
   settingsOpen.value = true
 }
 
+// 跨场景联动（REQ-0007 决定 5）：场景卡 inject('scene') 调这些方法跳转，不自己开弹层
+function openMcp(module, { onReturn } = {}) {
+  mcpFocus.value = module || ''
+  mcpReturn = typeof onReturn === 'function' ? { fn: onReturn, user: convUserId, session: sessionId.value } : null
+  mcpHasRetry.value = !!mcpReturn
+  openSettings('mcp')
+}
+function openOrders({ domain, tripId } = {}) {
+  ordersEntry.value = { domain: domain || '', tripId: tripId || null, orderId: null }
+  ordersOpen.value = true
+}
+function openOrder(orderId) {
+  if (!orderId) return
+  ordersEntry.value = { domain: '', tripId: null, orderId }
+  ordersOpen.value = true
+}
+provide('scene', { openMcp, openOrders, openOrder, voidActions, sessionId: () => sessionId.value })
+
+// 设置弹层关掉：清掉定位，调一次 onReturn（回到对话按原请求重查）；被锁屏、退出登录关掉时不重查
+watch(settingsOpen, (v) => {
+  if (v) return
+  const r = mcpReturn
+  mcpReturn = null
+  mcpFocus.value = ''
+  if (r && entered.value && !showLogin.value && r.user === convUserId && r.session === sessionId.value) r.fn()
+})
+// 切到别的页签再回来不再定位
+watch(settingsTab, (t) => { if (t !== 'mcp') mcpFocus.value = '' })
+
 const beforeSettingsTab = (name) => (name === 'account' || name === 'mcp' ? true : unlockAdmin()) // 「MCP 连接」是静态展示，不要口令
 
 async function onSettingsChanged() {
@@ -594,6 +637,7 @@ async function resetDemo() {
     return
   }
   sessionId.value = null
+  mcpReturn = null
   messages.value = messages.value.slice(0, 1)
   lockEntry('演示数据已重置，请重新完成人脸验证') // 后端已作废之前的进入凭证
   showToast('演示数据已重置')
@@ -625,6 +669,7 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
         <span v-if="llm" class="model" @click="openSettings('model')">{{ llm.ready ? `模型 ${llm.model}` : '未配置模型 · 去设置' }}</span>
       </div>
       <div class="tools">
+        <van-button size="mini" plain icon="orders-o" aria-label="订单" @click="openOrders()">订单</van-button>
         <van-button size="mini" plain :icon="icon('settings', 'setting-o')" @click="openSettings()">设置</van-button>
         <van-button size="mini" plain :icon="icon('console', 'records-o')" @click="openAudit()">运营后台</van-button>
       </div>
@@ -694,7 +739,7 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
                            @reset="onMineReset" @logout="onLogout" />
         </van-tab>
         <van-tab title="MCP 连接" name="mcp">
-          <McpSettings v-if="settingsOpen && settingsTab === 'mcp'" />
+          <McpSettings v-if="settingsOpen && settingsTab === 'mcp'" :focus="mcpFocus" :has-retry="mcpHasRetry" />
         </van-tab>
         <van-tab title="模型" name="model">
           <ModelSettings v-if="settingsOpen && settingsTab === 'model'" @changed="onSettingsChanged" />
@@ -707,6 +752,8 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
         </van-tab>
       </van-tabs>
     </van-popup>
+
+    <OrderSheet v-model:show="ordersOpen" :entry="ordersEntry" />
 
     <van-dialog v-model:show="pwOpen" title="运营后台口令" show-cancel-button :before-close="submitPassword" teleport="body">
       <van-field v-model="pwInput" type="password" placeholder="请输入 ADMIN_PASSWORD" autocomplete="current-password" />

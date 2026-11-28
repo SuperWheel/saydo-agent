@@ -4,7 +4,7 @@
 // done 里额外带 subject_ref（用户选的地址引用，D03／D05 用它做 address_ref）、expires_at（许可到期时间）和 recipient。
 import { ref, watch } from 'vue'
 import { showToast } from 'vant'
-import { disclose, newRequestId, profileRefs } from './_pending5/scene'
+import { disclose, newRequestId, profileRefs } from '../../../sceneApi'
 
 const props = defineProps({
   card: { type: Object, required: true }, // {recipient, recipient_label, purpose, purpose_label, kind, fields, context_ref, validity_label}

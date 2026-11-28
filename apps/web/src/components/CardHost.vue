@@ -35,8 +35,10 @@ import PotsCard from './cards/PotsCard.vue'
 import FoodSceneCard from './scenes/food-shop/FoodSceneCard.vue'
 import ShopSceneCard from './scenes/food-shop/ShopSceneCard.vue'
 import LifeOrderCard from './scenes/food-shop/LifeOrderCard.vue'
-import CheckoutShim from './scenes/food-shop/_pending5/CheckoutShim.vue' // 临时：合并 5 号包后删
 import UtilityHomeCard from './cards/UtilityHomeCard.vue'
+import McpGapCard from './cards/McpGapCard.vue'
+import DisclosureCard from './cards/DisclosureCard.vue'
+import CheckoutCard from './cards/CheckoutCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -73,8 +75,11 @@ const CARDS = {
   food_scene: FoodSceneCard,
   shop_scene: ShopSceneCard,
   life_order: LifeOrderCard,
-  scene_checkout: CheckoutShim, // 临时：合并 5 号包后删
   utility_home: UtilityHomeCard,
+  // 跨场景公共卡（REQ-0007 5 号工作包）；6/7/8 的场景卡加在下面
+  mcp_gap: McpGapCard,
+  disclosure: DisclosureCard,
+  scene_checkout: CheckoutCard,
 }
 
 // REQ-0007 场景卡：后端对话出的是通用 clarify 卡，带 scene（food / shop / utility）和 scene_data（真实候选），

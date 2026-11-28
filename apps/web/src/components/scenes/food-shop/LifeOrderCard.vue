@@ -5,7 +5,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { leftMs, stamp as stampTtl } from '../../../scenes/ttl'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
-import { order as fetchOrder } from './_pending5/scene'
+import { order as fetchOrder } from '../../../sceneApi'
 import { bankState, providerState, TRACKS } from './labels'
 import { stamp, windowLabel, yuan } from './format'
 
@@ -103,7 +103,7 @@ function submit() {
   submitted.value = true
   emit('outcome', { cards: [{ type: 'scene_checkout', operation: isFood.value ? 'food.cancel' : 'shop.return',
     ref: q.quote_ref, ref_version: q.version, title: isFood.value ? '取消午餐订单' : '申请退货',
-    amount_fen: q.refund_fen, fees_fen: q.fee_fen, expires_at: q.expires_at,
+    amount_fen: q.refund_fen, fees_fen: q.fee_fen, expires_at: q.expires_at, deadline_ms: q.deadline_ms,
     rows: [[`${svc.value}订单号`, o.value.provider_order_ref], [isFood.value ? '手续费' : '退货运费', yuan(q.fee_fen)],
       ['预计退回', yuan(q.refund_fen)], ['退回到', refundTo.value]].filter(([, v]) => v) }] })
 }

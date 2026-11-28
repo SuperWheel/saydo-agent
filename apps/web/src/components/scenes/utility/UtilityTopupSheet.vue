@@ -143,7 +143,7 @@ function confirm() {
   pushedNow.value = true
   emit('checkout', {
     type: 'scene_checkout', operation: 'utility.topup', ref: q.quote_ref, ref_version: q.version,
-    title: '电表充值', amount_fen: q.total_fen, fees_fen: q.fees_fen, expires_at: q.expires_at,
+    title: '电表充值', amount_fen: q.total_fen, fees_fen: q.fees_fen, expires_at: q.expires_at, deadline_ms: q.deadline_ms,
     rows: [['表号', props.meterNo], ['充值面额', yuan(denom.value)], ['预计充值后余额', yuan(q.projected_balance_fen)]],
   })
   emit('close')

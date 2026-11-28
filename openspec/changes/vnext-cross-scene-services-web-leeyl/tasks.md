@@ -10,14 +10,14 @@
 
 - [x] 5.1 在 App.vue 设置面板「账号」后新增「MCP 连接」页签，按设计规范 `apps/web/design/req-0007-mcp-settings.md` 展示三组九项服务（行程、生活、通讯）均为已连接、汇总「已连接 9/9」和「比赛模拟」；点任一行进入页签内详情子页，展示提供的数据、言行怎样使用和用在哪些业务；「断开连接」只弹「由于模拟需要，暂不支持断开」，不请求接口、不改状态，界面不调用 H04。〔A01〕
   - 已完成 2026-11-28（提交 b0a59b6，分支 `design/req07-mcp-settings`）：`npx vite build` 通过；Playwright `mcp-settings`、`account`、`back` 共 17 例通过（含断开只弹提示、零接口请求、口令门禁不变）；Codex 审查无 P1。
-- [ ] 5.2 为四场景接入会话 H01、H02 与计划同步 H10；必需模块关闭定位到相应设置行，返回后重取；日历可手填，地图缺失收起接驳结论。〔A02、A03〕
-  - （未执行：待本地开发及验证）
-- [ ] 5.3 用 H13、H14 单列资料用途、接收方与可拒绝的字段；用 H05 展示可选卡／罐及不可用原因，换来源废弃旧提议。〔A04、A05〕
-  - （未执行：待本地开发及验证）
-- [ ] 5.4 连接 H06、H07、H08、H09 与现有 ConfirmCard、AuthCard、ReceiptCard；黄级一次确认、一个因子，扫脸前可切换手输支付密码，红级呈现服务端要求。〔A04〕
-  - （未执行：待本地开发及验证）
-- [ ] 5.5 用 H11、H12 提供订单列表及详情，区分银行和机构状态，断线后按原单恢复；设置断开后的已付回执可读。〔A03、A19〕
-  - （未执行：待本地开发及验证）
+- [x] 5.2 为四场景接入会话 H01、H02 与计划同步 H10；必需模块关闭定位到相应设置行，返回后重取；日历可手填，地图缺失收起接驳结论。〔A02、A03〕
+  - 已完成 2026-11-28（分支 `claude/req07-fe-5-common-2cddb0`，设计稿 `apps/web/design/req-0007-scene-common.md` 已确认）：`npx vite build` 通过；Playwright `scene-common` 39 例 + `payment` 5 例通过（含到期时间按 `expires_in_s` 换算本机时刻的 2 例）（全部 route mock，假数据已按 `origin/codex/req0007-backend` 真实格式对齐）；Codex 三轮审查，P1 均已修复。本包交付公共层：`mcp_gap` 卡（必需模块关闭→打开设置并定位到该行，关闭设置后带 retry 的自动重查）、日历关闭手填框、`<McpGapNote module="map">` 收起接驳结论、`inject('scene')` 跳转；各场景内 H01/H02/H10 接线由 6/7/8 号包完成。真实后端缺口：对话里模块关闭出 `notice` 卡不出 `mcp_gap`、没有 `manual_time` 处理（已报主会话）。
+- [x] 5.3 用 H13、H14 单列资料用途、接收方与可拒绝的字段；用 H05 展示可选卡／罐及不可用原因，换来源废弃旧提议。〔A04、A05〕
+  - 已完成 2026-11-28（分支 `claude/req07-fe-5-common-2cddb0`，设计稿 `apps/web/design/req-0007-scene-common.md` 已确认）：`npx vite build` 通过；Playwright `scene-common` 39 例 + `payment` 5 例通过（含到期时间按 `expires_in_s` 换算本机时刻的 2 例）（全部 route mock，假数据已按 `origin/codex/req0007-backend` 真实格式对齐）；Codex 三轮审查，P1 均已修复。`disclosure` 卡和 `<DisclosurePanel>`（用途、接收方、本人档案选择；同意/不分享都调 H14，H13 失败时不可提交，无已核验档案时本地按不分享结束）；`scene_checkout` 卡内 `<FundingPicker>` 展示卡／罐及不可用原因，换来源先作废旧卡并调 H09，有未决提议时不改选。真实后端 H14 只接受单一必需字段。
+- [x] 5.4 连接 H06、H07、H08、H09 与现有 ConfirmCard、AuthCard、ReceiptCard；黄级一次确认、一个因子，扫脸前可切换手输支付密码，红级呈现服务端要求。〔A04〕
+  - 已完成 2026-11-28（分支 `claude/req07-fe-5-common-2cddb0`，设计稿 `apps/web/design/req-0007-scene-common.md` 已确认）：`npx vite build` 通过；Playwright `scene-common` 39 例 + `payment` 5 例通过（含到期时间按 `expires_in_s` 换算本机时刻的 2 例）（全部 route mock，假数据已按 `origin/codex/req0007-backend` 真实格式对齐）；Codex 三轮审查，P1 均已修复。H06 生成确认卡（request_id 网络重试复用、换来源换新）接现有 ConfirmCard/AuthCard/ReceiptCard；黄级一次确认加人脸（可切支付密码）、红级按服务端两个因子显示；H09 失败按状态分为可重试与锁定；锁屏中断后结果只投递一次。
+- [x] 5.5 用 H11、H12 提供订单列表及详情，区分银行和机构状态，断线后按原单恢复；设置断开后的已付回执可读。〔A03、A19〕
+  - 已完成 2026-11-28（分支 `claude/req07-fe-5-common-2cddb0`，设计稿 `apps/web/design/req-0007-scene-common.md` 已确认）：`npx vite build` 通过；Playwright `scene-common` 39 例 + `payment` 5 例通过（含到期时间按 `expires_in_s` 换算本机时刻的 2 例）（全部 route mock，假数据已按 `origin/codex/req0007-backend` 真实格式对齐）；Codex 三轮审查，P1 均已修复。顶栏「订单」弹层：五枚分类胶囊、H11 分页与加载更多重试、H12 详情区分银行与机构状态、stale 时写「状态停在…」、刷新只调 H12 并回写列表；回执「查看原单」「查询原单」按原单查（真实后端回执暂无 `order_id`，场景回执从 rows「订单号」兜底）。
 - [ ] 5.6 在演示账号按完整新手路径和恢复路径做浏览器验收，记录设置页九项已连接、详情子页和「断开连接」只提示不改状态；A02、A03 先经后端 H04 关闭单项，再在浏览器核对受影响步骤的提示与回执；另记录拒绝共享、取消核身、重复点击、生日备礼与工资提醒的卡片与账本结果。〔A01、A02、A03、A04、A05、A19、A20〕
   - （未执行：待实现后在固定种子上验收并记录结果）
 

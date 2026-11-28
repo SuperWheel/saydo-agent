@@ -1,6 +1,6 @@
 // REQ-0007 午餐选购与普通网购：日历、外卖、商城、生活订单售后报价接口（D01–D05、D21）。
 // http 暂用 5 号包替身，合并后改成 api.js 的 http。
-import { http } from '../components/scenes/food-shop/_pending5/scene'
+import { http } from '../api'
 
 const enc = encodeURIComponent
 const qs = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString()
