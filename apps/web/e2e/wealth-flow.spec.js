@@ -1,5 +1,5 @@
 // REQ-0004：由演示数据重置后进入聊天，问卷、确认、对比和产品目录均走真实后端。
-import { cards, expect, say, test } from './helpers'
+import { cards, expect, say, settled, test } from './helpers'
 
 const assessmentSaved = '保存测评结果成功'
 const purchaseTitle = '理财申购确认'
@@ -123,4 +123,137 @@ test('REQ-0004 B 序号对比：确认产品、刷新保持、添加到四款', 
   await comparePage.getByRole('button', { name: '添加', exact: true }).click()
   await expect(page.locator('.van-toast')).toContainText('最多对比 4 款，先移除一款再添加')
   await expect(picker).toBeHidden()
+})
+
+// ---------- REQ-0016：持仓卡上发起赎回、复购（种子持仓：活钱宝可赎回、安享90天封闭期、均衡配置混合） ----------
+
+async function openHoldings(page) {
+  await say(page, '我已买理财产品')
+  const holdings = page.locator('.card.hold').last()
+  await expect(holdings).toContainText('我的理财')
+  await expect(holdings.getByTestId('wealth-holding')).toHaveCount(3)
+  return holdings
+}
+
+const holding = (holdings, name) => holdings.getByTestId('wealth-holding').filter({ hasText: name })
+const lastBotText = (page) => page.locator('.chat .msg.assistant .bubble').last()
+
+// 红色确认卡：点确认后出本次新的两步验证，人脸通过后仍无回执，短信也通过才出回执
+async function confirmRedWithFaceAndSms(page, card, receiptText) {
+  await expect(card).toContainText('🔴')
+  const challenges = cards(page, 'auth-card')
+  const previous = await challenges.count()
+  await card.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(challenges).toHaveCount(previous + 1)
+  const auth = challenges.nth(previous)
+  await expect(auth).toContainText('两步验证')
+  await auth.getByRole('button', { name: '模拟人脸识别' }).click()
+  const sms = await auth.getByText(/验证码\d{6}/).textContent()
+  const receipt = cards(page, 'receipt-card').filter({ hasText: receiptText })
+  await expect(receipt).toHaveCount(0)
+  await auth.getByPlaceholder('输入 6 位验证码').fill(sms.match(/验证码(\d{6})/)[1])
+  await auth.getByRole('button', { name: '提交', exact: true }).click()
+  await expect(receipt).toBeVisible()
+  return receipt
+}
+
+test('REQ-0016 持仓卡赎回：先追问金额，确认后人脸和短信都通过才成功', async ({ page }) => {
+  const holdings = await openHoldings(page)
+  const live = holding(holdings, '活钱宝')
+  await expect(live).toContainText('可赎回')
+  await live.getByTestId('holding-redeem').click()
+  await settled(page)
+
+  await expect(page.locator('.chat .msg.user .bubble').last()).toContainText(/选择：赎回.*活钱宝/)
+  await expect(lastBotText(page)).toContainText('赎回多少？')
+  await expect(lastBotText(page)).toContainText('活钱宝')
+  await expect(cards(page, 'confirm-card')).toHaveCount(0)
+
+  await say(page, '1000')
+  const redeem = cards(page, 'confirm-card').filter({ hasText: '理财赎回确认' })
+  await expect(redeem).toContainText('活钱宝')
+  await expect(redeem).toContainText('¥1,000.00')
+  await confirmRedWithFaceAndSms(page, redeem, '赎回成功')
+})
+
+test('REQ-0016 持仓卡复购：测评过期先做问卷，接回同一产品追问金额，确认含风险揭示并两项验证', async ({ page }) => {
+  const holdings = await openHoldings(page)
+  await holding(holdings, '活钱宝').getByTestId('holding-rebuy').click()
+  await settled(page)
+  await expect(page.locator('.card.quiz')).toContainText('过期')
+  await expect(cards(page, 'confirm-card')).toHaveCount(0)
+
+  const saved = await saveC5Assessment(page)
+  const ask = page.locator('.card.notice').filter({ hasText: '买多少？' })
+  await expect(ask.and(saved.locator('xpath=following-sibling::*[1]'))).toBeVisible()
+  await expect(ask).toContainText('活钱宝')
+  await expect(cards(page, 'confirm-card').filter({ hasText: purchaseTitle })).toHaveCount(0)
+
+  await say(page, '5000')
+  const purchase = cards(page, 'confirm-card').filter({ hasText: purchaseTitle })
+  await expect(purchase).toContainText('活钱宝')
+  await expect(purchase).toContainText('¥5,000.00')
+  await expect(purchase).toContainText('风险揭示')
+  await confirmRedWithFaceAndSms(page, purchase, '申购成功')
+})
+
+test('REQ-0016 持仓卡：封闭期不能赎回、停售不能复购，按钮不可点', async ({ page }) => {
+  // 种子里没有停售的持仓：只把这一次持仓卡里均衡配置混合的 on_sale 改成 false
+  await page.route('**/api/chat', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const card of body.cards || []) {
+      if (card.type !== 'wealth_holdings') continue
+      for (const item of card.items) if (item.name.includes('均衡配置')) item.on_sale = false
+    }
+    await route.fulfill({ response, json: body })
+  })
+  let chatPosts = 0
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/chat') chatPosts++
+  })
+  const holdings = await openHoldings(page)
+
+  const closed = holding(holdings, '安享90天')
+  await expect(closed).toContainText('封闭中')
+  await expect(closed).toContainText(/封闭期至 \d{4}-\d{2}-\d{2}，到期前不能赎回/)
+  await expect(closed.getByTestId('holding-redeem')).toBeDisabled()
+  await expect(closed.getByTestId('holding-rebuy')).toBeEnabled()
+  await expect(closed.getByTestId('holding-detail')).toBeEnabled()
+
+  const offSale = holding(holdings, '均衡配置')
+  await expect(offSale.getByTestId('holding-rebuy')).toHaveText('已停售')
+  await expect(offSale.getByTestId('holding-rebuy')).toBeDisabled()
+  await expect(offSale.getByTestId('holding-redeem')).toBeEnabled()
+
+  await closed.getByTestId('holding-redeem').click({ force: true })
+  await offSale.getByTestId('holding-rebuy').click({ force: true })
+  await settled(page)
+  expect(chatPosts).toBe(1) // 只有查询持仓那一次，点不可用按钮没有发起请求
+})
+
+test('REQ-0016 空仓：只出空卡，本人点「去看推荐产品」后才进入推荐', async ({ page }) => {
+  await page.route('**/api/chat', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const card of body.cards || []) if (card.type === 'wealth_holdings') card.items = []
+    await route.fulfill({ response, json: body })
+  })
+  await say(page, '我已买理财产品')
+  const holdings = page.locator('.card.hold').last()
+  await expect(holdings).toContainText('目前没有持有理财产品')
+  await expect(holdings).not.toContainText('市值合计')
+  await expect(holdings).not.toContainText('持仓明细')
+  await expect(holdings.getByTestId('wealth-holding')).toHaveCount(0)
+  await expect(holdings).toContainText('数据来源：')
+  await expect(page.locator('.card.rec')).toHaveCount(0)
+  await expect(page.locator('.card.quiz')).toHaveCount(0)
+  await expect(page.locator('.chat .msg.user .bubble')).toHaveText(['我已买理财产品'])
+
+  await holdings.getByTestId('holdings-go-recommend').click()
+  await settled(page)
+  await expect(page.locator('.chat .msg.user .bubble')).toHaveText(['我已买理财产品', '推荐理财产品'])
+  // 种子测评已过期：推荐流程从测评问卷开始，此时还没有推荐卡
+  await expect(page.locator('.card.quiz').last()).toContainText('风险测评问卷')
+  await expect(page.locator('.card.rec')).toHaveCount(0)
 })
