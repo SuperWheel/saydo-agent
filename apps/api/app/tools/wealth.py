@@ -39,7 +39,9 @@ DISCLAIMER = "产品均为虚构，数据为模拟。理财非存款，产品有
 HIDDEN = "（该内容未通过话术合规检查，已隐藏）"
 RISK_LABEL, LEVEL_LABEL = wm.RISK_LABEL, wm.LEVEL_LABEL
 
-_PRODUCT_PARAM = {"type": "string", "description": "产品名，照抄用户原话，如「活钱宝」「安享90天」；对比时写上所有产品"}
+_PRODUCT_PARAM = {"type": "string", "description": "用户说了产品名、序号或「这两个」时照抄原话，如「活钱宝」「第一个」；对比时写上所有产品。"
+                                                   "用户按收益、风险、期限等描述指代（如「收益最高的那个」「封闭期最短的两款」）时，"
+                                                   "按对话里展示过的产品填产品全名，不要照抄描述，系统会请用户确认"}
 _AMOUNT_PARAM = {"type": "string", "description": "金额照抄用户原话，如「1万」「五千」，不要换算；用户没说就不填"}
 _DURATION = re.compile(r"([一二两三四五六七八九十半\d]+\s*个?(?:年|月|天|周|星期))")
 
@@ -130,8 +132,10 @@ def _subscription_amount_in(db: Session, text: str) -> str | None:
         # 「用5000元买活钱宝」和「买活钱宝，5000元」都明确指定了金额。
         before = re.split(r"用|拿出?|花|把", before)[-1].removesuffix("来").removesuffix("去").strip()
         candidates = [before] if parse_amount(before) is not None else []
-        if after:
-            candidates.append(after.removesuffix("的").strip())
+        after = after.removesuffix("的").strip()
+        # 「买收益最高的那个，1万」：动词后是对产品的描述、不是金额，金额在后一个分句里
+        if after and (parse_amount(after) is not None or len(clauses) == i + 1):
+            candidates.append(after)
         for clause in clauses[i + 1:]:
             value = clause.strip()
             if not value:
@@ -867,10 +871,26 @@ def compare(ctx: ToolContext, products_text: str) -> ToolResult:
     return _compare_products(ctx, matches[:4], len(matches))
 
 
+def _shown_listed(ctx: ToolContext) -> tuple[int, str]:
+    """本会话刚展示的产品（最多 4 款），写成「第1个X、第2个Y」。"""
+    state = ctx.session.state or {}
+    codes = (state.get("wealth_shown", state.get("wealth_picks")) or [])[:4]
+    shown = [p.name for code in codes if (p := ctx.db.get(WealthProduct, code))]
+    return len(shown), "、".join(f"第{i}个{name}" for i, name in enumerate(shown, 1))
+
+
+def _which_to_compare(ctx: ToolContext) -> str:
+    """认不出要对比哪几款时的追问：刚展示过产品就列出来，让用户按序号或名称选。"""
+    count, listed = _shown_listed(ctx)
+    if count >= 2:
+        return f"要对比哪几款？刚才展示的是{listed}。可以说「第一个和第三个」「后两个」或产品名。"
+    return "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。"
+
+
 def _compare_products(ctx: ToolContext, matches: list[WealthProduct], requested_count: int) -> ToolResult:
     db = ctx.db
     if len(matches) < 2:
-        return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。"})
+        return ToolResult({"status": "need_product", "ask": _which_to_compare(ctx)})
     data = compare_data(matches, latest_profile(db, ctx.user_id), include_trend=True)
     views = data["products"]
     names = [v["name"] for v in views]
@@ -974,16 +994,18 @@ def _picked_by_demonstrative(ctx: ToolContext, count: int | None) -> list[Wealth
     codes = (state.get("wealth_shown", state.get("wealth_picks")) or [])[:4]
     if not codes:
         return _reference_guidance("还没有给你展示可选的理财产品。可以先说「推荐理财」，或直接说产品名。")
-    if count is not None and count > len(codes):
+    if count is not None and abs(count) > len(codes):
         return _reference_guidance(f"刚才只展示了 {len(codes)} 款理财产品，请调整款数或直接说产品名。")
-    products = [ctx.db.get(WealthProduct, code) for code in codes[:count]]
+    # 款数为负是从末尾数（「后两个」）
+    products = [ctx.db.get(WealthProduct, code) for code in (codes[count:] if count is not None and count < 0 else codes[:count])]
     if any(p is None for p in products):
         return _reference_guidance("有产品已不可用，请重新说「推荐理财」或直接说产品名。")
     return products
 
 
 def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None = None) -> ToolResult | None:
-    """解析序号与指示词，沿用同一张产品确认卡和服务端暂存。"""
+    """解析序号与指示词，沿用同一张产品确认卡和服务端暂存。
+    ctx.wealth_model_pick 为真时，text 里的产品名是模型从上下文理解出来的，同样先出确认卡。"""
     state = ctx.session.state or {}
     pending = state.get("wealth_pick_pending")
     named = _named_mentions(ctx.db, text)
@@ -991,6 +1013,7 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
     demonstratives = wealth_demonstrative_mentions(text)
     user_text = ctx.user_texts[0] if ctx.user_texts else ""
     at = now().isoformat()
+    model_pick = ctx.wealth_model_pick
     replay = (pending and pending.get("op") == op and not named and not ordinals and not demonstratives
               and not state.get("pending_question") and rule_intent(text).intent == "unknown")
     if pending:
@@ -1002,11 +1025,18 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
         ordinals = ordinal_mentions(user_text)
         demonstratives = wealth_demonstrative_mentions(user_text)
         named = _named_mentions(ctx.db, user_text)
+        model_pick = bool(pending.get("by_model"))
+        if model_pick:  # 原话里没有产品，按暂存的产品重出同一张卡
+            named = [(i, p) for i, code in enumerate(pending["codes"]) if (p := ctx.db.get(WealthProduct, code))]
         if op == "subscribe":
             amount_text = _subscription_amount_in(ctx.db, user_text)
     if op == "compare" and len(named) >= 2:
         demonstratives = []
-    if not (ordinals or demonstratives) or (op == "subscribe" and named):
+    if model_pick:
+        if not named or (op == "subscribe" and len(named) > 1):
+            return None
+        ordinals, demonstratives = [], []
+    elif not (ordinals or demonstratives) or (op == "subscribe" and named):
         return None
     mentions = []
     for pos, _, count in demonstratives:
@@ -1021,7 +1051,7 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
         if isinstance(product, ToolResult):
             return product
         mentions.append((pos, product, f"{label}是{product.name}"))
-    if op == "compare":
+    if op == "compare" or model_pick:
         mentions.extend((pos, p, p.name) for pos, p in named)
 
     picks = {}
@@ -1057,7 +1087,7 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
     ])
     ctx.session.state = {**(ctx.session.state or {}), "wealth_pick_pending": {
         "op": op, "codes": codes, "amount_text": amount_text, "user_text": user_text,
-        "at": at, "pid": pid, "requested_count": requested_count,
+        "at": at, "pid": pid, "requested_count": requested_count, "by_model": model_pick,
     }}
     return ToolResult({"status": "need_pick_confirm", "products": names,
                        "note": "产品确认卡已展示，等用户在卡上确认，不要自己继续对比或申购"}, scrub(card))
@@ -1076,6 +1106,10 @@ def _pick_product(ctx: ToolContext, text: str | None, pool: list[WealthProduct] 
         names += "等"
     if found:
         return ToolResult({"status": "need_product", "ask": f"要{verb}哪一款？{names}。"})
+    if pool is None and (shown := _shown_listed(ctx))[0]:
+        # 模型照抄了「收益最高的那个」这类描述：列出刚展示的产品请用户再说，不回「没有找到」
+        return ToolResult({"status": "need_product",
+                           "ask": f"要{verb}哪一款？刚才展示的是{shown[1]}。可以说「买第一个，1万」或产品名。"})
     if pool is not None and not pool:
         msg = "你目前没有可以赎回的理财持仓。"
         return ToolResult({"status": "not_applicable", "message": msg}, notice_card(msg))

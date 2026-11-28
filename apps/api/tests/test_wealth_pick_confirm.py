@@ -60,7 +60,7 @@ def test_mixed_references_keep_wording_order_and_remove_duplicates(client, recom
     pick = only(say(client, "最后一个和第一个哪个好", sid))
     assert f"最后一个是{last['name']}" in pick["question"]
     duplicate = say(client, f"第一个和{first['code']}哪个好", sid)
-    assert duplicate["cards"] == [] and "要对比哪两款" in duplicate["reply"]["text"]
+    assert duplicate["cards"] == [] and "要对比哪几款？刚才展示的是" in duplicate["reply"]["text"]
 
 
 def test_confirmation_lists_at_most_four_unique_products(client, recommended):
