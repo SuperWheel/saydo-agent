@@ -28,19 +28,29 @@ export const entryPass = {
 }
 let memo = null
 
+// 登录会话（签名 cookie，由后端写入）：任何接口返回 401 且带 X-Login-Required 时说明没登录或会话失效，App 回到登录页
+let loginLost = () => {}
+export function onLoginLost(fn) { loginLost = fn }
+
 async function request(method, url, body) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' }
   if ((url.startsWith('/admin') || url.startsWith('/dev')) && adminPassword.get()) headers['X-Admin-Password'] = adminPassword.get()
   if (url.startsWith('/api') && entryPass.token()) headers['X-Entry-Token'] = entryPass.token()
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
   const data = await res.json().catch(() => ({}))
-  if (res.status === 401 && res.headers.get('X-Entry-Required')) {
+  const loginRequired = res.status === 401 && !!res.headers.get('X-Login-Required')
+  if (loginRequired) {
+    entryPass.clear() // 进入凭证按用户签发，会话没了它也跟着作废
+    loginLost(data.detail)
+  } else if (res.status === 401 && res.headers.get('X-Entry-Required')) {
     entryPass.clear()
     onEntryLost(data.detail)
   }
   if (!res.ok) {
-    const err = new Error(data.detail || `请求失败（${res.status}）`)
+    const err = new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${res.status}）`)
     err.status = res.status
+    err.data = data
+    err.loginRequired = loginRequired
     throw err
   }
   return data
@@ -58,19 +68,31 @@ async function devPost(url, body) {
   try {
     return await post(url, body)
   } catch (e) {
-    if (e.status !== 401) throw e
+    if (e.status !== 401 || e.loginRequired) throw e // 未登录的 401 交给回登录页，不当成口令错误
   }
   if (!(await askAdminPassword())) throw needAdmin('需要运营后台口令，操作未执行')
   try {
     return await post(url, body)
   } catch (e) {
-    if (e.status === 401) throw needAdmin('运营后台口令不对，操作未执行')
+    if (e.status === 401 && !e.loginRequired) throw needAdmin('运营后台口令不对，操作未执行')
     throw e
   }
 }
 
+const enc = encodeURIComponent
+
 export const api = {
   health: () => get('/api/health'),
+  // 账号：手机号 + 模拟验证码登录（演示环境验证码回显在页面上），本人重置演示数据
+  me: () => get('/api/me'),
+  authSms: (phone) => post('/api/auth/sms', { phone }),
+  login: (phone, code) => post('/api/auth/login', { phone, code }),
+  logout: () => post('/api/auth/logout'),
+  resetMine: () => post('/api/me/reset'),
+  // 公众号 / 企业微信发来的一次性链接 /l/<token>：GET 只查看不消耗，POST 才消耗
+  linkInfo: (token) => get(`/api/link/${enc(token)}`),
+  linkBind: (token) => post(`/api/link/${enc(token)}/bind`),
+  linkOpen: (token) => post(`/api/link/${enc(token)}/open`),
   entryFace: () => post('/api/auth/entry-face', { value: 'face-ok:entry' }), // 模拟活体检测通过
   billTxns: (params) => get(`/api/bill/txns?${new URLSearchParams(params)}`),
   wealthProduct: (code) => get(`/api/wealth/products/${encodeURIComponent(code)}`),

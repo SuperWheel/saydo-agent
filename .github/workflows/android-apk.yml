@@ -1,0 +1,68 @@
+# 构建言行安卓套壳的 debug APK（REQ-0011 任务 6.3）。
+# 产物在本次运行页面底部的 Artifacts 里，名为 saydo-android-debug-apk。
+# APK 用 debug 证书签名，安装时手机会提示未知来源。
+name: android-apk
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apps/android-shell/**"
+      - ".github/workflows/android-apk.yml"
+  pull_request:
+    paths:
+      - "apps/android-shell/**"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android-shell
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/android-shell/package-lock.json
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            apps/android-shell/android/**/*.gradle*
+            apps/android-shell/android/gradle/wrapper/gradle-wrapper.properties
+
+      - uses: android-actions/setup-android@v4
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 同步 Capacitor 配置到安卓工程
+        run: npx cap sync android
+
+      - name: 构建 debug APK
+        working-directory: apps/android-shell/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: saydo-android-debug-apk
+          path: apps/android-shell/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30

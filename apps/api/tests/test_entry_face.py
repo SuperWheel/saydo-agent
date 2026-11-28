@@ -95,15 +95,21 @@ def test_can_be_disabled_by_config(client, monkeypatch):
 
 
 def test_im_channel_not_gated_and_handoff_needs_entry(client):
-    """企业微信走 im_turn，不经过 HTTP，不需要进入凭证；引导链接里的转交码要在 App 里过了人脸才取得到。"""
+    """企业微信走 im_turn，不经过 HTTP，不需要进入凭证。一次性办理链接只取回原话，进 App 对话仍要先过人脸；
+    旧转交码接口仍要在 App 里过了人脸才取得到。"""
     from app.channels import im_turn
+    from app.models import ImHandoff
 
     with new_session() as db:
         r = im_turn(db, channel="wecom", external_id="zhangsan", text="给我妈转500", user_id=1)
+        db.add(ImHandoff(code="legacy01", user_id=1, text="给我妈转500"))
         db.commit()
-    assert r.downgraded and "?r=" in r.text
-    code = r.text.split("?r=")[1].split()[0]
+    assert r.downgraded and "/l/" in r.link
     token = client.headers["X-Entry-Token"]
-    assert bare(client).get(f"/api/handoff/{code}").status_code == 401
+    bare(client)
+    opened = client.post(f"/api/link/{r.link.rsplit('/l/', 1)[1]}/open")
+    assert opened.status_code == 200 and opened.json()["text"] == "给我妈转500"
+    assert client.post("/api/chat", json={"text": "给我妈转500"}).status_code == 401  # 带回原话后发送仍要过人脸
+    assert client.get("/api/handoff/legacy01").status_code == 401
     client.headers["X-Entry-Token"] = token
-    assert client.get(f"/api/handoff/{code}").json()["text"] == "给我妈转500"
+    assert client.get("/api/handoff/legacy01").json()["text"] == "给我妈转500"

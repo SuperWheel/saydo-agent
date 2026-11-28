@@ -6,12 +6,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from sqlalchemy import inspect
 
-from .channels import wecom
+from .channels import wechat_mp, wecom
 from .config import get_settings
 from .core_mock.seed import catch_up, seed
 from .db import Base, init_engine, new_session
 from .knowledge import warm_embeddings
 from .routes import admin, api, dev, public
+from .routes.link import router as link_router
 from .tools import bank  # noqa: F401  注册银行工具
 from .tools import bill  # noqa: F401  注册账单分析工具
 from .tools import card  # noqa: F401  注册卡片工具
@@ -59,15 +60,20 @@ def create_app() -> FastAPI:
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
-        # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记
-        with new_session() as db:
-            catch_up(db)
+        # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记。
+        # 公众号回调不在这里补：验签前不碰数据库，免得等 SQLite 写锁错过微信的 5 秒窗口；处理消息的工作线程会补
+        if not request.url.path.startswith("/wx/"):
+            with new_session() as db:
+                catch_up(db)
         return await call_next(request)
 
     app.include_router(public)
+    app.include_router(link_router)
+    app.include_router(wechat_mp.router)
     app.include_router(api)
     app.include_router(admin)
-    app.include_router(dev)
+    if get_settings().dev_routes:
+        app.include_router(dev)
     return app
 
 

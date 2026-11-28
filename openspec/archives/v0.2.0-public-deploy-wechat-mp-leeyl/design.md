@@ -67,7 +67,15 @@
 - 放弃的方案：原生重写或 uni-app、Flutter —— 原因：需要重新适配全部页面，违背一套网页的目标。iOS 上架或 TestFlight —— 原因：需要开发者账号，且 App Store 不接受纯网页壳。本机装 Android Studio —— 原因：下载几 GB，云端打包不占本机环境。
 - 影响：App 内容随网页实时更新；APK 为 debug 签名，安装时手机会提示未知来源。
 
-## Risks / Trade-offs
+### 决定 9：公网演示保留验证码回显
+- 最终决定：公网实例保持 `DEMO_MODE=true`，登录验证码和办理时的模拟短信验证码继续在页面上回显，不接真实短信；登录页加一句「演示账号只凭手机号登录，请勿填写真实信息」（前端实现），登录代码不改。
+- 风险：验证码回显后，登录只凭手机号。知道别人手机号的人可以登进对方的演示账号，看到并操作对方的演示数据，或者通过退出登录让对方所有设备掉线。
+- 为什么接受：账户、流水、联系人、卡片全部是虚构的种子数据，没有真实资金和真实身份；每个账号可以随时「重置我的演示数据」恢复原状；接真实短信需要短信服务签名与模板审核，决赛前来不及，也会让评委体验多一步等待。
+- 缓解措施：同一手机号 30 秒内只能发一次验证码；一条验证码输错 5 次作废；验证码只存哈希、5 分钟过期、一码一用；库里只存手机号哈希和尾号，不存完整手机号；`MAX_DEMO_USERS`（默认 200）限制可创建的账号总数；登录、登录失败、建号、重置都写审计；登录页提示不要填写真实信息。
+- 放弃的方案：接入真实短信服务 —— 原因：需要短信签名和模板审核，决赛时间不够。关闭回显只给评委发固定验证码 —— 原因：评委之外的体验者无法登录，验证流程也无法完成（见决定 6）。
+- 影响：公网实例只能放虚构数据；产品化时必须接真实短信并关闭回显，这一条写进部署说明的生产化差距。
+
+
 
 - [模型轮次超过约 15 秒] → 公网默认快模型；超时回「查看结果」卡片；规则模式兜底。
 - [境外未备案域名在微信内被提示或封链接] → 演示阶段接受；准备浏览器直接访问与 APK 两个备用入口；产品化换境内备案服务器。
@@ -84,6 +92,38 @@
 4. 回调切换到 saydo 公众号，复测关注与绑定。
 5. 发布 PWA 配置与 APK，真机验证。
 6. 回退：公众号后台关闭服务器配置即可停用公众号入口；服务器上把 `AUTH_MODE` 改回 `demo` 回到单用户；DNS 指回或停用 Caddy 即下线公网。公网是新库，不涉及本机数据迁移。
+
+## 接口约定（并行实现的共同依据）
+
+### 会话
+- 会话模块 `apps/api/app/auth/session.py` 已就位：`issue(response, user_id, ver)`、`clear(response)`、`read(request)`、cookie 名 `saydo_session`。登录接口与一次性链接落地都只通过它签发会话。
+- `routes/__init__.py` 的 `current_user_id` 依赖签名保持不变（其他模块照常 `Depends(current_user_id)`）；`AUTH_MODE=demo`（默认）返回 `DEMO_USER_ID`，`AUTH_MODE=session` 从会话读用户，未登录抛 401 并带响应头 `X-Login-Required: 1`。
+- 进入人脸凭证继续按用户签发；重置本人数据 MUST NOT 改动全局的 `entry_epoch`（否则会把所有人踢回人脸页），本人凭证作废改用会话版本或按用户的批次。
+
+### 账号接口（后端 core 实现，前端照此对接）
+| 方法 路径 | 请求 | 成功响应 | 失败 |
+| --- | --- | --- | --- |
+| `POST /api/auth/sms` | `{phone}` | `{sent: true, ttl_s: 300, demo_code: "123456" 或 null}`（`DEMO_MODE` 下回显） | 400 手机号不合法；429 发送过于频繁 |
+| `POST /api/auth/login` | `{phone, code}` | `{user: {id, display_name, phone_tail}, created: bool}`，写会话 cookie | 401 验证码错误或过期；403 `{detail: "体验名额已满"}` |
+| `POST /api/auth/logout` | — | `{ok: true}`，清 cookie | — |
+| `GET /api/me` | — | `{user: {id, display_name, phone_tail}, auth_mode: "session" 或 "demo"}` | 401 + `X-Login-Required: 1` |
+| `POST /api/me/reset` | — | `{ok: true}`，本人数据恢复为种子数据 | 401 |
+
+- `/api/auth/*` 与 `/api/me` 挂在不需要进入凭证的 `public` 路由上；`/api/me/reset` 需要登录，不需要运营口令。
+- `display_name` 为「用户」加手机尾号 4 位，如「用户 1234」；`AUTH_MODE=demo` 时为种子用户的姓名。
+
+### 一次性链接（后端 wechat 实现，前端照此对接）
+- 前端路由 `/l/<token>`；令牌只在库里存哈希，10 分钟有效，**GET 只查看不消耗**，POST 才消耗（防止微信内置浏览器预取把链接用掉）。
+| 方法 路径 | 用途 | 成功响应 | 失败 |
+| --- | --- | --- | --- |
+| `GET /api/link/{token}` | 查看 | `{purpose: "bind"/"handoff"/"result", status: "ok"/"expired"/"used"/"invalid", needs_login: bool}` | 不报错，用 status 表达 |
+| `POST /api/link/{token}/bind` | 绑定（需已登录） | `{ok: true, display_name}`，openid 绑定到当前会话用户 | 401 未登录；410 链接已失效 |
+| `POST /api/link/{token}/open` | 办理 / 查看结果 | handoff：写该绑定用户的会话 cookie，返回 `{purpose: "handoff", text}`；result：`{purpose: "result", reply: {text}}` | 410 链接已失效 |
+- 链接地址由 `APP_H5_URL` 拼出：`<APP_H5_URL>/l/<token>`。企业微信的引导链接一并改用 handoff 链接；旧的 `/?r=<code>` 与 `GET /api/handoff/{code}` 保留兼容，前端两种都处理。
+
+### 公众号与公网配置（环境变量）
+- `WECHAT_MP_ENABLED`、`WECHAT_MP_TOKEN`、`WECHAT_MP_APPID`、`WECHAT_MP_AES_KEY`（为空表示明文模式）；回调路径 `/wx/callback`，反向代理需要转发 `/wx`。
+- `DEV_ROUTES`（默认 true）、`AUTH_MODE`（默认 demo）、`MAX_DEMO_USERS`（默认 200）、`APP_H5_URL=https://saydo.leeyl.de`、`ADMIN_PASSWORD`、`APP_SECRET`（公网必须改掉默认值）。
 
 ## Open Questions
 

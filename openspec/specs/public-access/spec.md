@@ -1,10 +1,9 @@
-# Spec Delta
+# public-access Specification
 
 ## Purpose
+规定言行公网实例的访问入口和安全边界：评委通过 HTTPS 域名或安卓 App 打开同一个网页，公网上不暴露数据重置与免口令后台，服务异常后自动恢复。
 
-规定言行公网实例的访问入口和安全边界：评委通过 HTTPS 域名、主屏幕图标或安卓 App 打开同一个网页，公网上不暴露数据重置与免口令后台，服务异常后自动恢复。
-
-## ADDED Requirements
+## Requirements
 
 ### Requirement: HTTPS 访问入口
 公网实例 MUST 通过 `https://saydo.leeyl.de` 提供网页与接口，证书有效；HTTP 请求 MUST 跳转到 HTTPS。
@@ -51,11 +50,7 @@
 - **THEN** 找不到上述任何凭据原文
 
 ### Requirement: 主屏幕与安卓 App 入口
-网页 MUST 提供 PWA 配置，从主屏幕打开时全屏显示；安卓 App MUST 只加载 `https://saydo.leeyl.de`，网页更新后 App 不需要重装。安卓 App 的返回键 MUST 在页面之间后退，站外链接 MUST 用系统浏览器打开。
-
-#### Scenario: iPhone 添加到主屏幕
-- **WHEN** 在 iPhone Safari 打开网站并添加到主屏幕后，从图标打开
-- **THEN** 全屏显示，没有浏览器地址栏
+网页 MUST 提供 PWA 配置（manifest 与图标），不做 iPhone 主屏幕验收；安卓 App MUST 只加载 `https://saydo.leeyl.de`，网页更新后 App 不需要重装。安卓 App 的返回键 MUST 在页面之间后退，站外链接 MUST 用系统浏览器打开。
 
 #### Scenario: 安卓 App 加载线上网页
 - **WHEN** 安装 APK 后打开 App

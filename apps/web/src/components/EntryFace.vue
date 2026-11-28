@@ -8,7 +8,7 @@ import { iconUrl } from '../icons'
 
 const props = defineProps({
   notice: { type: String, default: '' }, // 回到这一页的原因：过期、重置演示数据
-  handoff: { type: Boolean, default: false }, // 从企业微信引导链接打开
+  handoff: { type: Boolean, default: false }, // 从公众号或企业微信的链接打开，带着一句原话
 })
 const emit = defineEmits(['passed'])
 
@@ -69,7 +69,7 @@ async function start() {
       </div>
       <div class="hint" :class="state" role="status">{{ hint }}</div>
 
-      <div v-if="handoff" class="handoff">来自企业微信的请求：验证后自动带入，核对后再发送</div>
+      <div v-if="handoff" class="handoff">来自公众号或企业微信的请求：验证后自动带入，核对后再发送</div>
     </main>
 
     <footer class="foot">

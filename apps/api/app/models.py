@@ -1,5 +1,6 @@
 """数据表（M0 子集）。金额字段一律是整数分。"""
 
+import secrets
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import JSON, BigInteger, Date, DateTime, ForeignKey, Integer, String, Text
@@ -9,12 +10,37 @@ from .clock import now
 from .db import Base
 
 
+def new_session_ver(old: int | None = None) -> int:
+    """会话版本取 53 位以内的随机数（JSON 和前端都能精确表示），保证和旧值不同。"""
+    while (ver := secrets.randbelow(2**53 - 1) + 1) == old:
+        pass
+    return ver
+
+
 class User(Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(32))
     phone_masked: Mapped[str] = mapped_column(String(16))
     elder_mode: Mapped[bool] = mapped_column(default=False)
+    # 手机号登录（REQ-0011）：只存手机号哈希和尾号，不存完整手机号；种子用户（李明）这三项为空 / 0
+    phone_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    phone_tail: Mapped[str | None] = mapped_column(String(4))
+    # 会话版本：建用户时取随机数，退出登录换一个新随机数，之前签发的会话全部作废。
+    # 用随机数而不是从 0 递增：数据库从备份恢复后用户编号可能被新账号复用，旧会话的版本对不上新账号
+    session_ver: Mapped[int] = mapped_column(BigInteger, default=lambda: new_session_ver())
+    entry_ver: Mapped[int] = mapped_column(Integer, default=0)  # 进入凭证批次：重置本人演示数据加一，本人的进入凭证作废
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=now)
+
+
+class SmsLogin(Base):
+    """登录验证码（模拟短信）。每个手机号一行，只存验证码哈希；时间按真实时间（epoch 秒），不受演示时间快进影响。"""
+
+    __tablename__ = "sms_logins"
+    phone_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    sent_at: Mapped[float] = mapped_column()  # 发送时刻（time.time()）
+    attempts: Mapped[int] = mapped_column(Integer, default=0)  # 输错次数，超过上限作废这条验证码
 
 
 class Account(Base):
@@ -471,4 +497,20 @@ class CardReveal(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending / passed / failed
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class OneTimeLink(Base):
+    """只保存令牌哈希，避免数据库里的值被直接当作链接打开。GET 只查看状态，防止微信预取消耗链接。"""
+
+    __tablename__ = "one_time_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(16))
+    channel: Mapped[str] = mapped_column(String(16))
+    external_id: Mapped[str | None] = mapped_column(String(128))
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    payload: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

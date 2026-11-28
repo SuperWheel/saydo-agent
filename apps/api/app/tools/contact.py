@@ -197,7 +197,7 @@ def _first_transfer(db, user_id: int, account_no: str):
     times = [txn.created_at for txn, action in db.execute(select(Transaction, PendingAction).join(
         PendingAction, Transaction.idempotency_key == PendingAction.id).join(Account, Transaction.account_id == Account.id)
         .where(Account.user_id == user_id, Transaction.status == "succeeded", Transaction.direction == "out",
-               PendingAction.status == "succeeded", PendingAction.tool == "transfer.create"))
+               PendingAction.user_id == user_id, PendingAction.status == "succeeded", PendingAction.tool == "transfer.create"))
         if action.args.get("account_no") == account_no]
     # 种子及历史导入流水没有动作记录；只认仍保有该卡成功转账标记的联系人行。
     for c in db.scalars(select(Contact).where(Contact.user_id == user_id, Contact.account_no == account_no,

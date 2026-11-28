@@ -2,11 +2,13 @@
 // 知识检索 · 向量检索卡片（可选）：硅基流动 / 千问 / 智谱 / 其他 OpenAI 兼容接口，密钥写进仓库根目录的 .env，保存后立即生效，
 // 后端在后台算知识库条目向量。不配置或停用时只用关键词检索（BM25）。密钥不会从后端回传，这里只显示「已填写 · 尾号 ab12」。
 // 状态变了就 emit('changed')，外层卡片头部跟着更新。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../api'
+import ServerManagedNote from './ServerManagedNote.vue'
 
 const emit = defineEmits(['changed'])
+const serverManaged = inject('serverManaged', ref(false))
 const cfg = ref(null)
 watch(cfg, (c) => c && emit('changed', c))
 const provider = ref('siliconflow')
@@ -91,9 +93,10 @@ async function test() {
     </div>
 
     <div class="section">向量模型（选一个）</div>
-    <van-radio-group v-model="provider">
+    <ServerManagedNote v-if="serverManaged" names="EMBEDDING_PROVIDER 和对应的密钥" />
+    <van-radio-group v-model="provider" :disabled="serverManaged">
       <van-cell-group inset>
-        <van-cell v-for="p in cfg.providers" :key="p.id" clickable @click="provider = p.id">
+        <van-cell v-for="p in cfg.providers" :key="p.id" :clickable="!serverManaged" @click="serverManaged || (provider = p.id)">
           <template #title>
             <span>{{ p.label }}</span><small v-if="p.model" class="model">{{ p.model }}</small>
           </template>
@@ -106,7 +109,7 @@ async function test() {
       </van-cell-group>
     </van-radio-group>
 
-    <van-cell-group inset class="group">
+    <van-cell-group v-if="!serverManaged" inset class="group">
       <van-field v-model="apiKey" type="password" autocomplete="off" label="密钥" clearable
                  :placeholder="current?.has_key ? '留空则沿用已填写的密钥' : `粘贴${current?.label}的 API Key`" />
       <van-field v-model="model" label="模型" autocomplete="off" clearable
@@ -117,9 +120,9 @@ async function test() {
     </van-cell-group>
 
     <div class="actions">
-      <van-button type="danger" round block :loading="saving" :disabled="!dirty" @click="save()">保存并生效</van-button>
+      <van-button v-if="!serverManaged" type="danger" round block :loading="saving" :disabled="!dirty" @click="save()">保存并生效</van-button>
       <van-button round block plain :loading="testing" :disabled="!cfg.ready || dirty" @click="test">测试连接</van-button>
-      <van-button v-if="cfg.provider" round block plain :loading="saving" @click="save(true)">停用，只用关键词检索</van-button>
+      <van-button v-if="cfg.provider && !serverManaged" round block plain :loading="saving" @click="save(true)">停用，只用关键词检索</van-button>
     </div>
     <div v-if="testResult" class="result" :class="testResult.ok ? 'ok' : 'none'">
       {{ testResult.ok ? `连接正常：${testResult.model}，${testResult.dimensions} 维，用时 ${(testResult.latency_ms / 1000).toFixed(1)} 秒` : `连接失败：${testResult.error}` }}
@@ -127,8 +130,10 @@ async function test() {
 
     <div class="hint">向量在服务端算，不占手机和电脑算力。提问会先脱敏（卡号、手机号打码）再发给向量接口；超过 2 秒没返回或出错时，这一问自动只用关键词检索。
       知识库条目的向量缓存在 data/kb_embeddings.json，条目改了才重算。</div>
+    <template v-if="!serverManaged">
     <div v-for="w in cfg.warnings" :key="w" class="warn"><IconText :text="`⚠️ ${w}`" /></div>
     <div class="foot">保存位置：{{ cfg.env_file }}。密钥只保存在本机，不会显示、不进审计日志。</div>
+    </template>
   </div>
   <van-loading v-else class="loading" />
 </template>

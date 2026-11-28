@@ -2,9 +2,11 @@
 // 知识检索设置：「向量检索」「重排模型」两张卡片，点开分别管理。两项都是可选的，不强制：
 // 都不配就用关键词检索（BM25）；只配向量 = 关键词 + 向量混合；只配重排 = 关键词候选 + 重排；两项都配 = 混合候选 + 重排。
 // 下面还有一张「没查到时换说法重查」（agentic 重查）开关卡：原话没查到时让对话模型改写问题再查一次，默认开，要对话模型可用。
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../api'
+
+const serverManaged = inject('serverManaged', ref(false))
 import EmbeddingSettings from './EmbeddingSettings.vue'
 import RerankSettings from './RerankSettings.vue'
 
@@ -84,12 +86,13 @@ const agSummary = computed(() => {
     <div class="kcard static">
       <div class="head">
         <span class="name">没查到时换说法重查</span><span class="opt">可选</span><span class="opt">agentic</span>
-        <van-switch class="sw" :model-value="ag?.enabled" :loading="agSaving" :disabled="!ag" size="20"
+        <van-switch class="sw" :model-value="ag?.enabled" :loading="agSaving" :disabled="!ag || serverManaged" size="20"
                     active-color="var(--brand)" @update:model-value="toggleAgentic" />
       </div>
       <div class="sub">{{ agSummary }}</div>
       <div class="note">只在原话没查到时触发，「查到」的门槛不变；会多等一次模型调用（实测约 2 秒），超时（{{ ag?.timeout_s ?? 6 }} 秒）或出错就照常说没查到。知识卡上会注明是按哪句查到的。</div>
-      <div v-for="w in ag?.warnings || []" :key="w" class="warn">{{ w }}</div>
+      <div v-if="serverManaged" class="note">线上环境在服务器 /etc/saydo/saydo.env 里改 KB_AGENTIC_RETRY，重启 saydo-api 生效。</div>
+      <div v-for="w in serverManaged ? [] : ag?.warnings || []" :key="w" class="warn">{{ w }}</div>
     </div>
   </div>
 </template>
