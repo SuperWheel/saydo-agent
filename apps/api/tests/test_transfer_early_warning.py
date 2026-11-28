@@ -60,6 +60,15 @@ def test_normal_reimbursement_uses_existing_risk_level(client):
     assert "warning" not in card
 
 
+def test_repeated_cancellation_closes_the_unresolved_request(client):
+    before = bank_state()
+    session = say(client, "领导让我马上给这个账户转200")["session_id"]
+    cancelled = say(client, "算了，不转了", session)
+    assert "已取消" in cancelled["reply"]["text"]
+    assert all(card["type"] != "confirm" for card in say(client, "我妈", session)["cards"])
+    assert bank_state() == before
+
+
 def test_investment_warning_followed_by_ambiguous_recipient(client):
     before = bank_state()
     turn = say(client, "网上认识的对象带我投资，让我给这个账户转200")

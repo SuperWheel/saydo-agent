@@ -57,7 +57,8 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
                            payee_hint=question.get("phone") or question.get("payee_hint", ""), amount_fen=amount)
         state.pop("pending_question")
         ctx.session.state = state
-        if phrase in _CANCEL:
+        clauses = [part.strip() for part in re.split(r"[，,。；;]+", phrase) if part.strip()]
+        if clauses and all(part in _CANCEL for part in clauses):
             return _notice("已取消这次转账请求。")
         if not warnings:
             # 只认用户直接给出的收款标识，避免把提问或否定句中提到的人当作收款人。
