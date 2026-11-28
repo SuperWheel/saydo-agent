@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { adminPassword, api, entryPass, onAdminPasswordNeeded, onLoginLost } from './api'
 import { icon } from './icons'
@@ -57,6 +57,8 @@ const loggedIn = ref(false)
 const me = ref(null) // { id, display_name, phone_tail }
 const loginRequested = ref(false) // 打开绑定链接时还没登录：先登录，登录后自动绑定
 const loginNotice = ref('')
+// 线上（AUTH_MODE=session）的模型、企业微信、知识检索配置由服务器环境文件管理，设置页只读
+provide('serverManaged', computed(() => authMode.value === 'session'))
 const showLogin = computed(() => loginRequested.value || (authMode.value === 'session' && !loggedIn.value))
 let booted = false
 let convUserId = null // 当前对话属于哪个用户：换了账号就清空对话

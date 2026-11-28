@@ -99,6 +99,31 @@ test.describe('账号与链接', () => {
     await expect(sheet).toContainText('选择模型（二选一）')
   })
 
+  test('b4 线上（session 模式）的模型和企业微信页签只读：提示去服务器改，没有密钥输入框和保存按钮', async ({ page }) => {
+    await page.route('**/api/me', (route) => json(route, { user: USER, auth_mode: 'session' }))
+    let saves = 0
+    await page.route('**/admin/llm-config', (route) => {
+      if (route.request().method() === 'POST') { saves += 1; return json(route, { detail: 'should not save' }, 500) }
+      return route.continue()
+    })
+    await page.goto('/')
+    await passEntryFace(page)
+    await page.getByRole('button', { name: '设置' }).click()
+    const sheet = page.locator('.van-popup').filter({ has: page.getByRole('tab', { name: '账号' }) })
+    await sheet.getByRole('tab', { name: '模型' }).click()
+    await expect(sheet).toContainText('线上环境请在服务器上修改')
+    await expect(sheet).toContainText('/etc/saydo/saydo.env')
+    await expect(sheet.getByRole('button', { name: '保存并生效' })).toHaveCount(0)
+    await expect(sheet.getByPlaceholder(/API Key|沿用已填写的密钥/)).toHaveCount(0)
+    await expect(sheet.getByText('运营后台口令')).toHaveCount(0)
+    await expect(sheet.getByRole('button', { name: '测试连接' })).toBeVisible() // 测试连接不写配置，保留
+
+    await sheet.getByRole('tab', { name: '企业微信' }).click()
+    await expect(sheet).toContainText('WECOM_BOT_ID')
+    await expect(sheet.getByRole('button', { name: '保存并连接' })).toHaveCount(0)
+    expect(saves).toBe(0)
+  })
+
   test('b3 设了运营口令时：打开设置不要口令，切到「模型」才弹口令框，取消后留在「账号」', async ({ page }) => {
     await page.route('**/admin/llm-config', (route) => json(route, { detail: '需要运营后台口令' }, 401))
     await page.goto('/')
