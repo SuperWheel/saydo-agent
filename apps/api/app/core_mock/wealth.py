@@ -125,23 +125,23 @@ PRODUCT_MENTION = re.compile(r"WM\d{2,3}(?!\d)|" + "|".join(map(re.escape, sorte
 _EIGHT = Decimal("0.00000001")
 
 # 适合人群（REQ-0004 决定 3）：按产品类型和期限取固定模板，不由模型生成；出口处还要过 scrub。
-# 中括号是占位，等产品确认文案后替换，替换后重跑话术合规测试。
+# 文案 2026-11-28 由产品确认（原中括号占位去掉括号后沿用）；改文案后要重跑话术合规测试。
 def audience(kind: str, term_days: int) -> str:
     if kind == "现金管理类":
-        return "[随时要用、不想承担亏损的钱]"
+        return "随时要用、不想承担亏损的钱"
     if kind == "固定收益类":
         if term_days > 365:
-            return f"[{term_days} 天内用不到、希望净值波动小的钱]"
-        return "[三个月内用不到、希望净值波动小的钱]" if term_days <= 90 else "[一年内用不到、希望净值波动小的钱]"
+            return f"{term_days} 天内用不到、希望净值波动小的钱"
+        return "三个月内用不到、希望净值波动小的钱" if term_days <= 90 else "一年内用不到、希望净值波动小的钱"
     if kind == "固收增强类":
-        return "[封闭期内用不到、能接受小幅波动的钱]" if term_days else "[半年以上不用、能接受小幅波动的钱]"
+        return "封闭期内用不到、能接受小幅波动的钱" if term_days else "半年以上不用、能接受小幅波动的钱"
     if kind == "混合类":
         if term_days > 365:
-            return f"[{term_days} 天内用不到、能接受较大波动的钱]"
-        return "[一年以上不用、能接受较大波动的钱]"
+            return f"{term_days} 天内用不到、能接受较大波动的钱"
+        return "一年以上不用、能接受较大波动的钱"
     if kind == "权益类":
-        return "[三年以上不用、能承受较大亏损的钱]"
-    return "[请结合资金使用期限和风险承受能力判断]"
+        return "三年以上不用、能承受较大亏损的钱"
+    return "请结合资金使用期限和风险承受能力判断"
 
 
 
