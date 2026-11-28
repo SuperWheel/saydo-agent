@@ -313,7 +313,7 @@ def test_midnight_reservation_settles_on_actual_payment_day(client):
     enter(client)
     before_midnight = say(client, "给我妈转600")["cards"][0]
     clock.travel(timedelta(minutes=1))
-    second = say(client, "给我妈转500")["cards"][0]
+    second = say(client, "给我妹转500")["cards"][0]
     assert second["level"] == "RED" and second["today_after"] == "1,100.00"
     assert ROLLING not in second["reasons"]
     assert client.post(f"/api/actions/{second['action_id']}/cancel").json()["status"] == "cancelled"
@@ -414,7 +414,7 @@ def test_split_to_same_payee(client):
 
 
 def test_split_needs_same_payee(client):
-    say(client, "给我妈转400")
+    say(client, "给老婆转400")
     say(client, "给我妹转400")
     card = say(client, "给我妈转300")["cards"][0]
     assert card["level"] == "RED" and SPLIT not in card["reasons"]  # 累计规则照样升 🔴，但不算拆单

@@ -228,3 +228,21 @@ def test_verified_success_also_returns_invite(client):
     card = say(client, "给房东转100")["cards"][0]
     auth = confirm(client, card).json()["card"]
     assert pass_auth(client, auth)["extra_cards"][0]["mode"] == "invite"
+
+
+@pytest.mark.parametrize("phrase", ["给我妈转500", "改成500"])
+def test_unsigned_replacement_resumes_new_amount(unsigned, phrase):
+    first = say(unsigned, "给我妈转800")
+    old = first["cards"][0]["action_id"]
+    result = say(unsigned, phrase, first["session_id"])
+    agreement = result["cards"][0]
+    assert agreement["type"] == "payment_agreement" and agreement["action_id"]
+    assert agreement["action_id"] != old and agreement["void_action_ids"] == [old]
+    with new_session() as db:
+        prior = db.get(PendingAction, old)
+        assert (prior.status, prior.reserved_fen) == ("cancelled", 0)
+        assert db.get(PendingAction, agreement["action_id"]).reserved_fen == 50000
+    new = choose(unsigned, result)["cards"][0]
+    assert (new["type"], new["action_id"], new["amount"], new["level"]) == (
+        "confirm", agreement["action_id"], "500.00", "YELLOW")
+    assert confirm(unsigned, new).json()["status"] == "succeeded"
