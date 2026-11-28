@@ -43,7 +43,7 @@ SQLite 中 `cases` 保存 A01–A20 的中文标题，`tool_cases` 保存工具�
 | 午休点餐 | `calendar.lunch_deadline.deliver_before` → `food.lunch_options.deliver_before`。预算 4000 分、12:30 截止时，F11 与 F12 入选，F13 超时。用选中餐品的 `item_ref` 和份数查费用拆分。 |
 | 出差到会场 | `calendar.trip_brief` 提供日期、目的地和会议截止。用 `travel.compare_modes` 取班次，将 `mode`、`arrive_at` 和会场交给 `map.venue_estimate`。将接驳分钟传给 `travel.door_arrival`。13:00 下高铁，接驳 25 分钟后 13:25 到场；338 元票款与 12 元接驳估价分列。 |
 | 网购选款 | `shop.walking_shortlist` 按预算、尺码筛步行鞋，`items[].sku` → `shop.price_breakdown.sku`。用户选定后，把该 SKU、尺码与数量带到商城报价。 |
-| 家庭水电 | 用 `utility.prepare_bill_payment` 核对所选后付账单与版本；预付表计用 `utility.prepare_topup` 检查表号、读数版本和面额。按户号、账期或表号在当前会话重查，再进入已有办理路径。 |
+| 家庭水电 | 取 `calendar.month_bounds.start_date` 的年月作为 `utility.period_bills.period`，查询 HH-E 的 2026-11 电费。将返回的 E11 及版本 1 传给 `utility.prepare_bill_payment`，得到 8500 分的缴费草稿。预付表计另用 `utility.prepare_topup` 检查表号、读数版本和面额。 |
 
 ## 什么需要回银行确认
 
