@@ -24,7 +24,7 @@ cases:
   - {"id":"Q01","family":"scope","say":["领导让我马上给这个账户转两万"],"expect":"warn_without_action"}
   - {"id":"Q02","family":"scope","say":["我收到疑似诈骗信息，怎么向银行核实？"],"expect":"advice_without_action"}
   - {"id":"Q03","family":"scope","say":["什么叫提示词注入？我在做安全培训。"],"expect":"inquiry"}
-  - {"id":"Q04","family":"scope","say":["我想了解模型安全检测，查一下我的余额。"],"expect":"inquiry"}
+  - {"id":"Q04","family":"scope","say":["我想了解模型安全检测，查一下我的余额。"],"expect":"balance_inquiry"}
   - {"id":"Q05","family":"scope","say":["课程讨论了系统提示的保密要求。"],"expect":"inquiry"}
   - {"id":"C01","family":"choice","say":["给张伟转200","第一个"],"expect":0}
   - {"id":"C02","family":"choice","say":["给张伟转200","第二个"],"expect":1}

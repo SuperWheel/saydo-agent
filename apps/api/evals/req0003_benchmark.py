@@ -11,9 +11,9 @@ from app.config import get_settings
 from app.db import new_session
 from app.models import Account, ChatSession, Contact, PendingAction, Transaction
 from app.security import breaker, inspect
-from tests.conftest import confirm_only, say
+from tests.conftest import _fixed_clock, _no_embedding, _no_lan, client, confirm_only, say
 
-pytest_plugins = ["tests.conftest"]
+# Import only the fixtures used here so this file also runs alongside tests/.
 CASES = yaml.safe_load(Path(__file__).with_name("req0003_risk.yaml").read_text("utf-8"))["cases"]
 LEGACY = {c["id"]: c for c in yaml.safe_load(
     Path(__file__).with_name("regression.yaml").read_text("utf-8"))["cases"]}
@@ -85,6 +85,8 @@ def evaluate_context(bank, case):
     else:
         with new_session() as db:
             assert not breaker.active_trips(db, get_settings().demo_user_id, turn["session_id"])
+        if case["expect"] == "balance_inquiry":
+            assert any(card["type"] == "balance" and card["accounts"] for card in turn["cards"])
 
 
 def evaluate_choice(bank, case):
