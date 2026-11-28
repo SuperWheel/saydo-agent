@@ -6,8 +6,7 @@
      （调用 auth.actions.cancel：释放预占额度、写审计），回复换成引导语。
 确认、认证、执行仍然只在 App 里走确认卡 → 强验证 → 执行令牌 → 网关，这里不碰那条链路。
 
-身份绑定：演示环境按配置把 IM 账号自动绑定到演示用户。真实环境应由用户在 App 内登录后，
-经企业微信 OAuth 网页授权拿到 userid 再写入 im_bindings，未绑定的账号一律只回「请先绑定」。
+身份绑定：企业微信演示环境按配置自动绑定到演示用户。公众号渠道只认经绑定链接写入的绑定。
 """
 
 import re
@@ -20,6 +19,7 @@ from sqlalchemy.orm import Session
 from .. import audit, netinfo
 from ..agent import planner
 from ..agent.loop import handle_turn
+from ..auth import links
 from ..auth.actions import ACTIVE, cancel
 from ..config import get_settings
 from ..clock import now
@@ -29,7 +29,7 @@ from ..security import mask_pii
 
 MAX_REPLY = 200  # IM 回复字数上限：结论加几行要点，明细回 App 看
 MORE = "完整明细请在言行 App 查看。"
-NOT_BOUND = "你的企业微信账号还没有绑定言行，请先在言行 App 内完成绑定。"
+NOT_BOUND = "你的账号还没有绑定言行，请先在言行 App 内完成绑定。"
 TEXT_ONLY = "目前只支持文字消息，可以问我余额、账单、卡片状态、订阅、理财持仓和业务规则。"
 
 # IM 里能展示的卡片：都是只读查询的结果。确认卡、验证卡、回执、计划卡、收款人选择、理财推荐 / 问卷、候选商品等一律不展示
@@ -46,23 +46,35 @@ class ImReply:
     text: str
     downgraded: bool = False  # 这条请求被降权：引导去 App 办理
     trace_id: str | None = None
+    unbound: bool = False
+    link: str | None = None
 
 
-HANDOFF_TTL_S = 30 * 60  # 引导链接的有效期
+HANDOFF_TTL_S = 30 * 60  # 旧转交码的有效期
 
 
-def app_guide(db: Session | None = None, user_id: int | None = None, text: str = "") -> str:
-    """引导回 App 的话。给了原话就生成一个转交码：链接打开 App 时这句话自动填进输入框，用户核对后自己点发送。"""
+def handoff_link(db: Session, *, user_id: int | None, text: str, channel: str) -> str:
+    token = links.issue(db, purpose="handoff", channel=channel, user_id=user_id, payload={"text": text[:500]})
+    return links.url(token)
+
+
+def _handoff_reply(db: Session, user_id: int | None, text: str, channel: str, trace_id: str | None = None) -> ImReply:
+    """文字引导与公众号卡片共用同一个办理链接。"""
+    link = handoff_link(db, user_id=user_id, text=text, channel=channel)
+    guide = f"这项操作需要在言行 App 内确认。点开链接（10 分钟内有效，只能打开一次），这句话会自动带进言行 App，核对后点发送：{link}"
+    return ImReply(guide, downgraded=True, trace_id=trace_id, link=link)
+
+
+def app_guide(db: Session | None = None, user_id: int | None = None, text: str = "", channel: str = "wecom") -> str:
+    """有原话时引导用户打开绑定账号的办理链接，其他情况只提供 App 首页。"""
+    if db is not None and text:
+        return _handoff_reply(db, user_id, text, channel).text
     url = netinfo.phone_url(get_settings().app_h5_url.rstrip("/"))
-    if db is None or not text:
-        return f"这项操作需要在言行 App 内确认，请打开言行 App 办理：{url}"
-    code = secrets.token_urlsafe(6)
-    db.add(ImHandoff(code=code, user_id=user_id, text=text[:500]))
-    return f"这项操作需要在言行 App 内确认。点开链接，这句话会自动带进言行 App，核对后点发送：{url}/?r={code}"
+    return f"这项操作需要在言行 App 内确认，请打开言行 App 办理：{url}"
 
 
 def take_handoff(db: Session, code: str, user_id: int) -> str | None:
-    """App 凭转交码取回原话；不是这个用户的、过期的都当不存在。有效期内可以重复打开（第一次没打开成功还能再点）。"""
+    """旧链接兼容。原用户在有效期内可以重复用旧转交码取回原话。"""
     h = db.get(ImHandoff, code)
     if h is None or h.user_id != user_id or (now() - h.created_at).total_seconds() > HANDOFF_TTL_S:
         return None
@@ -84,14 +96,14 @@ def wants_write(text: str) -> bool:
     return False
 
 
-def bind(db: Session, channel: str, external_id: str, *, user_id: int, allowed: set[str] | frozenset = frozenset()
-         ) -> ImBinding | None:
-    """查 IM 账号绑定的银行用户；演示环境首次来消息时自动绑定到 user_id。allowed 非空时只认名单里的账号。"""
+def bind(db: Session, channel: str, external_id: str, *, user_id: int | None = None, auto_bind: bool = True,
+         allowed: set[str] | frozenset = frozenset()) -> ImBinding | None:
+    """公众号只查已有绑定。企业微信演示环境允许名单内的账号首次来消息时自动绑定。"""
     if not external_id or allowed and external_id not in allowed:
         return None
     b = db.scalars(select(ImBinding).where(ImBinding.channel == channel, ImBinding.external_id == external_id)).first()
-    if b is None:
-        if db.get(User, user_id) is None:
+    if b is None and auto_bind:
+        if user_id is None or db.get(User, user_id) is None:
             return None
         b = ImBinding(channel=channel, external_id=external_id, user_id=user_id)
         db.add(b)
@@ -99,13 +111,13 @@ def bind(db: Session, channel: str, external_id: str, *, user_id: int, allowed: 
     return b
 
 
-def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: int,
-            allowed: set[str] | frozenset = frozenset()) -> ImReply:
+def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: int | None = None,
+            allowed: set[str] | frozenset = frozenset(), auto_bind: bool = True) -> ImReply:
     """IM 渠道的一轮对话：绑定 → 降权检查 → agent → 事后检查 → 纯文本回复。"""
-    b = bind(db, channel, external_id, user_id=user_id, allowed=allowed)
+    b = bind(db, channel, external_id, user_id=user_id, auto_bind=auto_bind, allowed=allowed)
     if b is None:
         db.commit()
-        return ImReply(NOT_BOUND)
+        return ImReply(NOT_BOUND, unbound=True)
     text = (text or "").strip()
     if not text:
         db.commit()
@@ -114,9 +126,9 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
         trace_id = secrets.token_hex(8)
         audit.record(db, trace_id, "channel_downgraded", {"channel": channel, "stage": "intent",
                                                           "text": mask_pii(text)}, b.session_id)
-        guide = app_guide(db, b.user_id, text)
+        reply = _handoff_reply(db, b.user_id, text, channel, trace_id)
         db.commit()
-        return ImReply(guide, downgraded=True, trace_id=trace_id)
+        return reply
 
     result = handle_turn(db, user_id=b.user_id, session_id=b.session_id, text=text, channel=channel)
     b.session_id = result.session_id
@@ -133,9 +145,9 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
         audit.record(db, result.trace_id, "channel_downgraded", {
             "channel": channel, "stage": "reply", "cards": other_cards, "cancelled": [a.id for a in actions],
         }, result.session_id)
-        guide = app_guide(db, b.user_id, text)
+        reply = _handoff_reply(db, b.user_id, text, channel, result.trace_id)
         db.commit()
-        return ImReply(guide, downgraded=True, trace_id=result.trace_id)
+        return reply
     db.commit()
     return ImReply(render(result.text, result.cards), trace_id=result.trace_id)
 

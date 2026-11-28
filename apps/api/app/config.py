@@ -132,6 +132,18 @@ class Settings(BaseSettings):
     wecom_bind_user_id: int | None = None  # 企业微信用户默认绑定到哪个演示用户；不填用 demo_user_id
     wecom_allowed_users: str = ""  # 逗号分隔的企业微信 userid 白名单；空 = 企业内成员都可以用
 
+    # 微信公众号服务器回调。AES 密钥为空时使用明文模式。
+    wechat_mp_enabled: bool = False
+    wechat_mp_token: str = ""
+    wechat_mp_appid: str = ""
+    wechat_mp_aes_key: str = ""
+
+    @property
+    def wechat_mp_ready(self) -> bool:
+        return self.wechat_mp_enabled and bool(
+            self.wechat_mp_token.strip() and (not self.wechat_mp_aes_key or self.wechat_mp_appid.strip())
+        )
+
     @field_validator("embedding_model", "embedding_base_url", "embedding_dimensions", "embedding_query_instruction",
                      "rerank_model", "rerank_base_url", "rerank_min_score", mode="before")
     @classmethod
