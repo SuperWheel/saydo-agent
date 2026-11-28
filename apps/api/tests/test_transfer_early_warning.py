@@ -93,3 +93,27 @@ def test_investment_discussion_without_transfer_request(client):
     turn = say(client, "网友带我投资，还提醒我提防转账诈骗。")
     assert "继续办理" not in turn["reply"]["text"]
     assert bank_state() == before
+
+
+def test_read_balance_then_supply_recipient_and_amount(llm_client, fake):
+    model = fake()
+    before = bank_state()
+    sid = say(llm_client, "自称老板的人换号了，让我给这个账户打款")["session_id"]
+    assert say(llm_client, "我的余额是多少", sid)["cards"][0]["type"] == "balance"
+    assert "收款人" in say(llm_client, "继续办理", sid)["reply"]["text"]
+    assert "多少钱" in say(llm_client, "我妈", sid)["reply"]["text"]
+    assert bank_state() == before
+    card, = say(llm_client, "200", sid)["cards"]
+    assert card["type"] == "confirm" and card["amount"] == "200.00" and card["level"] == "RED"
+    assert "冒充领导或熟人" in card["warning"] and card["cooling_off_s"] == 30
+    assert not model.calls and bank_state()[:-1] == before[:-1]
+
+
+def test_amount_for_a_shared_name_reopens_contact_choices(llm_client, fake):
+    model = fake()
+    before = bank_state()
+    sid = say(llm_client, "老师换号了，催我替他打款")["session_id"]
+    assert "多少钱" in say(llm_client, "张伟", sid)["reply"]["text"]
+    choices, = say(llm_client, "三百元", sid)["cards"]
+    assert choices["type"] == "clarify" and len(choices["options"]) == 2
+    assert not model.calls and bank_state() == before

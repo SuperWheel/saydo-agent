@@ -32,15 +32,29 @@ def _notice(text: str) -> ToolResult:
 def handle(ctx: ToolContext, text: str) -> ToolResult | None:
     state = dict(ctx.session.state or {})
     question = state.get("pending_question") or {}
-    pending = question.get("kind") == _KIND
+    awaiting_amount = question.get("kind") == "amount" and question.get("after_fraud_warning")
+    pending = question.get("kind") == _KIND or awaiting_amount
     warnings = [_WARNINGS[hit] for hit in fraud.scan([text]).hits if hit in _WARNINGS]
     if not pending and not warnings:
         return None
 
+    # 查询独立作答，保留同一笔预警已经核实的字段，用户仍可继续补全。
+    last_clause = re.split(r"[，,。；;！？!?\n]+", text.strip().rstrip("。！？!?"))[-1].strip()
+    if _READ_REQUEST.match(last_clause) or (pending and not warnings):
+        query = rule_intent(last_clause)
+        if query.intent == "balance":
+            return get_balance(ctx)
+        if query.intent.startswith("bill_"):
+            return bill_query(ctx, query.intent, last_clause)
+
     if pending:
         phrase = text.strip().rstrip("。！？!?")
         if phrase in _CONTINUE:
-            return _notice("请告诉我收款人的称呼或完整手机号。")
+            return _notice("要转多少钱？" if awaiting_amount else "请告诉我收款人的称呼或完整手机号。")
+        if awaiting_amount and (amount := parse_amount(phrase)) is not None:
+            ids = question.get("contact_ids", [])
+            return propose(ctx, contact_id=ids[0] if len(ids) == 1 else None,
+                           payee_hint=question.get("phone") or question.get("payee_hint", ""), amount_fen=amount)
         state.pop("pending_question")
         ctx.session.state = state
         if phrase in _CANCEL:
@@ -55,17 +69,15 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
             phones = phones_in(hint)
             if exact or (phones and re.sub(r"[\s-]", "", hint) in phones):
                 result = propose(ctx, payee_hint=hint, amount_fen=question.get("amount_fen"))
-                return _notice("要转多少钱？") if result.data["status"] == "need_amount" else result
+                if result.data["status"] == "need_amount":
+                    state = dict(ctx.session.state)
+                    followup = {**state["pending_question"], "after_fraud_warning": True}
+                    if len(followup.get("contact_ids", [])) > 1 and not followup.get("phone"):
+                        followup["payee_hint"] = hint
+                    ctx.session.state = {**state, "pending_question": followup}
+                    return _notice("要转多少钱？")
+                return result
             return None
-
-    # 引述对方的转款要求后，用户本轮可能只想查自己的余额或流水。
-    last_clause = re.split(r"[，,。；;！？!?\n]+", text.strip().rstrip("。！？!?"))[-1].strip()
-    if _READ_REQUEST.match(last_clause):
-        query = rule_intent(last_clause)
-        if query.intent == "balance":
-            return get_balance(ctx)
-        if query.intent.startswith("bill_"):
-            return bill_query(ctx, query.intent, last_clause)
 
     # 只有绑定在收款位置的号码才可用于提议。来电号码可能属于发送指令的人。
     phones = phones_in(text)
