@@ -4,6 +4,7 @@
 // 先重读 D08 分流，电表正常且面额还在才按当前余额重新报价。
 // 每次请求带一个令牌：切表、切面额、关弹层都会让旧请求作废，迟到的响应不改界面。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { leftMs, stamp } from '../../../scenes/ttl'
 import { isDisconnected, utilityApi } from '../../../scenes/utilityApi'
 import { hm, mmddhm, yuan } from '../../../scenes/utilityFormat'
 
@@ -49,7 +50,7 @@ onBeforeUnmount(() => clearInterval(timer))
 // 报价在屏幕上过期：自动重读重报
 function tick() {
   const q = quote.value
-  if (q && !quoting.value && !pushedNow.value && Date.now() >= Date.parse(q.expires_at)) refresh()
+  if (q && !quoting.value && !pushedNow.value && leftMs(q) <= 0) refresh()
 }
 
 const canTopup = computed(() => props.meter.status === 'active')
@@ -77,7 +78,7 @@ async function requote(meter = props.meter, retried = false) {
   pushedNow.value = false
   try {
     const q = await utilityApi.topupQuote({ meter_ref: ref0, version: meter.version, denom_fen: d })
-    if (live()) quote.value = q
+    if (live()) quote.value = stamp(q)
   } catch (e) {
     if (!live()) return
     if (isDisconnected(e)) return emit('disconnected')
@@ -137,7 +138,7 @@ const used = computed(() => pushedNow.value || (quote.value && pushed.has(quote.
 function confirm() {
   const q = quote.value
   if (!q || used.value || quoting.value) return
-  if (Date.now() >= Date.parse(q.expires_at)) return refresh()
+  if (leftMs(q) <= 0) return refresh()
   pushed.add(q.quote_ref)
   pushedNow.value = true
   emit('checkout', {

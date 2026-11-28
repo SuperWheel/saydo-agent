@@ -70,7 +70,7 @@ async function allow() {
     const r = await disclose(body)
     if (g !== gen) return
     emit('update:show', false)
-    emit('done', { grant_ref: r.grant_ref, expires_at: r.expires_at, subject_ref: body.subject_ref, recipient: body.recipient })
+    emit('done', { grant_ref: r.grant_ref, expires_at: r.expires_at, expires_in_s: r.expires_in_s, subject_ref: body.subject_ref, recipient: body.recipient })
   } catch (e) {
     if (g === gen) showToast(e.message)
   } finally {

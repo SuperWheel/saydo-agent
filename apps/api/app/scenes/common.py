@@ -28,6 +28,18 @@ def iso(value=None):
     return (value or clock.now()).replace(tzinfo=clock.TZ).isoformat()
 
 
+def with_ttl(data):
+    """补上剩余秒数 expires_in_s：演示时钟和浏览器日期不同，前端按它倒计时（同确认卡）。
+
+    按 expires_at 现算，只回给调用方，不存库，幂等重放时也是当下的剩余时间。"""
+    if not data.get("expires_at"):
+        return data
+    deadline = datetime.fromisoformat(data["expires_at"])
+    if deadline.tzinfo:
+        deadline = deadline.astimezone(clock.TZ).replace(tzinfo=None)
+    return {**data, "expires_in_s": max(0, int((deadline - clock.now()).total_seconds()))}
+
+
 def fail(status, code, message, **extra):
     detail = {"code": code, "message": message, "recoverable": status == 409}
     raise HTTPException(status, detail | extra)
@@ -115,7 +127,7 @@ def issue_quote(db, uid, module, operation, details, ttl_minutes=10):
             "operation": operation, "version": 1, "expires_at": iso(expires)}
     db.add(Quote(id=key, user_id=uid, expires=expires, data=data))
     db.flush()
-    return data
+    return with_ttl(data)
 
 
 def load_quote(db, uid, ref, version=None, operation=None):

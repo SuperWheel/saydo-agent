@@ -2,10 +2,9 @@
 // 从聊天自然语言入口出发，外卖、网购、水电各走一条主路径，到看见真实候选和报价、推出付款卡为止。
 // 付款卡现在是 _pending5 的临时垫片（5 号包没合进来），这里不点「生成确认卡」。
 //
-// 时钟：playwright.config 给后端设了 DEMO_DATE=2026-10-30（日期挪到这天，时分秒照真实时间走）。场景报价只给绝对的
-// expires_at（按后端演示时钟），前端拿本机时间倒计时，两边日期不同时报价一出来就是「已过期」，走不到付款卡。
-// 主路径用例先把浏览器时钟对齐到后端演示日期（相当于不设 DEMO_DATE 的部署）；不对齐时的问题由最后一条 test.fail 记录，
-// 后端在报价里补上剩余秒数（同确认卡的 expires_in_s）、前端改按它倒计时后，那条会变成意外通过，届时删掉。
+// 时钟：playwright.config 给后端设了 DEMO_DATE=2026-10-30（日期挪到这天，时分秒照真实时间走），浏览器用真实日期。
+// 报价和资料许可带剩余秒数 expires_in_s，前端按它倒计时，所以外卖、网购不对齐浏览器时钟也能走到付款卡。
+// 水电入口账期按浏览器日期算上个月（后端出账按演示日期），这条仍先把浏览器时钟对齐到演示日期。
 import { cards, expect, passEntryFace, say, test } from './helpers.js'
 
 const DEMO_DATE = '2026-10-30' // 和 playwright.config 的 webServer DEMO_DATE 一致
@@ -19,9 +18,9 @@ const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String
 // 后端演示时钟的「现在」：日期换成 DEMO_DATE，北京时间的时分秒不变
 const demoNow = () => new Date(`${DEMO_DATE}T${new Date(Date.now() + 8 * 3600_000).toISOString().slice(11, 23)}+08:00`)
 
-test.use({ enter: false }) // 先对齐时钟再过人脸页
+test.use({ enter: false }) // 水电用例要先对齐时钟再过人脸页
 
-async function open(page, { alignClock = true } = {}) {
+async function open(page, { alignClock = false } = {}) {
   if (alignClock) await page.clock.install({ time: demoNow() })
   await page.reload()
   await passEntryFace(page)
@@ -117,7 +116,7 @@ test.describe('REQ-0007 联调（真实后端）', () => {
   })
 
   test('水电：一句话出家庭水电卡 → 真实账单、电表和规则 → 缴一笔推付款卡 → 电表 ¥30 报价推付款卡', async ({ page }) => {
-    await open(page)
+    await open(page, { alignClock: true })
     await say(page, '帮我处理家里的水电')
 
     const card = cards(page, 'utility-card').last()
@@ -162,20 +161,5 @@ test.describe('REQ-0007 联调（真实后端）', () => {
     const checkout = cards(page, 'scene-checkout-card').last()
     await expect(checkout).toContainText('电表充值')
     await expect(checkout).toContainText('¥30')
-  })
-
-  // 已知问题（后端）：报价只有按演示时钟算的 expires_at。浏览器日期和 DEMO_DATE 不同时，前端倒计时一开始就是 0，
-  // 报价显示「已过期」，没有「去确认」。修好后这条会意外通过，届时删掉。
-  test('已知问题：浏览器日期与后端演示日期不同，外卖报价一出来就显示已过期', async ({ page }) => {
-    test.fail()
-    const deadline = lunchDeadline()
-    await open(page, { alignClock: false })
-    await say(page, `帮我点午餐外卖，预算40元，最晚${hhmm(deadline)}送达`)
-    const card = cards(page, 'food-scene-card').last()
-    await card.getByRole('button', { name: /^鸡肉饭，含配送费 36 元/ }).click()
-    await card.getByTestId('food-pick').getByRole('button', { name: '核对价格' }).click()
-    await page.getByTestId('address-sheet').filter({ visible: true }).getByRole('button', { name: '允许分享并核价' }).click()
-    await expect(card.getByTestId('food-quote')).toContainText('¥36')
-    await expect(card.getByRole('button', { name: '去确认' })).toBeVisible({ timeout: 5000 })
   })
 })

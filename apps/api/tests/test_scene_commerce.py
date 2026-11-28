@@ -53,6 +53,8 @@ def _grant(client, module, item_ref, allow=True):
         "recipient": module, "purpose": "delivery", "fields": ["address"], "subject_ref": address,
         "context_ref": item_ref, "allow": allow, "request_id": uuid4().hex,
     }))
+    if allow:  # 许可 30 分钟，前端按剩余秒数判断是否还能复用
+        assert 0 < result["expires_in_s"] <= 1800
     return address, result.get("grant_ref")
 
 
@@ -236,6 +238,8 @@ def test_shop_sold_out_changed_and_expired_quotes_require_a_new_quote(client, mo
     unavailable = _shop_quote(client, "S303", "42", address, grant)
     assert unavailable.status_code == 409 and unavailable.json()["detail"]["code"] == "OUT_OF_STOCK"
     quote = _payload(_shop_quote(client, "S303", "39", address, grant))
+    # 剩余秒数按演示时钟算，前端靠它倒计时，不受浏览器日期影响
+    assert 0 < quote["expires_in_s"] <= shops.QUOTE_TTL.total_seconds()
     item = next(item for item in shops.CATALOG if item.sku == "S303")
     with monkeypatch.context() as m:
         m.setattr(shops, "CATALOG", [replace(item, price_fen=27900) if entry is item else entry for entry in shops.CATALOG])

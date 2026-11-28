@@ -12,7 +12,7 @@ from ..db import get_db
 from ..models import User
 from ..routes import current_user_id, require_entry
 from . import banking, calendar
-from .common import (MODULES, Disclosure, SceneOrder, connection, fail, get_order, iso, lock_user,
+from .common import (MODULES, Disclosure, SceneOrder, connection, fail, get_order, iso, lock_user, with_ttl,
                      previous_request, ref, remember, require_module)
 
 router = APIRouter(dependencies=[Depends(require_entry)])
@@ -123,7 +123,7 @@ def disclose(body: Permission, db: DB, uid: UID):
     payload = body.model_dump()
     previous = previous_request(db, uid, "disclose", body.request_id, payload)
     if previous:
-        return previous
+        return with_ttl(previous)
     module_version = require_module(db, uid, body.recipient)
     kind, purpose, field = ("passenger", "ticketing", "identity") if body.recipient == "travel" else ("address", "delivery", "address")
     if body.subject_ref not in {r["ref"] for r in profiles(db, uid, kind)}:
@@ -147,7 +147,7 @@ def disclose(body: Permission, db: DB, uid: UID):
         result = {"status": "allowed", "grant_ref": record.id, "expires_at": iso(expires), **data}
     remember(db, uid, "disclose", body.request_id, payload, result)
     db.commit()
-    return result
+    return with_ttl(result)
 
 
 @router.get("/api/scene/orders")

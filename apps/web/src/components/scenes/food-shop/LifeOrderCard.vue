@@ -2,6 +2,7 @@
 // 生活订单卡 life_order（设计规范 §6.6–§6.7）：按 H12 读原单，银行状态和商户状态分两行写；
 // 「取消订单」「申请退货」先读 D21 估算，提交时推公共付款卡 scene_checkout（退回原来源）。
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { leftMs, stamp as stampTtl } from '../../../scenes/ttl'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
 import { order as fetchOrder } from './_pending5/scene'
@@ -74,7 +75,7 @@ async function askEstimate() {
   if (busy.value) return
   busy.value = 'estimate'
   try {
-    est.value = await foodShopApi.cancelQuote(props.card.order_id)
+    est.value = stampTtl(await foodShopApi.cancelQuote(props.card.order_id))
     lastSource.value = est.value.original_source ?? lastSource.value
     now.value = Date.now()
     clearInterval(estTimer)
@@ -85,7 +86,7 @@ async function askEstimate() {
     busy.value = ''
   }
 }
-const estExpired = computed(() => !!est.value?.expires_at && Date.parse(est.value.expires_at) <= now.value)
+const estExpired = computed(() => !!est.value && leftMs(est.value, now.value) <= 0)
 const estLead = computed(() => {
   if (!est.value) return ''
   if (isFood.value) return est.value.cancellable ? '餐厅还没开始制作，可以取消。' : '餐厅已开始制作，这一单不能取消。'

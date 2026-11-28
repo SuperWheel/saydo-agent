@@ -2,6 +2,7 @@
 // 网购场景卡 shop_scene（设计规范 §6.5）：从商城候选到本单报价。组件自己调 D04、D05；
 // 浏览候选、选尺码都不请求地址许可，核价前才弹「分享收货地址」，接收方是该商品的商户。
 import { computed, inject, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { deadlineOf, leftMs, stamp } from '../../../scenes/ttl'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
 import AddressSheet from './AddressSheet.vue'
@@ -80,7 +81,7 @@ function toggle(it) {
 // 缓存的许可过期就作废，重新弹层
 function validGrant(recipient) {
   const g = grants.get(recipient)
-  if (g?.expires_at && Date.parse(g.expires_at) <= Date.now()) { grants.delete(recipient); return null }
+  if (g && leftMs(g) <= 0) { grants.delete(recipient); return null }
   return g || null
 }
 function checkPrice() {
@@ -91,7 +92,7 @@ function checkPrice() {
   afterGrant = (res) => {
     if (!alive || openSku.value !== it.sku) return
     if (res.withheld) { withheld.value = true; return }
-    const grant = { grant_ref: res.grant_ref, address_ref: res.subject_ref, expires_at: res.expires_at }
+    const grant = { grant_ref: res.grant_ref, address_ref: res.subject_ref, deadline_ms: deadlineOf(res) }
     grants.set(it.sku, grant)
     doQuote(grant)
   }
@@ -115,7 +116,7 @@ async function doQuote(grant) {
     const q = await foodShopApi.shopQuote({ sku: sel.sku, size: sz, quantity: sel.qty, address_ref: grant.address_ref, grant_ref: sel.grant_ref })
     if (!alive || seq !== quoteSeq) return
     quoteSel.value = sel
-    quote.value = q
+    quote.value = stamp(q)
     tick()
     clearInterval(timer)
     timer = setInterval(tick, 1000)
@@ -140,7 +141,7 @@ async function doQuote(grant) {
   }
 }
 function tick() {
-  left.value = quote.value ? Math.max(0, Math.round((Date.parse(quote.value.expires_at) - Date.now()) / 1000)) : 0
+  left.value = quote.value ? Math.max(0, Math.round(leftMs(quote.value) / 1000)) : 0
   if (quote.value && left.value <= 0) clearInterval(timer)
 }
 function requote() { const g = validGrant(opened.value?.sku); if (g) doQuote(g); else checkPrice() }
