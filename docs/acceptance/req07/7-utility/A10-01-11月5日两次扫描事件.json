@@ -1,0 +1,83 @@
+{
+  "entry": {
+    "accounts": [
+      {
+        "household_ref": "HH-W",
+        "institution_ref": "water",
+        "masked_label": "家庭水费 · 尾号11",
+        "billing_type": "postpaid"
+      },
+      {
+        "household_ref": "HH-E",
+        "institution_ref": "electric",
+        "masked_label": "家庭电费 · 尾号11",
+        "billing_type": "postpaid"
+      },
+      {
+        "household_ref": "HH-P",
+        "institution_ref": "electric",
+        "masked_label": "家庭预付电表 · 尾号06",
+        "billing_type": "prepaid",
+        "meter_ref": "M06"
+      }
+    ],
+    "current_period": "2026-10"
+  },
+  "scan1": {
+    "now": "2026-11-05T09:00:00",
+    "events": [
+      {
+        "rule_id": "UR-e5e5ed2404324f05a46e48945a16cbac",
+        "event_key": "utility.bill:W11",
+        "domain": "utility",
+        "session_id": null,
+        "cards": [
+          {
+            "type": "notice",
+            "level": "info",
+            "text": "2026-11 账单待核对"
+          }
+        ],
+        "type": "utility.bill",
+        "bill_ref": "W11",
+        "household_ref": "HH-W",
+        "version": 1,
+        "period": "2026-11",
+        "due_at": "2026-11-25T23:59:00+08:00",
+        "due_fen": 4200,
+        "status": "unpaid",
+        "auto_debit_state": "none",
+        "order_id": null,
+        "text": "2026-11 账单待核对"
+      },
+      {
+        "rule_id": "UR-e5e5ed2404324f05a46e48945a16cbac",
+        "event_key": "utility.bill:E11",
+        "domain": "utility",
+        "session_id": null,
+        "cards": [
+          {
+            "type": "notice",
+            "level": "info",
+            "text": "2026-11 账单待核对"
+          }
+        ],
+        "type": "utility.bill",
+        "bill_ref": "E11",
+        "household_ref": "HH-E",
+        "version": 1,
+        "period": "2026-11",
+        "due_at": "2026-11-25T23:59:00+08:00",
+        "due_fen": 8500,
+        "status": "unpaid",
+        "auto_debit_state": "none",
+        "order_id": null,
+        "text": "2026-11 账单待核对"
+      }
+    ]
+  },
+  "scan2": {
+    "now": "2026-11-05T09:00:00",
+    "events": []
+  }
+}

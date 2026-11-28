@@ -662,6 +662,8 @@ def plan_sync(body: PlanSyncIn, db: Session = Depends(get_db), user_id: int = De
     # 重置后传来的旧会话沿用空结果，不消耗新会话的提醒。
     if body.session_id is None or db.get(ChatSession, body.session_id) is not None:
         out["reminders"] = plan_reminders(db, user_id)
+    else:
+        out["reminders"] = []
     db.commit()
     return out
 

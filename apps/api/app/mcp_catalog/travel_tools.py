@@ -2,28 +2,21 @@
 
 from datetime import date as Date, datetime, timedelta, timezone
 from hashlib import sha256
+from itertools import permutations
 
+from .. import clock
+from ..travel_schedule import (
+    CITIES, LEGACY_SERVICES, LEGACY_VARIANTS, city_name, hub, legacy_route, legacy_service, scheduled_services,
+)
 from .ticket_catalogue import Registry
 
 TZ = timezone(timedelta(hours=8))
 DAY = "2026-12-01"
 NOW = "2026-11-28T09:00:00+08:00"
 TRIP = "trip_catalog_demo"
-VARIANTS = (
-    "standard",
-    "later",
-    "unreleased",
-    "standby",
-    "no_waitlist",
-    "presale",
-    "paid_standby",
-    "standby_timeout",
-    "pending_issue",
-)
-SERVICES = {
-    "rail": ("G73", "二等座", 33800, "10:00", "13:00", 25, 1200, "站"),
-    "air": ("MU51", "经济舱", 32000, "11:00", "13:10", 60, 4500, "机场"),
-}
+VARIANTS = LEGACY_VARIANTS
+SERVICES = LEGACY_SERVICES
+ORIGIN, DESTINATION = "上海", "杭州会场"
 
 
 def instant(value):
@@ -56,8 +49,8 @@ def on_day(day, deadline):
     return stamp(result)
 
 
-def itinerary(date=DAY, from_place="上海", destination="杭州会场"):
-    if not from_place.strip() or not destination.strip() or from_place == destination:
+def itinerary(date=DAY, from_place=ORIGIN, destination=DESTINATION):
+    if not from_place.strip() or not destination.strip() or city_name(from_place) == city_name(destination):
         raise ValueError("请填写不同的出发地和目的地")
     Date.fromisoformat(date)
     return {"from_place": from_place, "destination": destination, "date": date}
@@ -66,12 +59,19 @@ def itinerary(date=DAY, from_place="上海", destination="杭州会场"):
 def offer(mode="rail", variant="standard", date=DAY, as_of=NOW, *, mapped=False):
     if mode not in SERVICES or variant not in VARIANTS:
         raise ValueError("没有匹配的班次")
-    train, cabin, fare, depart, arrive, minutes, transfer, suffix = SERVICES[mode]
-    index = VARIANTS.index(variant)
-    offset = 20 if variant == "later" else index
-    departure = at(date, depart) + timedelta(minutes=offset)
-    arrival = at(date, arrive) + timedelta(minutes=offset)
-    created, now = instant(NOW), instant(as_of)
+    service = legacy_service(mode, variant, ORIGIN, DESTINATION)
+    return _offer_row(service, date, instant(as_of), ORIGIN, DESTINATION, mapped, legacy=True)
+
+
+def _offer_ref(date, origin, destination, mode, identity):
+    source = "|".join([TRIP, date, origin, destination, mode, identity])
+    return "offer_" + sha256(source.encode()).hexdigest()[:24]
+
+
+def _offer_row(service, date, now, origin, destination, mapped=False, *, legacy=False):
+    mode, fare, variant = service.mode, service.base_fen, service.variant
+    departure, arrival = (moment.replace(tzinfo=TZ) for moment in service.times(Date.fromisoformat(date)))
+    created = instant(NOW)
     opens = created + timedelta(hours=2 if variant in {"standby", "paid_standby"} else 1)
     state = "available"
     if now >= departure:
@@ -80,18 +80,16 @@ def offer(mode="rail", variant="standard", date=DAY, as_of=NOW, *, mapped=False)
         state = "not_on_sale"
     elif variant in {"no_waitlist", "standby_timeout"} or (variant in {"standby", "paid_standby"} and now < opens):
         state = "sold_out"
-    ref = sha256("|".join([TRIP, date, "上海", "杭州会场", mode, variant]).encode()).hexdigest()[:24]
-    fare += 2000 if variant == "later" else 0
     result = {
-        "offer_ref": "offer_" + ref,
+        "offer_ref": _offer_ref(date, origin, destination, mode, variant if legacy else service.service_no),
         "class_ref": mode + ".standard",
         "mode": mode,
         "variant": variant,
-        "service_no": train + f"{index + 1:02d}",
-        "class_label": cabin,
+        "service_no": service.service_no,
+        "class_label": service.class_label,
         "provider_ref": "travel." + mode,
-        "departure_station": "上海" + suffix,
-        "arrival_station": "杭州会场" + suffix,
+        "departure_station": service.departure_station,
+        "arrival_station": service.arrival_station,
         "depart_at": stamp(departure),
         "arrive_at": stamp(arrival),
         "base_fen": fare,
@@ -102,6 +100,7 @@ def offer(mode="rail", variant="standard", date=DAY, as_of=NOW, *, mapped=False)
     }
 
     if mapped:
+        minutes, transfer = SERVICES[mode][-2:] if legacy else hub(mode, destination)[1:]
         result.update(
             transfer_minutes=minutes,
             transfer_fen=transfer,
@@ -115,10 +114,29 @@ def board(date=DAY, as_of=NOW):
     return [offer(mode, variant, date, as_of) for mode in SERVICES for variant in VARIANTS]
 
 
-def lookup(offer_ref, date=DAY, as_of=NOW):
-    for row in board(date, as_of):
+def search_board(date=None, as_of=None, from_place=None, destination=None):
+    now = instant(as_of) if as_of else clock.now().replace(tzinfo=TZ)
+    date = date or now.date().isoformat()
+    if from_place is None and destination is None:
+        return board(date, stamp(now))
+    origin, destination = city_name(from_place or ORIGIN), city_name(destination or DESTINATION)
+    services = scheduled_services(Date.fromisoformat(date), origin, destination)
+    if not services:
+        raise ValueError("起终点须为不同城市。支持的城市为" + "、".join(CITIES))
+    rows = board(date, stamp(now)) if legacy_route(origin, destination) else []
+    return rows + [_offer_row(service, date, now, origin, destination) for service in services]
+
+
+def lookup(offer_ref, date=DAY, as_of=None):
+    for row in board(date, as_of or NOW):
         if row["offer_ref"] == offer_ref:
             return row
+    day = Date.fromisoformat(date)
+    for origin, destination in permutations(CITIES, 2):
+        for service in scheduled_services(day, origin, destination):
+            if _offer_ref(date, origin, destination, service.mode, service.service_no) == offer_ref:
+                now = instant(as_of) if as_of else clock.now().replace(tzinfo=TZ)
+                return _offer_row(service, date, now, origin, destination)
     raise ValueError("此日期及行程没有该班次引用，请重新查班次")
 
 
@@ -128,22 +146,29 @@ def best(rows, key):
     return min(rows, key=lambda row: row[key])
 
 
-def compare_modes(budget_fen, arrive_by, date, map_connected=True):
+def compare_modes(budget_fen, arrive_by, date, map_connected=True, *, from_place=None, destination=None, as_of=None):
     deadline = on_day(date, arrive_by)
-    options = []
-    for mode in SERVICES:
-        row = offer(mode, date=date, mapped=map_connected)
+    if from_place is None and destination is None:
+        options = [offer(mode, date=date, as_of=as_of or NOW, mapped=map_connected) for mode in SERVICES]
+    else:
+        destination = city_name(destination or DESTINATION)
+        options = [row for row in search_board(date, as_of, from_place or ORIGIN, destination)
+                   if row["variant"] == "standard" or row["variant"].startswith("scheduled.")]
+        if map_connected:
+            for row in options:
+                _, minutes, transfer = hub(row["mode"], destination)
+                row.update(transfer_minutes=minutes, transfer_fen=transfer,
+                           door_arrival=plus(row["arrive_at"], minutes), estimated_total_fen=row["base_fen"] + transfer)
+    for row in options:
         if not map_connected:
             row["fare_within_budget"] = row["base_fen"] <= budget_fen
-            options.append(row)
             continue
         row.update(on_time=row["door_arrival"] <= deadline, within_budget=row["estimated_total_fen"] <= budget_fen)
         row["eligible"] = row["on_time"] and row["within_budget"] and row["sale_state"] == "available"
-        options.append(row)
     return options
 
 
-def request(intent, offer_ref, date, passenger_ref, grant_ref, as_of=NOW):
+def request(intent, offer_ref, date, passenger_ref, grant_ref, as_of=None):
     row = lookup(offer_ref, date, as_of)
     if passenger_ref != "passenger-self-demo" or grant_ref != "grant-ticketing-demo":
         raise ValueError("演示仅支持已选本人的示例许可；场景中须重新核验本人披露授权")
@@ -458,10 +483,12 @@ add(
     "search_board",
     "查指定日期铁航全部班次",
     "列出当天高铁和航班的所有候选。",
-    "date as_of",
+    "date as_of from_place destination",
     "options",
-    "各班次含 offer_ref、class_ref、mode、票面、站点和状态。",
-    board,
+    "提供起终点可查询七天滚动班次；省略起终点时重放上海至杭州的固定样例。",
+    search_board,
+    examples={"date": DAY, "as_of": NOW},
+    optional=("date", "as_of", "from_place", "destination"),
 )
 add(
     "offer_detail",
@@ -565,10 +592,11 @@ add(
     "compare_modes",
     "按预算与到会截止比较高铁和飞机",
     "380元以内下午两点前到会场，火车和飞机怎么选？",
-    "budget_fen arrive_by date map_connected",
+    "budget_fen arrive_by date map_connected from_place destination as_of",
     "options",
-    "返回两种标准班次及票价；地图可用时增加接驳、门到门费用与达标判断。",
+    "提供起终点可比较当地班次；地图可用时增加接驳、门到门费用与达标判断。",
     compare_modes,
+    optional=("from_place", "destination", "as_of"),
 )
 add(
     "door_total",

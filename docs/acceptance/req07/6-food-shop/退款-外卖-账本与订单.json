@@ -1,0 +1,177 @@
+{
+  "case": "外卖原路退款",
+  "steps": [
+    {
+      "step": "初始余额",
+      "balances": {
+        "Ⅰ类借记卡·6688": 2865032
+      }
+    },
+    {
+      "step": "付款后",
+      "balances": {
+        "Ⅰ类借记卡·6688": 2861432
+      },
+      "order": {
+        "order_id": "O-21d997ccbd904de989f49d44919b430a",
+        "domain": "food",
+        "operation": "food.buy",
+        "summary": "鸡肉饭",
+        "trip_id": null,
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 3600,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103000484143415058",
+        "provider_state": "accepted",
+        "created_at": "2026-10-30T00:48:41+08:00",
+        "as_of": "2026-10-30T00:48:41+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "food:O-21d997ccbd904de989f49d44919b430a",
+        "fulfillment_steps": [
+          {
+            "state": "preparing",
+            "at": "2026-10-30T12:08:00+08:00"
+          },
+          {
+            "state": "delivering",
+            "at": "2026-10-30T12:15:00+08:00"
+          },
+          {
+            "state": "delivered",
+            "at": "2026-10-30T12:26:00+08:00"
+          }
+        ],
+        "item": {
+          "item_ref": "F11",
+          "item_name": "鸡肉饭",
+          "spec": "standard",
+          "quantity": 1,
+          "delivery_window": {
+            "start_at": "2026-10-30T12:20:00+08:00",
+            "end_at": "2026-10-30T12:26:00+08:00"
+          }
+        }
+      }
+    },
+    {
+      "step": "浏览器入口核对",
+      "order_sheet_cancel_buttons": 0,
+      "life_order_cards_from_chat": 0
+    },
+    {
+      "step": "退款确认后、刷新前",
+      "balances": {
+        "Ⅰ类借记卡·6688": 2861432
+      }
+    },
+    {
+      "step": "刷新后（H12 对账入账）",
+      "balances": {
+        "Ⅰ类借记卡·6688": 2865032
+      },
+      "parent": {
+        "order_id": "O-21d997ccbd904de989f49d44919b430a",
+        "domain": "food",
+        "operation": "food.buy",
+        "summary": "鸡肉饭",
+        "trip_id": null,
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 3600,
+        "bank_state": "refunded",
+        "refund_fen": 3600,
+        "receipt_ref": "T2026103000484143415058",
+        "provider_state": "cancelled",
+        "created_at": "2026-10-30T00:48:41+08:00",
+        "as_of": "2026-10-30T00:48:46+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "food:O-21d997ccbd904de989f49d44919b430a",
+        "fulfillment_steps": [
+          {
+            "state": "preparing",
+            "at": "2026-10-30T12:08:00+08:00"
+          },
+          {
+            "state": "delivering",
+            "at": "2026-10-30T12:15:00+08:00"
+          },
+          {
+            "state": "delivered",
+            "at": "2026-10-30T12:26:00+08:00"
+          }
+        ],
+        "item": {
+          "item_ref": "F11",
+          "item_name": "鸡肉饭",
+          "spec": "standard",
+          "quantity": 1,
+          "delivery_window": {
+            "start_at": "2026-10-30T12:20:00+08:00",
+            "end_at": "2026-10-30T12:26:00+08:00"
+          }
+        }
+      },
+      "refund_order": {
+        "order_id": "O-2034b6efb4a94c75990c8aa50194753a",
+        "domain": "food",
+        "operation": "food.cancel",
+        "summary": "取消外卖 · 鸡肉饭",
+        "trip_id": null,
+        "parent_order_id": "O-21d997ccbd904de989f49d44919b430a",
+        "source_ref": "debit",
+        "amount_fen": 3600,
+        "bank_state": "refunded",
+        "refund_fen": 3600,
+        "receipt_ref": "T2026103000484639905954",
+        "provider_state": "cancelled",
+        "created_at": "2026-10-30T00:48:45+08:00",
+        "as_of": "2026-10-30T00:48:46+08:00",
+        "stale": false,
+        "refund_sources": [
+          {
+            "order_id": "O-21d997ccbd904de989f49d44919b430a",
+            "amount_fen": 3600,
+            "source_ref": "debit",
+            "status": "credited",
+            "receipt_ref": "T2026103000484639905954"
+          }
+        ],
+        "provider_order_ref": "food:O-2034b6efb4a94c75990c8aa50194753a"
+      }
+    }
+  ],
+  "proposals": [
+    {
+      "status": 200,
+      "request": {
+        "operation": "food.buy",
+        "ref": "Q-25797f4053f94df0801afce9b1d128eb",
+        "ref_version": 1,
+        "session_id": "Sed180bb00b3a3141",
+        "source_ref": "debit",
+        "grant_ref": "G-d5a443d847584f0eae2ecb4eaa2cc27e",
+        "request_id": "b5856f7c-ef5a-4ba1-890b-a6319c76a895"
+      },
+      "action_id": "Ae8b5b3a605f85f6d",
+      "digest": "e819e21691b8adbcffc965c0e5589246f6024d9f650c0d02f9a6189d0e7a53d1",
+      "amount": "36.00"
+    },
+    {
+      "status": 200,
+      "request": {
+        "operation": "food.cancel",
+        "ref": "Q-5d267bdd26f84759b54f155263c8a8bc",
+        "ref_version": 1,
+        "session_id": "Sed180bb00b3a3141",
+        "request_id": "f1279bdb-cbc1-4908-a21d-a97618457261"
+      },
+      "action_id": "A7bdb7c63adedfd00",
+      "digest": "e570a9ded608dd1ec51d4fcfbb0c2d55c7946272079e013f98c053eef32919bd",
+      "amount": "36.00"
+    }
+  ]
+}

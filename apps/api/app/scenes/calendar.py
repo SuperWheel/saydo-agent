@@ -58,6 +58,7 @@ def plan_reminders(db, uid):
         for event in events(db, uid, "occasion", at, at + timedelta(days=30)):
             if db.get(RequestRecord, (uid, "plan.reminder", event["event_ref"])) is None:
                 reminders.append({"type": "birthday_reminder", "event_key": event["event_ref"],
+                                  "kind": "birthday", "id": event["event_ref"], "at": event["start_at"],
                                   "text": "未来 30 天有家人生日，是否需要准备礼物？", "event": event,
                                   "chat_text": f"{event['start_at'][:10]}{event['label']}，帮我准备一下"})
     # 初始化之前的流水属于历史样本。开户后补入的工资即使跨过发薪日也应被发现。
@@ -71,6 +72,7 @@ def plan_reminders(db, uid):
         Transaction.created_at <= at, ~seen).order_by(Transaction.created_at, Transaction.id))
     for txn in wages:
         reminders.append({"type": "salary_reminder", "event_key": txn.txn_no,
+                          "kind": "salary", "id": txn.txn_no, "at": iso(txn.created_at),
                           "text": "工资已到账，是否需要向生活费罐存入预算？"})
     for reminder in reminders:
         remember(db, uid, "plan.reminder", reminder["event_key"], {}, reminder)

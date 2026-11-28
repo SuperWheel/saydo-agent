@@ -193,6 +193,15 @@ def test_a02_switch_versions_new_session_and_new_quote(browser):
     assert ok(sources(browser, fresh))["default_ref"] == "debit"
 
 
+def test_disconnected_service_invalidates_confirmation_with_one_full_stop(client):
+    quote = shoes(client)
+    action = ok(submit(client, proposal(quote, say(client, "你好")["session_id"])))
+    ok(switch(client, "shop", False))
+    result = ok(confirm_only(client, action["card"]))
+    assert result["status"] == "invalidated"
+    assert result["card"]["text"] == "网购服务未连接，请到 设置 › MCP 连接 查看。本次授权已作废，请重新发起。"
+
+
 @pytest.mark.parametrize("stop", ["cancel", "failed_factors"])
 def test_a04_cancel_or_failed_factors_release_funds_without_payment(client, stop):
     quote = shoes(client)
@@ -217,7 +226,7 @@ def test_a04_original_pot_and_concurrent_refund_reconciliation(client):
     quote = shoes(client)
     choices = ok(sources(client, quote))
     pot, = [row for row in choices["sources"] if row["type"] == "pot" and row["eligible"]]
-    assert choices["default_ref"] == "debit" and pot["available_fen"] == 30000
+    assert choices["requires_source"] is True and choices["default_ref"] == "debit" and pot["available_fen"] == 30000
     session = say(client, "你好")["session_id"]
     checkpoint = last_transaction()
     old, auth = challenged(client, proposal(quote, session, source_ref="debit"))
@@ -233,8 +242,10 @@ def test_a04_original_pot_and_concurrent_refund_reconciliation(client):
     assert postings(checkpoint) == [(pot_account, "out", 26900)]
     refund = ok(client.post(f"/api/scene/orders/{oid}/cancel-quote", json={}))
     assert refund["original_source"] == pot["source_ref"] and refund["refund_fen"] == 26900
+    assert ok(sources(client, refund)) == {"requires_source": False, "default_ref": None, "sources": []}
     body = proposal(refund, session)
-    assert submit(client, body | {"source_ref": "debit"}).status_code == 422
+    rejected = submit(client, body | {"source_ref": "debit"})
+    assert rejected.status_code == 422 and rejected.json()["detail"]["code"] == "SOURCE_FIXED"
     action = ok(submit(client, body))
     assert ok(confirm(client, action["card"]))["status"] == "succeeded"
     assert ok(submit(client, body))["action_id"] == action["action_id"]
@@ -440,10 +451,13 @@ def test_a19_two_sessions_one_purchase_and_owner_only_recovery(browser):
         assert face_request(other, auth).status_code == 404
         assert postings(checkpoint) == []
         results = race(lambda: face_request(browser, auth), lambda: face_request(second, auth))
-        assert any(r.status_code == 200 and r.json()["status"] == "succeeded" for r in results)
-        assert all(r.status_code in (200, 409) for r in results)
+        result, repeated = map(ok, results)
+        assert result["status"] == "succeeded" and result == repeated
         original, = orders(second)
         oid = original["order_id"]
+        assert result["card"]["order_id"] == oid
+        assert face_request(other, auth).status_code == 404
+        assert say(other, "查看最近的订单")["cards"] == []
         assert ok(detail(second, oid))["receipt_ref"] == original["receipt_ref"] and original["bank_state"] == "paid"
         assert orders(other) == [] and detail(other, oid).status_code == 404
         assert other.get("/api/scene/orders", params={"cursor": oid}).status_code == 404

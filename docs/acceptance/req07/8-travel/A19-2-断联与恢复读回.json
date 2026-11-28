@@ -1,0 +1,138 @@
+{
+  "stale_view": {
+    "trip_id": "trip_432c656220cc48a3b0f505942b9cd48b",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 39000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:37:49+08:00",
+    "intents": [],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-2a839b83b1504d2193a4536aa6998d4b",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 33800,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001374969375556",
+        "provider_state": "issued",
+        "as_of": "2026-10-30T01:37:49+08:00",
+        "provider_order_ref": "travel_order_97230ecc378546358b048be3b3774c09",
+        "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac"
+      }
+    ],
+    "tickets": [
+      {
+        "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac",
+        "order_id": "O-2a839b83b1504d2193a4536aa6998d4b",
+        "fare_fen": 33800,
+        "provider_ref": "travel.rail",
+        "class_ref": "rail.standard",
+        "mode": "rail",
+        "service_no": "G7301",
+        "passenger_ref": "passenger-1",
+        "offer_ref": "offer_83591050786b70a50d4e9d07",
+        "depart_at": "2026-11-02T10:00:00+08:00",
+        "arrive_at": "2026-11-02T13:00:00+08:00",
+        "version": 1,
+        "state": "issued",
+        "ticket_no": "G7301-2ADE7A5594A7",
+        "class_label": "二等座",
+        "station_refs": [
+          "上海站",
+          "杭州站"
+        ],
+        "as_of": "2026-10-30T01:37:49+08:00"
+      }
+    ],
+    "transfers": [],
+    "stale": true
+  },
+  "quote_when_disconnected": {
+    "status": 409,
+    "body": {
+      "detail": {
+        "code": "MODULE_DISCONNECTED",
+        "message": "出行服务未连接，请到 设置 › MCP 连接 查看。",
+        "recoverable": true,
+        "ref": "travel",
+        "current_version": 2
+      }
+    }
+  },
+  "restored": {
+    "trip_id": "trip_432c656220cc48a3b0f505942b9cd48b",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 39000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:37:49+08:00",
+    "intents": [],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-2a839b83b1504d2193a4536aa6998d4b",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 33800,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001374969375556",
+        "provider_state": "issued",
+        "as_of": "2026-10-30T01:37:49+08:00",
+        "provider_order_ref": "travel_order_97230ecc378546358b048be3b3774c09",
+        "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac"
+      }
+    ],
+    "tickets": [
+      {
+        "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac",
+        "order_id": "O-2a839b83b1504d2193a4536aa6998d4b",
+        "fare_fen": 33800,
+        "provider_ref": "travel.rail",
+        "class_ref": "rail.standard",
+        "mode": "rail",
+        "service_no": "G7301",
+        "passenger_ref": "passenger-1",
+        "offer_ref": "offer_83591050786b70a50d4e9d07",
+        "depart_at": "2026-11-02T10:00:00+08:00",
+        "arrive_at": "2026-11-02T13:00:00+08:00",
+        "version": 1,
+        "state": "issued",
+        "ticket_no": "G7301-2ADE7A5594A7",
+        "class_label": "二等座",
+        "station_refs": [
+          "上海站",
+          "杭州站"
+        ],
+        "as_of": "2026-10-30T01:37:49+08:00"
+      }
+    ],
+    "transfers": [
+      {
+        "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac",
+        "arrival_station": "杭州站",
+        "door_arrival": "2026-11-02T13:25:00+08:00",
+        "transfer_fen": 1200
+      }
+    ],
+    "stale": false
+  },
+  "balance_fen": 2831232
+}

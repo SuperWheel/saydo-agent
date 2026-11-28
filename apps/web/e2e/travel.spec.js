@@ -6,7 +6,7 @@ import {
   BUY_ORDER, CLARIFY_CARD, G7311, G7315, MU5461, MU5461_SOLD, MU5463, MU5465, TICKET, TRANSFER,
   baseTrip, err, intentOffer, mockTravel, quote, ticketedTrip,
 } from './fixtures/travel.js'
-import { buildCheckout, yuan, yuan2 } from '../src/scenes/travelCheckout.js'
+import { buildCheckout, chargesSource, yuan, yuan2 } from '../src/scenes/travelCheckout.js'
 import { adaptOption, adaptTrip } from '../src/scenes/travelAdapt.js'
 
 const ASK = '三天后我要去杭州出差，14:00 前到会场，预算 380 元。帮我比较高铁和飞机。'
@@ -20,6 +20,12 @@ const checkouts = (page) => page.evaluate(() => {
   return JSON.parse(JSON.stringify(msgs.flatMap((m) => m.cards || []).filter((c) => c.type === 'scene_checkout')))
 })
 const waitCheckouts = (page, n) => expect.poll(async () => (await checkouts(page)).length).toBe(n)
+// App 消息列表里的确认卡（不扣款操作由场景卡直接调 H06 推出来）
+const confirms = (page) => page.evaluate(() => {
+  const msgs = document.querySelector('#app').__vue_app__._instance.setupState.messages
+  return JSON.parse(JSON.stringify(msgs.flatMap((m) => m.cards || []).filter((c) => c.type === 'confirm')))
+})
+const waitConfirms = (page, n) => expect.poll(async () => (await confirms(page)).length).toBe(n)
 const named = (calls, name) => calls.filter((c) => c.name === name)
 const rowsOf = (card) => Object.fromEntries(card.rows)
 
@@ -220,7 +226,7 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     await expect(row.getByRole('button')).toHaveText(['撤回提醒'])
   })
 
-  test('售罄：不支持候补只有余位提醒；支持候补时先同意实名再登记候补，推 trip.waitlist（金额 0）', async ({ page }) => {
+  test('售罄：不支持候补只有余位提醒；支持候补时先同意实名再登记候补，无款候补直接 H06 出确认卡（不选付款来源）', async ({ page }) => {
     const { card, calls } = await openTrip(page, (s) => { s.options = [MU5463, MU5461_SOLD] })
     await card.getByTestId('trip-option').filter({ hasText: 'MU5463' }).click()
     const sheet = page.getByTestId('trip-quote-sheet')
@@ -239,10 +245,13 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     await join.click()
     await expect(sheet).toBeHidden()
     expect(named(calls, 'D16')[0].body).toEqual({ offer_ref: 'of-mu5461', class_ref: 'air.standard', intent: 'waitlist', passenger_ref: 'psg-1', grant_ref: 'G-1' })
-    await waitCheckouts(page, 1)
-    const [co] = await checkouts(page)
-    expect(co).toMatchObject({ type: 'scene_checkout', operation: 'trip.waitlist', ref: 'q-waitlist', ref_version: 1, amount_fen: 0, grant_ref: 'G-1', trip_id: 'T-0001' })
-    expect(rowsOf(co)).toMatchObject({ '候补截止': '11-28 11:00', '本次应付': '¥0.00' })
+    await waitConfirms(page, 1)
+    expect(await checkouts(page)).toHaveLength(0)
+    const h06 = named(calls, 'H06')
+    expect(h06).toHaveLength(1)
+    expect(h06[0].body).toMatchObject({ operation: 'trip.waitlist', ref: 'q-waitlist', ref_version: 1, grant_ref: 'G-1', trip_id: 'T-0001' })
+    expect(h06[0].body).not.toHaveProperty('source_ref')
+    expect(h06[0].body.request_id).toBeTruthy()
   })
 
   test('预售订金（未开售时收订金）：列出订金、尾款、取消损失，付订金推 trip.deposit（金额 = 订金）', async ({ page }) => {
@@ -319,7 +328,7 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     expect(named(calls, 'D16')).toHaveLength(0)
   })
 
-  test('撤回预留：免实名 D16 withdraw，推 trip.withdraw（金额 0）；兑现的候补去购票进购票段', async ({ page }) => {
+  test('撤回预留：免实名 D16 withdraw，不扣款直接 H06 出确认卡；兑现的候补去购票进购票段', async ({ page }) => {
     const { card, calls } = await openTrip(page, (s) => { s.trip = intentsTrip(); s.options = INTENT_OPTIONS })
     await card.getByTestId('trip-intent').nth(3).getByRole('button', { name: '撤回预留' }).click()
     const sheet = page.getByTestId('trip-quote-sheet')
@@ -327,12 +336,14 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     const go = sheet.locator('.sheet-foot').getByRole('button', { name: '撤回预留' })
     await expect(sheet.getByTestId('trip-disclosure')).toHaveCount(0)
     await go.click()
-    await waitCheckouts(page, 1)
+    await waitConfirms(page, 1)
     expect(named(calls, 'D16')[0].body).toEqual({ offer_ref: 'of-g7311', class_ref: 'rail.standard', intent: 'withdraw', intent_id: 'i-hold' })
     expect(named(calls, 'H14')).toHaveLength(0)
-    const [co] = await checkouts(page)
-    expect(co).toMatchObject({ operation: 'trip.withdraw', title: '撤回预留', ref: 'q-withdraw', ref_version: 1, amount_fen: 0, trip_id: 'T-0001' })
-    expect(rowsOf(co)).toMatchObject({ '意向': 'G7311 二等座', '费用': '¥0.00' })
+    expect(await checkouts(page)).toHaveLength(0)
+    const [h06] = named(calls, 'H06')
+    expect(h06.body).toMatchObject({ operation: 'trip.withdraw', ref: 'q-withdraw', ref_version: 1, trip_id: 'T-0001' })
+    expect(h06.body).not.toHaveProperty('source_ref')
+    expect(h06.body).not.toHaveProperty('grant_ref')
 
     await card.getByTestId('trip-intent').nth(2).getByRole('button', { name: '去购票' }).click()
     await expect(sheet.locator('.sheet-title')).toHaveText('G7309 · 12-01 周二')
@@ -361,18 +372,19 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     await waitCheckouts(page, 1)
     expect(named(calls, 'D16')[0].body).toEqual({ offer_ref: 'of-mu5465', class_ref: 'air.standard', intent: 'balance', presale_order_ref: 'O-0007',
       passenger_ref: 'psg-1', grant_ref: 'G-1' })
-    let [co] = await checkouts(page)
+    const [co] = await checkouts(page)
     expect(co).toMatchObject({ operation: 'trip.balance', ref: 'q-balance', ref_version: 3, amount_fen: 27000 })
     expect(rowsOf(co)).toMatchObject({ '原预订单': 'O-0007', '票价': '¥320.00', '已付订金': '¥50.00', '本次应付': '¥270.00' })
 
     await row.getByRole('button', { name: '撤回预订' }).click()
     await expect(sheet.getByTestId('trip-disclosure')).toHaveCount(0)
     await sheet.locator('.sheet-foot').getByRole('button', { name: '撤回预订' }).click()
-    await waitCheckouts(page, 2)
+    await waitConfirms(page, 1) // 撤回退款（direction=in）不选付款来源，直接 H06
+    expect(await checkouts(page)).toHaveLength(1)
     expect(named(calls, 'D16')[1].body).toMatchObject({ intent: 'withdraw', intent_id: 'i-ps', offer_ref: 'of-mu5465' })
-    co = (await checkouts(page))[1]
-    expect(co).toMatchObject({ operation: 'trip.withdraw', title: '撤回预订', ref: 'q-withdraw', amount_fen: 0 })
-    expect(rowsOf(co)).toMatchObject({ '已付': '¥50.00', '取消损失': '¥20.00', '预计退回': '¥30.00' })
+    const [h06] = named(calls, 'H06')
+    expect(h06.body).toMatchObject({ operation: 'trip.withdraw', ref: 'q-withdraw', ref_version: 4, trip_id: 'T-0001' })
+    expect(h06.body).not.toHaveProperty('source_ref')
   })
 })
 
@@ -421,19 +433,42 @@ test.describe('出差 · 实名购票与出票（A17 / A05）', () => {
     expect(JSON.stringify(co)).not.toContain('350')
   })
 
-  test('免费保留：没有乘客资料也可报价，推 trip.hold（金额 0、写保留到）', async ({ page }) => {
+  test('免费保留：没有乘客资料也可报价，不扣款直接 H06 出确认卡（不带付款来源、不带实名许可）', async ({ page }) => {
     const { card, calls } = await openTrip(page, (s) => { s.options = [G7311]; s.passengers.items = [] })
     await card.getByTestId('trip-option').click()
     const sheet = page.getByTestId('trip-quote-sheet')
     await sheet.getByRole('button', { name: '免费保留' }).click()
-    await waitCheckouts(page, 1)
+    await waitConfirms(page, 1)
+    await expect(sheet).toBeHidden()
     expect(named(calls, 'D16')[0].body).toEqual({ intent: 'hold', offer_ref: G7311.offer_ref, class_ref: G7311.class_ref })
     expect(named(calls, 'H14')).toHaveLength(0)
-    const [co] = await checkouts(page)
-    expect(co).toMatchObject({ operation: 'trip.hold', amount_fen: 0 })
-    expect(co).not.toHaveProperty('grant_ref')
-    expect(rowsOf(co)).not.toHaveProperty('乘客')
-    expect(rowsOf(co)).toMatchObject({ '保留到': '11-28 11:00', '本次应付': '¥0.00' })
+    expect(await checkouts(page)).toHaveLength(0)
+    const [h06] = named(calls, 'H06')
+    expect(h06.body).toMatchObject({ operation: 'trip.hold', ref: 'q-hold', ref_version: 1, trip_id: 'T-0001' })
+    expect(h06.body).not.toHaveProperty('source_ref')
+    expect(h06.body).not.toHaveProperty('grant_ref')
+  })
+
+  test('免费保留 H06 网络中断：弹层留着，再点不重新报价，重试复用同一 request_id', async ({ page }) => {
+    const { card, calls, state } = await openTrip(page, (s) => { s.options = [G7311]; s.passengers.items = [] })
+    let fail = true // 第一次 H06 网络不通，第二次成功
+    state.handlers.H06 = (c) => {
+      if (fail) { fail = false; return { __abort: true } }
+      return { action_id: 'A-9', digest: 'd-9', trace_id: 't-9', card: { type: 'confirm', action_id: 'A-9', digest: 'd-9', title: '业务办理', rows: [],
+        fields: {}, level: 'YELLOW', level_label: '需要确认', reasons: [], expires_in_s: 300, status: 'pending', amount: '0.00', title_ref: c.body.ref } }
+    }
+    await card.getByTestId('trip-option').click()
+    const sheet = page.getByTestId('trip-quote-sheet')
+    await sheet.getByRole('button', { name: '免费保留' }).click()
+    await expect(page.locator('.van-toast')).toContainText('网络中断，没有确认是否已生成，请重试')
+    await expect(sheet).toBeVisible()
+    await sheet.getByRole('button', { name: '免费保留' }).click()
+    await waitConfirms(page, 1)
+    expect(named(calls, 'D16')).toHaveLength(1) // 重试不重新报价
+    const h06 = named(calls, 'H06')
+    expect(h06).toHaveLength(2)
+    expect(h06[1].body.request_id).toBe(h06[0].body.request_id)
+    expect(h06[1].body).toEqual(h06[0].body)
   })
 
   test('票号未回：出票中、查看原单打开 H12 小弹层，没有重新购买', async ({ page }) => {
@@ -502,7 +537,7 @@ test.describe('出差 · 原票售后（A18）', () => {
     s.handlers.D20 = (c) => (c.body.op === 'refund' ? REFUND_Q : CHANGE_Q)
   }
 
-  test('退票报价 ¥18 / ¥320；改签选新班 → D20 change → 需补 ¥30；办理分别推 trip.change / trip.refund', async ({ page }) => {
+  test('退票报价 ¥18 / ¥320；改签选新班 → D20 change → 需补 ¥30 推 trip.change；退票不扣款直接 H06', async ({ page }) => {
     const { card, calls } = await openTrip(page, setup)
     await card.getByRole('button', { name: '退票或改签' }).click()
     const sheet = page.getByTestId('trip-aftersale-sheet')
@@ -519,7 +554,7 @@ test.describe('出差 · 原票售后（A18）', () => {
     await expect(sheet).toContainText('报价 10:42 前有效，过期后重新查询。改签补差需要你确认并完成强验证。')
     await sheet.getByRole('button', { name: '按改签报价办理' }).click()
     await expect(sheet).toBeHidden()
-    let co = (await checkouts(page))[0]
+    const co = (await checkouts(page))[0]
     expect(co).toMatchObject({ operation: 'trip.change', title: '改签', ref: 'q-ch', amount_fen: 3000, fees_fen: 1000, trip_id: 'T-0001' })
     expect(rowsOf(co)).toMatchObject({ '改签手续费': '¥10.00', '需补': '¥30.00' })
     expect(rowsOf(co)['新票']).toContain('G7315')
@@ -528,10 +563,12 @@ test.describe('出差 · 原票售后（A18）', () => {
     await sheet.getByTestId('as-refund').click()
     await expect(sheet.getByTestId('as-refund')).toContainText('预计退回¥320')
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
-    await waitCheckouts(page, 2)
-    co = (await checkouts(page))[1]
-    expect(co).toMatchObject({ operation: 'trip.refund', title: '退票', ref: 'q-rf', amount_fen: 0, fees_fen: 1800 })
-    expect(rowsOf(co)).toMatchObject({ '退票手续费': '¥18.00', '预计退回': '¥320.00' })
+    await waitConfirms(page, 1)
+    await expect(sheet).toBeHidden()
+    expect(await checkouts(page)).toHaveLength(1) // 退票不推办理准备卡
+    const [h06] = named(calls, 'H06')
+    expect(h06.body).toMatchObject({ operation: 'trip.refund', ref: 'q-rf', ref_version: 1, trip_id: 'T-0001' })
+    expect(h06.body).not.toHaveProperty('source_ref')
   })
 
   test('已过退改截止（AFTERSALE_WINDOW_CLOSED）：改签和退票灰显，只留保留原票', async ({ page }) => {
@@ -653,6 +690,16 @@ test.describe('出差 · 纯函数（Node 侧）', () => {
     expect(rf.amount_fen).toBe(0)
     expect(rowsOf(rf)['预计退回']).toBe('¥320.00')
 
+    // 只有扣款（direction=out）走办理准备卡；退票、保留、无款候补、撤回、改签不补差直接 H06
+    expect(chargesSource('trip.buy', quote('buy', G7311))).toBe(true)
+    expect(chargesSource('trip.hold', quote('hold', G7311))).toBe(false)
+    expect(chargesSource('trip.waitlist', quote('waitlist', MU5461_SOLD))).toBe(false)
+    expect(chargesSource('trip.withdraw', { direction: 'in', total_fen: 3000 })).toBe(false)
+    expect(chargesSource('trip.refund', { direction: 'in', total_fen: 32000 })).toBe(false)
+    expect(chargesSource('trip.change', { direction: 'out', additional_fen: 3000 })).toBe(true)
+    expect(chargesSource('trip.change', { additional_fen: 0, refund_fen: 1000 })).toBe(false)
+    expect(chargesSource('trip.refund', { total_fen: 32000 })).toBe(false) // 报价没带 direction 时按操作推断
+
     expect(yuan(33800)).toBe('¥338')
     expect(yuan(103800)).toBe('¥1,038')
     expect(yuan(33850)).toBe('¥338.50')
@@ -756,7 +803,7 @@ test.describe('出差 · 审查修复 P1', () => {
     const B = { ...TICKET, ticket_ref: 'tk-b', order_id: 'O-0004', service_no: 'G7319', depart_at: T('07:40'), arrive_at: T('12:31') }
     const RQ = { quote_ref: 'q-rf-a', version: 1, ticket_version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000,
       effective_until: T('10:42', '2026-11-28'), expires_at: T('10:42', '2026-11-28'), expires_in_s: 600 }
-    const { card, state } = await openTrip(page, (s) => {
+    const { card, calls, state } = await openTrip(page, (s) => {
       s.trip = ticketedTrip({ tickets: [TICKET, B], orders: [BUY_ORDER, { ...BUY_ORDER, order_id: 'O-0004', ticket_ref: 'tk-b' }] })
     })
     const g = gate()
@@ -778,10 +825,9 @@ test.describe('出差 · 审查修复 P1', () => {
     await expect(sheet.getByTestId('as-refund')).toContainText('预计原路退回 ¥310')
     await sheet.getByTestId('as-refund').click()
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
-    await waitCheckouts(page, 1)
-    const [co] = await checkouts(page)
-    expect(co.ref).toBe('q-rf-b')
-    expect(rowsOf(co)['原票']).toContain('G7319')
+    await waitConfirms(page, 1) // 退票不扣款：直接 H06，不推办理准备卡
+    expect(await checkouts(page)).toHaveLength(0)
+    expect(named(calls, 'H06').map((c) => c.body.ref)).toEqual(['q-rf-b'])
   })
 
   test('P1-4 收费候补：弹层写含资金承诺而不是无款，checkout 金额取服务端押金并列取消损失', async ({ page }) => {
@@ -996,8 +1042,9 @@ test.describe('出差 · 复审修复（第二轮）', () => {
     const sheet = page.getByTestId('trip-quote-sheet')
     await expect(sheet.getByTestId('trip-disclosure')).toHaveCount(0)
     await sheet.locator('.sheet-foot').getByRole('button', { name: '撤回预留' }).click()
-    await waitCheckouts(page, 1)
+    await waitConfirms(page, 1) // 撤回免费预留不扣款：直接 H06
     expect(named(calls, 'D16')[0].body).toMatchObject({ intent: 'withdraw', intent_id: 'i-hold', offer_ref: 'of-g7311', class_ref: 'rail.standard' })
+    expect(named(calls, 'H06')[0].body).toMatchObject({ operation: 'trip.withdraw', ref: 'q-withdraw' })
   })
 
   test('R2-P1-4 选票弹层开着时别处改了条件：弹层关掉并提示；报价回来时版本已变也不出确认卡', async ({ page }) => {
@@ -1170,11 +1217,12 @@ test.describe('出差 · 到期按剩余秒数（ttl）', () => {
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
     await expect(page.locator('.van-toast').filter({ hasText: '报价已过期，已为你重新查询' })).toBeVisible()
     await expect.poll(() => named(calls, 'D20').length).toBe(2)
-    expect(await checkouts(page)).toHaveLength(0)
+    expect(await confirms(page)).toHaveLength(0)
+    expect(named(calls, 'H06')).toHaveLength(0)
     await expect(sheet.getByRole('button', { name: '按退票报价办理' })).toBeEnabled()
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
-    await waitCheckouts(page, 1)
-    expect((await checkouts(page))[0].ref).toBe('q-rf-2')
+    await waitConfirms(page, 1)
+    expect(named(calls, 'H06').map((c) => c.body.ref)).toEqual(['q-rf-2'])
   })
 })
 
@@ -1244,10 +1292,10 @@ test.describe('出差 · 复审修复（第三轮）', () => {
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
     await expect(page.locator('.van-toast').filter({ hasText: '行程已更新，已为你重新查询报价' })).toBeVisible()
     await expect.poll(() => named(calls, 'D20').length).toBe(2)
-    expect(await checkouts(page)).toHaveLength(0)
+    expect(named(calls, 'H06')).toHaveLength(0)
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
-    await waitCheckouts(page, 1)
-    expect((await checkouts(page))[0].ref).toBe('q-rf-v2')
+    await waitConfirms(page, 1)
+    expect(named(calls, 'H06').map((c) => c.body.ref)).toEqual(['q-rf-v2'])
   })
 })
 
@@ -1268,9 +1316,10 @@ test.describe('出差 · 复审修复（第四轮）', () => {
     await expect.poll(() => named(calls, 'D17').length).toBeGreaterThan(d17)
     await expect(card.locator('.meta')).toContainText('第 2 版')
     expect(named(calls, 'D20')).toHaveLength(1)
+    expect(named(calls, 'H06')).toHaveLength(0)
     await sheet.getByRole('button', { name: '按退票报价办理' }).click()
-    await waitCheckouts(page, 1)
-    expect((await checkouts(page))[0].ref).toBe('q-rf')
+    await waitConfirms(page, 1)
+    expect(named(calls, 'H06').map((c) => c.body.ref)).toEqual(['q-rf'])
   })
 })
 

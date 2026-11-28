@@ -211,7 +211,7 @@ def test_authorized_payment_and_original_order_http(client, operation, expected,
     order_url = "/api/scene/orders/" + order["order_id"]
     assert client.get(order_url).json()["provider_state"] == "pending"
     replay = confirm(client, proposal.json()["card"])
-    assert replay.status_code == 409 and "succeeded" in replay.json()["detail"]
+    assert replay.status_code == 409 and replay.json()["detail"] == "这笔业务已办完，请查看原回执。"
     forward = client.post("/dev/fast-forward", json={"hours": 1})
     assert forward.is_success, forward.text
     for _ in range(2):
@@ -266,7 +266,7 @@ def test_clock_and_connection_http_emit_each_current_bill_once(client):
     assert not forward("2027-01-06T09:00:00+08:00")
     restored = client.put(url, json={"expected_version": 2, "connected": True})
     assert restored.is_success, restored.text
-    assert call(client, "GET", "/accounts")["current_period"] == "2026-12"
+    assert call(client, "GET", "/accounts")["current_period"] == "2027-01"
     reminders = call(client, "GET", "/rules")["reminders"]
     assert sorted(e["period"] for e in reminders) == ["2026-11", "2026-11", "2027-01", "2027-01"]
     assert not forward("2027-01-06T09:00:00+08:00")

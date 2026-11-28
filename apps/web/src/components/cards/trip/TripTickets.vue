@@ -2,7 +2,7 @@
 // 已购车票（D17 tickets[]）：银行事实和出票状态分两行；退票后「退款申请」和「银行到账」也分两行，受理不等于到账。
 // 银行已扣但票号没回时只给「查看原单」，不出现重新购买。
 import { computed, ref } from 'vue'
-import { BANK_STATES, TICKET_STATES, pick } from '../../../scenes/travelLabels'
+import { BANK_STATES, pick, ticketState } from '../../../scenes/travelLabels'
 import { hm, md, yuan } from '../../../scenes/travelCheckout'
 import TripOrderSheet from './TripOrderSheet.vue'
 
@@ -15,7 +15,7 @@ const props = defineProps({
 const emit = defineEmits(['aftersale', 'changed'])
 const orderId = ref('')
 
-const stateOf = (t) => pick(TICKET_STATES, t.provider_state)
+const stateOf = (t) => ticketState(t.provider_state)
 const waiting = (t) => t.bank_state === 'paid' && !t.ticket_ref && !stateOf(t).off
 const anyWaiting = computed(() => props.tickets.some(waiting))
 const refundedLike = (t) => ['refunded', 'refund_accepted'].includes(t.provider_state) || t.refund_state === 'accepted'

@@ -1,4 +1,4 @@
-// 出差场景要办理（扣款、占资、实名出票、退改签、撤回机构意向）时推给聊天的 scene_checkout 卡。
+// 出差场景要扣款（购票、订金、尾款、收费候补、改签补差）时推给聊天的 scene_checkout 卡；不扣款的操作见文末 chargesSource。
 // 字段按 5 号包「决定 5」：{type, operation, ref, ref_version, title, amount_fen, fees_fen?, expires_at, rows, grant_ref?, trip_id}。
 // 纯函数，不引 vue / vant，Playwright 可以在 Node 里直接 import 断言金额。
 // 金额全部取服务端报价：购票只用票价报价 total_fen，接驳估价从不计入。
@@ -136,4 +136,26 @@ export function buildCheckout(op, quote, ctx = {}) {
   if ((op === 'trip.change' || op === 'trip.refund') && q.fee_fen) card.fees_fen = q.fee_fen
   if (ctx.grantRef) card.grant_ref = ctx.grantRef
   return card
+}
+
+/**
+ * 这次操作要不要从用户账户扣款。只有扣款（后端报价 direction=out）才推 scene_checkout 选付款来源；
+ * 退票、免费保留、无款候补、撤回意向、改签到不补差的班次（direction=in / none）由场景卡直接调 H06，不带 source_ref
+ * （后端 scenes/banking.py 对非 out 的操作收到 source_ref 返回 422 SOURCE_FIXED）。
+ * 报价没带 direction 时按操作和金额推断，和后端 travel.py 的算法一致。
+ */
+export function chargesSource(op, quote) {
+  const q = quote || {}
+  if (q.direction) return q.direction === 'out'
+  if (op === 'trip.refund' || op === 'trip.withdraw' || op === 'trip.hold') return false
+  if (op === 'trip.change') return (q.additional_fen || 0) > 0
+  return (q.total_fen || 0) > 0
+}
+
+// 不扣款操作直接提交 H06 的请求体（不含 request_id，由调用处按幂等槽补上；ref_version 必须是整数）
+export function directProposal(op, quote, ctx = {}) {
+  const body = { operation: op, ref: quote.quote_ref, ref_version: quote.version, session_id: ctx.sessionId ?? null }
+  if (ctx.grantRef) body.grant_ref = ctx.grantRef
+  if (ctx.tripId) body.trip_id = ctx.tripId
+  return body
 }

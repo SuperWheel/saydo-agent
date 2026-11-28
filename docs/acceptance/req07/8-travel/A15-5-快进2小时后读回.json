@@ -1,0 +1,188 @@
+{
+  "fast_forward": {
+    "now": "2026-10-30T03:42:23",
+    "events": [
+      {
+        "type": "trip.notified",
+        "trip_id": "trip_05548b13eb5e42b79f4dce4a074954a1",
+        "alert_ref": "alert_4e6114dc54384b2f8fff93c58d36ef7a",
+        "state": "notified",
+        "offer_ref": "offer_437702dba8f5901f17fb7215"
+      },
+      {
+        "type": "trip.ready",
+        "trip_id": "trip_05548b13eb5e42b79f4dce4a074954a1",
+        "intent_id": "intent_6f3cd36a8c814022886dbb13afd862d6",
+        "state": "ready",
+        "offer_ref": "offer_7f09c4ea45a00cb2f31b5d49"
+      },
+      {
+        "type": "trip.ready",
+        "trip_id": "trip_05548b13eb5e42b79f4dce4a074954a1",
+        "intent_id": "intent_ff6d31914a8e455385218fe7911fbd23",
+        "state": "ready",
+        "offer_ref": "offer_b3f2ae74cdbd0fc4bfc804cd"
+      }
+    ],
+    "reminders": []
+  },
+  "balance_fen": 2865032,
+  "trip": {
+    "trip_id": "trip_05548b13eb5e42b79f4dce4a074954a1",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "2026-11-02T14:30:00+08:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T03:42:23+08:00",
+    "intents": [
+      {
+        "intent_id": "intent_6f3cd36a8c814022886dbb13afd862d6",
+        "order_id": "O-099f29fbffa64e41ac0908bf5b59d8d1",
+        "offer_ref": "offer_7f09c4ea45a00cb2f31b5d49",
+        "kind": "waitlist",
+        "state": "ready",
+        "passenger_ref": "passenger-1",
+        "offer": {
+          "offer_ref": "offer_7f09c4ea45a00cb2f31b5d49",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7304",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:03:00+08:00",
+          "arrive_at": "2026-11-02T13:03:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "expires_at": "2026-10-30T05:37:13+08:00",
+        "paid_fen": 0,
+        "cancellation_loss_fen": 0,
+        "trip_version": 2,
+        "version": 2,
+        "as_of": "2026-10-30T03:42:23+08:00"
+      },
+      {
+        "intent_id": "intent_ff6d31914a8e455385218fe7911fbd23",
+        "order_id": "O-81a7608ca53f4098ac3165b113008987",
+        "offer_ref": "offer_b3f2ae74cdbd0fc4bfc804cd",
+        "kind": "waitlist",
+        "state": "ready",
+        "passenger_ref": "passenger-1",
+        "offer": {
+          "offer_ref": "offer_b3f2ae74cdbd0fc4bfc804cd",
+          "class_ref": "air.standard",
+          "class_label": "经济舱",
+          "mode": "air",
+          "service_no": "MU5104",
+          "provider_ref": "travel.air",
+          "base_fen": 32000,
+          "depart_at": "2026-11-02T11:03:00+08:00",
+          "arrive_at": "2026-11-02T13:13:00+08:00",
+          "station_refs": [
+            "上海机场",
+            "杭州机场"
+          ]
+        },
+        "expires_at": "2026-10-30T05:37:16+08:00",
+        "paid_fen": 0,
+        "cancellation_loss_fen": 0,
+        "trip_version": 2,
+        "version": 2,
+        "as_of": "2026-10-30T03:42:23+08:00"
+      },
+      {
+        "intent_id": "intent_30f4f3b5625044e79f6634eeac1d8865",
+        "order_id": "O-d9a4b8624a0f462081273c266a7e00ff",
+        "offer_ref": "offer_f09ac8df0e1e07d79e671016",
+        "kind": "waitlist",
+        "state": "waiting",
+        "passenger_ref": "passenger-1",
+        "offer": {
+          "offer_ref": "offer_f09ac8df0e1e07d79e671016",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7308",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:07:00+08:00",
+          "arrive_at": "2026-11-02T13:07:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "expires_at": "2026-10-30T05:37:19+08:00",
+        "paid_fen": 0,
+        "cancellation_loss_fen": 0,
+        "trip_version": 2,
+        "version": 1,
+        "as_of": "2026-10-30T01:37:21+08:00"
+      }
+    ],
+    "alerts": [
+      {
+        "alert_ref": "alert_4e6114dc54384b2f8fff93c58d36ef7a",
+        "offer_ref": "offer_437702dba8f5901f17fb7215",
+        "kind": "on_sale",
+        "state": "notified",
+        "expires_at": "2026-11-02T10:02:00+08:00",
+        "trip_version": 2,
+        "as_of": "2026-10-30T03:42:23+08:00"
+      }
+    ],
+    "orders": [
+      {
+        "order_id": "O-099f29fbffa64e41ac0908bf5b59d8d1",
+        "operation": "trip.waitlist",
+        "parent_order_id": null,
+        "source_ref": null,
+        "amount_fen": 0,
+        "bank_state": "unpaid",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "waiting",
+        "as_of": "2026-10-30T01:37:14+08:00",
+        "provider_order_ref": "travel_order_113cd04cfa6245d186f95d0d069ff175"
+      },
+      {
+        "order_id": "O-81a7608ca53f4098ac3165b113008987",
+        "operation": "trip.waitlist",
+        "parent_order_id": null,
+        "source_ref": null,
+        "amount_fen": 0,
+        "bank_state": "unpaid",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "waiting",
+        "as_of": "2026-10-30T01:37:17+08:00",
+        "provider_order_ref": "travel_order_6bd54ea7e2cd4098b1ce534c82b50a61"
+      },
+      {
+        "order_id": "O-d9a4b8624a0f462081273c266a7e00ff",
+        "operation": "trip.waitlist",
+        "parent_order_id": null,
+        "source_ref": null,
+        "amount_fen": 0,
+        "bank_state": "unpaid",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "waiting",
+        "as_of": "2026-10-30T01:37:21+08:00",
+        "provider_order_ref": "travel_order_26c06bfa636c4a2d9bc4f0f9a178bdce"
+      }
+    ],
+    "tickets": [],
+    "transfers": [],
+    "stale": false
+  }
+}

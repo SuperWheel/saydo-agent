@@ -25,6 +25,10 @@ def notice_card(text: str, level: str = "info") -> dict:
     return {"type": "notice", "level": level, "text": text}
 
 
+def life_order_card(order_id: str, domain: str) -> dict:
+    return {"type": "life_order", "order_id": order_id, "domain": domain}
+
+
 def action_display(*, title: str, verb: str, summary: str, rows: list[list[str]], amount_fen: int | None = None,
                    fields: dict | None = None) -> dict:
     """待确认动作的展示内容，确认卡、验证卡、模拟短信和回执都按它渲染。
@@ -61,11 +65,15 @@ def confirm_card(action) -> dict:
     }
     if "amount_fen" in d:
         card |= {"amount": fmt_yuan(d["amount_fen"]), "amount_capital": to_capital(d["amount_fen"])}
+    if "items" in d and action.args.get("operation") == "utility.pay":
+        card.update(items=d["items"], amount_fen=d["amount_fen"])
     if "cumulative_after_fen" in d:
         card["today_after"] = fmt_yuan(d["cumulative_after_fen"])
     for k in ("warning", "not_before", "cooling_off_s", "edit", "nopwd"):  # 风险提示、冷静期（如反诈）、「修改」能改的项
         if k in d:
             card[k] = d[k]
+    if d.get("void_action_ids"):
+        card.update(void_action_ids=d["void_action_ids"], void_reason=d["void_reason"])
     return card
 
 
@@ -129,6 +137,9 @@ def receipt_card(action, result: dict) -> dict:
     }
     if action.tool in {"scene.pay", "scene.refund", "scene.service"} and result.get("order_id"):
         card["order_id"] = result["order_id"]
+    if "items" in result and action.args.get("operation") == "utility.pay":
+        items = result["items"]
+        card.update(title=f"银行已扣款 {len(items)} 笔", amount_fen=d["amount_fen"], items=items)
     if "amount_fen" in d:
         card["amount"] = fmt_yuan(d["amount_fen"])
     if proof := d.get("authorization"):

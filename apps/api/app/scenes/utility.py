@@ -54,7 +54,7 @@ def get_meter(meter_ref: str, ctx=Depends(_access)):
 class TopupQuote(rules.Input):
     meter_ref: str = Field(min_length=1, max_length=64)
     version: int = Field(ge=1)
-    denom_fen: int = Field(gt=0)
+    denom_fen: int
 
 
 @router.post("/topup-quotes")

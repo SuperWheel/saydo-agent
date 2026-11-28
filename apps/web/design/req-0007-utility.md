@@ -225,7 +225,7 @@ D09 返回 422 时，报价框换成 `sd-callout red`，主按钮隐藏，只留
 5. **跳转**：`inject('scene', null)` 取 `openMcp`、`openOrders`。合并前 App.vue 还没 `provide('scene')`，取不到时只弹 Toast「请到 设置 › MCP 连接 查看公共支付」或「原单查询暂不可用」，不改 App.vue。
 6. **错误码**：模块关闭用公共层约定的 `module_disconnected`；规则版本冲突 `version_conflict`；报价过期 `quote_changed`。D09 停止原因按前端约定 `meter_mismatch`（表户不符）、`balance_cap`（超储值上限）、`meter_lost`（挂失／停用），未识别的显示 `message`。
 7. **枚举**：D07 `status` 按 `unpaid | paid | not_issued`，`auto_debit_state` 按 `none | pending | settled`；D08 `status` 按 `normal | topup_pending | topup_unknown | lost`；D10 `state` 按 `active | paused`，`trigger.type` 按 `monthly | low_balance`。PRD 没列枚举，需后端确认。
-8. **账期**：D07 必须传 `period`。卡片优先用 `card.period`，没有时用本机当前月的上一个月（账单按月出、次月缴）。需后端确认是否由入口卡给出 `period`。
+8. **账期**：D07 必须传 `period`。卡片优先用 `card.period`，未指定时取 D06 返回的 `current_period`（当前演示日期所在月，格式为 `YYYY-MM`）。本期账单在该月 25 日截止，月度扫描也查询该月账单。
 
 ## 14. 待你决定
 

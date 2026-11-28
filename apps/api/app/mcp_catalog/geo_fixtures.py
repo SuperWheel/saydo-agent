@@ -6,6 +6,8 @@ competition examples. They refer to public points, not coordinates or addresses.
 
 from itertools import pairwise
 
+from ..travel_schedule import CITIES, MODES, city_name, hub
+
 HUBS = {"rail": "杭州会场站", "air": "杭州会场机场"}
 VENUE = "杭州会场"
 RAIL = "rail.standard"
@@ -147,10 +149,22 @@ ROUTES = {
 }
 
 
+def _city_route(city, mode):
+    station, minutes, fen = hub(mode, city)
+    method = "市内接驳" if mode == "rail" else "机场大巴"
+    return route(mode, city + method, "05:30", "24:00", 15, 30, 2, 0, 10, False,
+                 [leg(station, city + "会场", method, minutes, fen)])
+
+
+CITY_ROUTES = {f"{mode}.{city}": _city_route(city, mode) for city in CITIES for mode in MODES}
+
+
 def get(ref):
-    if ref not in ROUTES:
-        raise ValueError("本地路线不存在，请按 rail 或 air 列出可用路线")
-    return ROUTES[ref]
+    if ref in ROUTES:
+        return ROUTES[ref]
+    if ref in CITY_ROUTES:
+        return CITY_ROUTES[ref]
+    raise ValueError("本地路线不存在，请按 rail 或 air 列出可用路线")
 
 
 def total(ref, key):
@@ -171,9 +185,10 @@ def points(ref):
 
 
 def standard(mode, destination):
-    if destination != VENUE or mode not in HUBS:
+    city = city_name(destination)
+    if city not in CITIES or mode not in MODES:
         raise ValueError("公开会场或抵达方式未收录，地图无法估计；可保留票价和班次")
-    return mode + ".standard"
+    return mode + ".standard" if city == "杭州" else f"{mode}.{city}"
 
 
 def via(ref, waypoint):

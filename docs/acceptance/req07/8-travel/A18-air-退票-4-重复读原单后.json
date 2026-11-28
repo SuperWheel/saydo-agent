@@ -1,0 +1,111 @@
+{
+  "balance_after_buy_fen": 2833032,
+  "balance_when_accepted_fen": 2833032,
+  "balance_after_reads_fen": 2863232,
+  "refund_reads": [
+    {
+      "order_id": "O-1a3a34e9eccd4a13a189b5e7f9d11bf4",
+      "domain": "travel",
+      "operation": "trip.refund",
+      "summary": "原票退票 MU5101",
+      "trip_id": "trip_de349a2c7b664876873a688867dd7d98",
+      "parent_order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+      "source_ref": "debit",
+      "amount_fen": 30200,
+      "bank_state": "refunded",
+      "refund_fen": 30200,
+      "receipt_ref": "T2026103001365106014335",
+      "provider_state": "refund_accepted",
+      "created_at": "2026-10-30T01:36:50+08:00",
+      "as_of": "2026-10-30T01:36:51+08:00",
+      "stale": false,
+      "refund_sources": [
+        {
+          "order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+          "amount_fen": 30200,
+          "source_ref": "debit",
+          "status": "credited",
+          "receipt_ref": "T2026103001365106014335"
+        }
+      ],
+      "provider_order_ref": "travel_order_35d514228c4f47faaae263f72abd1903",
+      "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f"
+    },
+    {
+      "order_id": "O-1a3a34e9eccd4a13a189b5e7f9d11bf4",
+      "domain": "travel",
+      "operation": "trip.refund",
+      "summary": "原票退票 MU5101",
+      "trip_id": "trip_de349a2c7b664876873a688867dd7d98",
+      "parent_order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+      "source_ref": "debit",
+      "amount_fen": 30200,
+      "bank_state": "refunded",
+      "refund_fen": 30200,
+      "receipt_ref": "T2026103001365106014335",
+      "provider_state": "refund_accepted",
+      "created_at": "2026-10-30T01:36:50+08:00",
+      "as_of": "2026-10-30T01:36:51+08:00",
+      "stale": false,
+      "refund_sources": [
+        {
+          "order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+          "amount_fen": 30200,
+          "source_ref": "debit",
+          "status": "credited",
+          "receipt_ref": "T2026103001365106014335"
+        }
+      ],
+      "provider_order_ref": "travel_order_35d514228c4f47faaae263f72abd1903",
+      "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f"
+    },
+    {
+      "order_id": "O-1a3a34e9eccd4a13a189b5e7f9d11bf4",
+      "domain": "travel",
+      "operation": "trip.refund",
+      "summary": "原票退票 MU5101",
+      "trip_id": "trip_de349a2c7b664876873a688867dd7d98",
+      "parent_order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+      "source_ref": "debit",
+      "amount_fen": 30200,
+      "bank_state": "refunded",
+      "refund_fen": 30200,
+      "receipt_ref": "T2026103001365106014335",
+      "provider_state": "refund_accepted",
+      "created_at": "2026-10-30T01:36:50+08:00",
+      "as_of": "2026-10-30T01:36:51+08:00",
+      "stale": false,
+      "refund_sources": [
+        {
+          "order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+          "amount_fen": 30200,
+          "source_ref": "debit",
+          "status": "credited",
+          "receipt_ref": "T2026103001365106014335"
+        }
+      ],
+      "provider_order_ref": "travel_order_35d514228c4f47faaae263f72abd1903",
+      "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f"
+    }
+  ],
+  "parent": {
+    "order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+    "domain": "travel",
+    "operation": "trip.buy",
+    "summary": "实名购票 MU5101 经济舱",
+    "trip_id": "trip_de349a2c7b664876873a688867dd7d98",
+    "parent_order_id": null,
+    "source_ref": "debit",
+    "amount_fen": 32000,
+    "bank_state": "paid",
+    "refund_fen": 30200,
+    "receipt_ref": "T2026103001364730806566",
+    "provider_state": "issued",
+    "created_at": "2026-10-30T01:36:47+08:00",
+    "as_of": "2026-10-30T01:36:51+08:00",
+    "stale": false,
+    "source_label": "本人借记卡 · 6688",
+    "provider_order_ref": "travel_order_2d3447dc482e40b7bf85923e47325a25",
+    "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f"
+  }
+}

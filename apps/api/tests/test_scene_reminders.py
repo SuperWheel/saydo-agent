@@ -57,6 +57,8 @@ def test_calendar_permission_and_birthday_once_across_sync_and_clock(client):
         first, second = h10.result(timeout=30), h15.result(timeout=30)
     birthday, = first["reminders"] + second["reminders"]
     assert birthday["type"] == "birthday_reminder" and birthday["event_key"] == event["event_ref"]
+    assert (birthday["kind"], birthday["id"], birthday["at"]) == ("birthday", event["event_ref"], event["start_at"])
+    assert birthday["text"]
     assert first["cards"] == [] and second["events"] == []
     assert sync(client, say(client, "你好")["session_id"])["reminders"] == []
     assert advance(client, days=1)["reminders"] == []
@@ -92,11 +94,14 @@ def test_crossed_paydays_remind_once_for_each_posted_salary(client, first_scan):
         result = advance(client, days=45)
         assert result["events"] == []
     with new_session() as db:
-        credited = list(db.scalars(select(Transaction.txn_no).where(
+        credited = db.execute(select(Transaction.txn_no, Transaction.created_at).where(
             Transaction.created_at >= start, Transaction.direction == "in", Transaction.category == "工资",
-            Transaction.status == "succeeded").order_by(Transaction.created_at, Transaction.id)))
+            Transaction.status == "succeeded").order_by(Transaction.created_at, Transaction.id)).all()
     assert len(credited) == 2
-    assert [r["event_key"] for r in result["reminders"] if r["type"] == "salary_reminder"] == credited
+    salaries = [r for r in result["reminders"] if r["type"] == "salary_reminder"]
+    assert [(r["id"], r["at"]) for r in salaries] == [
+        (number, at.replace(tzinfo=clock.TZ).isoformat()) for number, at in credited]
+    assert all(r["kind"] == "salary" and r["event_key"] == r["id"] and r["text"] for r in salaries)
     assert sync(client)["reminders"] == advance(client)["reminders"] == []
     assert_no_plan_or_purchase()
 
@@ -167,6 +172,37 @@ def test_birthday_ignore_and_topic_change_do_not_create_a_plan(client):
     assert_no_plan_or_purchase()
 
 
+@pytest.mark.parametrize("mode,gift", [("client", "哦订束花"), ("llm_client", "哦订束花"), ("client", "鲜花")])
+def test_birthday_clarifications_keep_date_budget_and_gift(request, fake, mode, gift):
+    client = request.getfixturevalue(mode)
+    model = fake()
+    turn = say(client, "下个月我老婆生日，帮我准备一下")
+    sid = turn["session_id"]
+    for fields, answer in [(["date", "budget"], "13号"), (["budget"], "300元"), (["gift"], gift)]:
+        card, = turn["cards"]
+        assert card["type"] == "clarify" and card["scene"] == "birthday" and card["scene_data"] == {}
+        assert [s["field"] for s in card["missing"]] == fields
+        assert all(s["label"] and s["presets"] for s in card["missing"])
+        assert_no_plan_or_purchase()
+        turn = say(client, answer, sid)
+    card, = turn["cards"]
+    assert (card["type"], card["status"], card["event_date"]) == ("plan", "draft", "2026-11-13")
+    purchase = card["steps"][1]["purchase"]
+    assert (purchase["category"], purchase["for_whom"], purchase["budget_fen"]) == ("flower", "爱人", 30000)
+    assert purchase["auto_pay"] is False and not model.calls
+    with new_session() as db:
+        assert db.scalar(select(MerchantOrder.id)) is None
+        assert db.scalar(select(Transaction.id).where(Transaction.channel == "agent")) is None
+
+
+def test_birthday_accepts_date_gift_and_budget_in_one_followup(client):
+    sid = say(client, "下个月我老婆生日，帮我准备一下")["session_id"]
+    card, = say(client, "下个月13号，买束花，300元内", sid)["cards"]
+    assert card["type"] == "plan" and card["event_date"] == "2026-11-13"
+    purchase = card["steps"][1]["purchase"]
+    assert (purchase["category"], purchase["for_whom"], purchase["budget_fen"]) == ("flower", "爱人", 30000)
+
+
 def test_invalid_session_does_not_consume_anyones_reminder(browser):
     sign_in(browser)
     enter(browser)
@@ -176,7 +212,7 @@ def test_invalid_session_does_not_consume_anyones_reminder(browser):
         enter(other)
         sid = say(other, "你好")["session_id"]
         assert browser.post("/api/plans/sync", json={"session_id": sid}).status_code == 404
-        assert sync(browser, "stale-session") == {"text": None, "cards": []}
+        assert sync(browser, "stale-session") == {"text": None, "cards": [], "reminders": []}
         a, = sync(browser)["reminders"]
         b, = sync(other, sid)["reminders"]
         assert a["type"] == b["type"] == "birthday_reminder" and a["event_key"] != b["event_key"]

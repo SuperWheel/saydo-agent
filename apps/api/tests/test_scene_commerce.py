@@ -96,6 +96,19 @@ def _cancel_quote(client, order_id):
     return _payload(client.post(f"/api/scene/orders/{order_id}/cancel-quote", json={}))
 
 
+def test_chat_returns_latest_purchase_in_requested_domain(client):
+    sid = _session(client)
+    quotes = [_food_quote(client, *_grant(client, "food", "F11")),
+              _shop_quote(client, "S303", "39", *_grant(client, "shop", "S303"))]
+    cards = []
+    for quote in quotes:
+        proposal = _payload(_proposal(client, sid, _payload(quote)))
+        cards.append(_payload(confirm(client, proposal["card"]))["extra_cards"])
+    assert say(client, "查原单", sid)["cards"] == cards[1]
+    assert say(client, "查一下我的午餐单", sid)["cards"] == cards[0]
+    assert say(client, "刚才的网购订单", sid)["cards"] == cards[1]
+
+
 def test_lunch_comparison_uses_inclusive_fees_and_deadline_without_debit(client):
     before = _debit()
     options = _payload(_food_options(client))

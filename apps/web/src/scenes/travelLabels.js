@@ -1,6 +1,7 @@
 // 出差场景（REQ-0007 8 号包）的状态文字和徽标色。码值按 apps/api/app/scenes/travel.py；查不到码值时显示后端原文。
-// 合并 5 号包后：车票状态搬进 sceneLabels.js 的 PROVIDER_STATES.travel，银行状态改用其 BANK_STATES，其余留在这里。
+// 车票状态已搬进 sceneLabels.js 的 PROVIDER_STATES.travel，其余留在这里。
 // tone 对应行程卡里的徽标样式：green / yellow / info / neutral / void / red。
+import { providerState } from '../sceneLabels'
 
 // 关注与意向的类型：提醒来自 D17 alerts[]（on_sale / availability，适配后加 _alert 后缀），机构意向来自 intents[].kind
 export const INTENT_KINDS = {
@@ -26,13 +27,10 @@ export const INTENT_STATES = {
 }
 
 // 车票的机构状态（适配后的 provider_state：tickets[].state 的 issued / exchanged→changed / refunded→退票单的 provider_state，
-// 出票中的意向 → issuing）→ 合并时搬进 PROVIDER_STATES.travel
-export const TICKET_STATES = {
-  issuing: { label: '出票中', tone: 'yellow', pending: true },
-  issued: { label: '已出票', tone: 'green' },
-  changed: { label: '已改签', tone: 'void', off: true },
-  refund_accepted: { label: '退票受理', tone: 'void', off: true },
-  refunded: { label: '已退票', tone: 'void', off: true },
+// 出票中的意向 → issuing）。码值和文字取公共层 sceneLabels.js 的 PROVIDER_STATES.travel，已结束的票换成行程卡的 void 徽标
+export function ticketState(code) {
+  const s = providerState('travel', code)
+  return s.off ? { ...s, tone: 'void' } : s
 }
 
 // 银行状态（D17 orders[].bank_state、H12 bank_state）；arrival 是退票后「银行到账」一行的写法

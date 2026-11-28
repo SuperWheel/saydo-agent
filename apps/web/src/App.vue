@@ -19,6 +19,7 @@ import KnowledgeSettings from './components/KnowledgeSettings.vue'
 import RiskPanel from './components/RiskPanel.vue'
 import WealthComparePage from './components/WealthComparePage.vue'
 import OrderSheet from './components/scene/OrderSheet.vue'
+import { reminderText } from './sceneLabels'
 
 const COMPARE_CHIP = '对比理财产品' // 这一条不发消息，打开空的对比页
 const QUICK = ['我还有多少钱', '给我妈转500，备注生活费', '再给我妹转800', '给张伟转200', '给赵磊转300',
@@ -27,7 +28,7 @@ const QUICK = ['我还有多少钱', '给我妈转500，备注生活费', '再�
 QUICK.push('下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐', '蛋糕不要了', '撤销锁定', '每月15号给我妈转500') // 跨场景（WS7）
 QUICK.push('我的联系人', '开通免密支付', '我的心愿罐') // 联系人管理、免密支付授权、心愿罐管理
 QUICK.push('中午 12:40 开会，帮我点份 40 元内的午饭', '帮我买双 350 元内的步行鞋', '查一下家里的水电费',
-  '下周三去上海出差，帮我比较高铁和飞机') // 跨场景联动（REQ-0007）
+  '下周三去杭州出差，帮我比较高铁和飞机') // 跨场景联动（REQ-0007）
 
 // 第一条消息是欢迎（REQ-0014）：问候气泡 + 欢迎卡。进了聊天页（过了登录和进入核身）才请求 /api/welcome，
 // 回来前先不渲染（文字为空），回来或 3 秒超时后气泡和卡片一起出现，不闪、不跳；接口失败用 lib/welcome.js 的默认数据
@@ -726,13 +727,23 @@ function onOutcome(out, m, sourceCard) {
   if (['succeeded', 'cancelled', 'invalidated', 'failed', 'expired'].includes(out.status)) syncPlan()
 }
 
+// 生日、工资提醒（H10 / H15 的 reminders）：后端返回即标为已提醒，每条在对话里说一句，不丢
+function pushReminders(list) {
+  for (const r of list || []) {
+    const text = reminderText(r)
+    if (text) push({ role: 'assistant', text, source: 'template' })
+  }
+}
+
 // 跨场景计划（WS7）：确认卡办完后让计划往下走一步（出下一张确认卡）；没有进行中的计划时后端返回空
 async function syncPlan() {
   if (!sessionId.value) return
   const op = conv.begin() // 期间重置：中止请求，回来的计划卡也不写进新对话
   try {
     const r = await api.planSync(sessionId.value, op.signal)
-    if (op.alive() && r.cards.length) push({ role: 'assistant', text: r.text, source: 'template', cards: r.cards, trace: r.trace_id })
+    if (!op.alive()) return
+    if (r.cards?.length) push({ role: 'assistant', text: r.text, source: 'template', cards: r.cards, trace: r.trace_id })
+    pushReminders(r.reminders)
   } catch { /* 同步失败不影响已完成的操作，用户可以说「继续」 */ } finally {
     op.end()
   }

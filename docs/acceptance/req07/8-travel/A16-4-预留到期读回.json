@@ -1,0 +1,109 @@
+{
+  "balance_fen": 2860032,
+  "trip": {
+    "trip_id": "trip_4b46f7901574486d86baf5160e32c6ed",
+    "version": 1,
+    "trip_version": 1,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T02:08:34+08:00",
+    "intents": [
+      {
+        "intent_id": "intent_14c0222096cd4910a25c99dffc35338c",
+        "order_id": "O-c917ea19dd2149eaad1ac7e4bf8118bd",
+        "offer_ref": "offer_6dad2e70e83c21bc796296a0",
+        "kind": "hold",
+        "state": "expired",
+        "passenger_ref": null,
+        "offer": {
+          "offer_ref": "offer_6dad2e70e83c21bc796296a0",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7301",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:00:00+08:00",
+          "arrive_at": "2026-11-02T13:00:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "expires_at": "2026-10-30T02:07:28+08:00",
+        "paid_fen": 0,
+        "cancellation_loss_fen": 0,
+        "trip_version": 1,
+        "version": 2,
+        "as_of": "2026-10-30T02:08:34+08:00"
+      },
+      {
+        "intent_id": "intent_cea8625e147643a691af274b4dcc0ca1",
+        "order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "offer_ref": "offer_d9153e678e5e44ce9295fadf",
+        "kind": "presale",
+        "state": "presale",
+        "passenger_ref": "passenger-1",
+        "offer": {
+          "offer_ref": "offer_d9153e678e5e44ce9295fadf",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7306",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:05:00+08:00",
+          "arrive_at": "2026-11-02T13:05:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "expires_at": "2026-10-30T05:37:31+08:00",
+        "paid_fen": 5000,
+        "cancellation_loss_fen": 1000,
+        "trip_version": 1,
+        "version": 1,
+        "as_of": "2026-10-30T01:37:33+08:00"
+      }
+    ],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-c917ea19dd2149eaad1ac7e4bf8118bd",
+        "operation": "trip.hold",
+        "parent_order_id": null,
+        "source_ref": null,
+        "amount_fen": 0,
+        "bank_state": "unpaid",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "held",
+        "as_of": "2026-10-30T01:37:29+08:00",
+        "provider_order_ref": "travel_order_3824dff786cd4e0bb6b817f0b29ae430"
+      },
+      {
+        "order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "operation": "trip.deposit",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 5000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001373314146720",
+        "provider_state": "presale",
+        "as_of": "2026-10-30T01:37:33+08:00",
+        "provider_order_ref": "travel_order_6f0218f88ec0469ea2823c12cf900907"
+      }
+    ],
+    "tickets": [],
+    "transfers": [],
+    "stale": false
+  }
+}

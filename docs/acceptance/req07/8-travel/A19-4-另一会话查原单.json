@@ -1,0 +1,45 @@
+{
+  "this_session": {
+    "order_id": "O-2a839b83b1504d2193a4536aa6998d4b",
+    "domain": "travel",
+    "operation": "trip.buy",
+    "summary": "实名购票 G7301 二等座",
+    "trip_id": "trip_432c656220cc48a3b0f505942b9cd48b",
+    "parent_order_id": null,
+    "source_ref": "debit",
+    "amount_fen": 33800,
+    "bank_state": "paid",
+    "refund_fen": 0,
+    "receipt_ref": "T2026103001374969375556",
+    "provider_state": "issued",
+    "created_at": "2026-10-30T01:37:49+08:00",
+    "as_of": "2026-10-30T01:37:52+08:00",
+    "stale": false,
+    "source_label": "本人借记卡 · 6688",
+    "provider_order_ref": "travel_order_97230ecc378546358b048be3b3774c09",
+    "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac"
+  },
+  "other_session": {
+    "order_id": "O-2a839b83b1504d2193a4536aa6998d4b",
+    "domain": "travel",
+    "operation": "trip.buy",
+    "summary": "实名购票 G7301 二等座",
+    "trip_id": "trip_432c656220cc48a3b0f505942b9cd48b",
+    "parent_order_id": null,
+    "source_ref": "debit",
+    "amount_fen": 33800,
+    "bank_state": "paid",
+    "refund_fen": 0,
+    "receipt_ref": "T2026103001374969375556",
+    "provider_state": "issued",
+    "created_at": "2026-10-30T01:37:49+08:00",
+    "as_of": "2026-10-30T01:37:52+08:00",
+    "stale": false,
+    "source_label": "本人借记卡 · 6688",
+    "provider_order_ref": "travel_order_97230ecc378546358b048be3b3774c09",
+    "ticket_ref": "ticket_2ade7a5594a748d5a4eff1ebe87e21ac"
+  },
+  "without_entry_token": {
+    "status": 401
+  }
+}

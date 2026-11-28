@@ -24,14 +24,17 @@ class Registry:
         self.fallback = fallback
         self.permission = permission
 
-    def add(self, slug, title, utterance, inputs, output, description, compute, *, examples=None, handoff=None):
+    def add(self, slug, title, utterance, inputs, output, description, compute, *, examples=None, handoff=None,
+            optional=()):
         keys = inputs.split()
-        sample = {k: deepcopy(self.params[k][0]) for k in keys}
+        sample = {k: deepcopy(self.params[k][0]) for k in keys if k not in optional}
         sample.update(examples or {})
         input_schema = {}
         for key in keys:
             value, label, *constraints = self.params[key]
             input_schema[key] = {**describe(value, label, self.params), **(constraints[0] if constraints else {})}
+            if key in optional:
+                input_schema[key]["optional"] = True
             if isinstance(value, str):
                 input_schema[key].setdefault("minLength", 1)
                 input_schema[key].setdefault("maxLength", 200)

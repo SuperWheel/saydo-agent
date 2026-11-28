@@ -11,11 +11,14 @@
 // body 和 request_id（后端同一 request_id 同一载荷返回原结果）；H05 这时可能因为余额被自己的待确认动作占用把原来源标成
 // 不可选，不因此改选来源。只有用户主动换来源、成功或服务端明确拒绝后才用新的。
 // 进度（phase、action_id、待重试的 request_id、所选来源、在途标记、待投递结果）存在卡片对象上：锁屏重进、组件重新挂载后恢复。
+// H05 返回 requires_source:false（退款、零额操作）时不选付款来源：隐藏选择区，H06 不带 source_ref（带了后端 422 SOURCE_FIXED）。
 // 请求在途时锁屏，组件已卸载、emit 会丢：结果先放进 st.undelivered，由挂载着的组件发出并清掉，只投递一次。
+// 多笔合并（家庭水电缴所选 N 笔）：卡片带 items:[{ref,ref_version}]（H06 原样带上，不带 ref/ref_version）和
+// lines:[{ref,title,subtitle,amount_fen}]（逐笔展示 + 合计行）；H05 没有批量查询，按第一笔账单读付款来源。
 import { computed, inject, ref, watch } from 'vue'
 import FundingPicker from '../scene/FundingPicker.vue'
 import { api } from '../../api'
-import { newRequestId, propose } from '../../sceneApi'
+import { confirmCardOf, newRequestId, propose } from '../../sceneApi'
 import { clockHm, fen, moduleLabel } from '../../sceneLabels'
 import { deadlineOf } from '../../scenes/ttl'
 
@@ -33,7 +36,7 @@ const VOID_CANCELLED = '已换付款来源，这张确认卡作废，没有发�
 if (!props.card._checkout) {
   props.card._checkout = {
     phase: 'select', // select | generated | cancelling | cancel_failed | changing | locked | closed
-    sourceRef: '', usedSource: '', usedLabel: '', actionId: '', pending: null,
+    sourceRef: '', usedSource: '', usedLabel: '', actionId: '', pending: null, noSource: false,
     closedText: '', closedRed: false, lockedText: '',
     busy: false, undelivered: null,
   }
@@ -44,6 +47,9 @@ const netError = ref('')
 const sources = ref([])
 const picker = ref(null)
 
+const multi = computed(() => Array.isArray(props.card.items) && props.card.items.length > 0)
+const fundRef = computed(() => props.card.ref || props.card.items?.[0]?.ref || '')
+const lines = computed(() => props.card.lines || [])
 const sourceName = (ref) => sources.value.find((s) => s.source_ref === ref)?.masked_label || ''
 const feeLine = computed(() => {
   const parts = []
@@ -60,19 +66,26 @@ watch(() => st.undelivered, (out) => {
 }, { immediate: true, flush: 'post' })
 
 const picking = computed(() => st.phase === 'select' || st.phase === 'changing')
-const canSubmit = computed(() => !!st.sourceRef && !busy.value
+const canSubmit = computed(() => (st.noSource || !!st.sourceRef) && !busy.value
   && (st.phase === 'select' || (st.phase === 'changing' && st.sourceRef !== st.usedSource)))
+function onLoaded(list, r) {
+  sources.value = list
+  st.noSource = r?.requires_source === false
+}
 
 async function generate() {
   if (!canSubmit.value) return
-  if (!st.pending || st.pending.body.source_ref !== st.sourceRef) {
-    const body = {
-      operation: props.card.operation,
-      ref: props.card.ref,
-      ref_version: props.card.ref_version,
-      session_id: scene?.sessionId?.() ?? null,
-      source_ref: st.sourceRef,
-    }
+  const want = st.noSource ? undefined : st.sourceRef
+  if (!st.pending || st.pending.body.source_ref !== want) {
+    const body = multi.value
+      ? { operation: props.card.operation, items: props.card.items, session_id: scene?.sessionId?.() ?? null }
+      : {
+          operation: props.card.operation,
+          ref: props.card.ref,
+          ref_version: props.card.ref_version,
+          session_id: scene?.sessionId?.() ?? null,
+        }
+    if (want) body.source_ref = want
     if (props.card.grant_ref) body.grant_ref = props.card.grant_ref
     if (props.card.trip_id) body.trip_id = props.card.trip_id
     st.pending = { body, id: newRequestId() }
@@ -87,14 +100,16 @@ async function generate() {
     st.usedSource = body.source_ref
     st.usedLabel = sourceName(body.source_ref)
     st.phase = 'generated'
-    st.undelivered = { cards: [{ type: 'confirm', ...out.card }], trace: out.trace_id }
+    st.undelivered = { cards: [confirmCardOf(out)], trace: out.trace_id }
   } catch (e) {
     if (!e.status || e.status >= 500) {
       netError.value = '网络中断，没有确认是否已生成，请重试'
       return
     }
     st.pending = null
-    const backendMsg = typeof e.data?.detail?.message === 'string' ? e.data.detail.message : ''
+    const detail = e.data?.detail
+    // detail 可能是 {code,message} 或一句中文（如多笔合并时「有账单在确认前发生变化…」），都照原文显示
+    const backendMsg = typeof detail?.message === 'string' ? detail.message : typeof detail === 'string' ? detail : ''
     if (e.status === 409 && e.code === MODULE_DISCONNECTED) {
       const module = e.module || e.ref
       const name = moduleLabel(module)
@@ -169,12 +184,21 @@ async function cancelOld() {
       <div class="money">{{ fen(card.amount_fen) }}</div>
       <div v-if="feeLine" class="caption">{{ feeLine }}</div>
     </div>
+    <template v-if="multi">
+      <div v-for="l in lines" :key="l.ref" class="bl" data-testid="checkout-line">
+        <div class="h"><span>{{ l.title }}</span><span class="m">{{ fen(l.amount_fen) }}</span></div>
+        <div v-if="l.subtitle" class="s">{{ l.subtitle }}</div>
+      </div>
+      <div class="sum" data-testid="checkout-sum"><span>合计 {{ card.items.length }} 笔</span><b>{{ fen(card.amount_fen) }}</b></div>
+    </template>
     <div v-for="[k, v] in card.rows || []" :key="k" class="row"><span class="k">{{ k }}</span><span class="v">{{ v }}</span></div>
 
-    <h4 class="sec">付款来源</h4>
-    <FundingPicker ref="picker" v-model="st.sourceRef" :operation="card.operation" :ref-id="card.ref" :disabled="!picking || busy"
-                   :keep="!!st.pending" @loaded="sources = $event" />
-    <div class="callout plain">默认用借记卡付款。心愿罐只有你主动选择时才会用于这一单。</div>
+    <div v-show="!st.noSource">
+      <h4 class="sec">付款来源</h4>
+      <FundingPicker ref="picker" v-model="st.sourceRef" :operation="card.operation" :ref-id="fundRef" :disabled="!picking || busy"
+                     :keep="!!st.pending" @loaded="onLoaded" />
+      <div class="callout plain">默认用借记卡付款。心愿罐只有你主动选择时才会用于这一单。</div>
+    </div>
 
     <div v-if="st.phase === 'closed'" class="done-mask" :class="{ red: st.closedRed }" role="status">
       {{ st.closedText }}
@@ -182,8 +206,9 @@ async function cancelOld() {
     </div>
     <template v-else-if="['generated', 'cancelling', 'cancel_failed', 'locked'].includes(st.phase)">
       <div class="state">
-        <span>已按 {{ st.usedLabel || sourceName(st.usedSource) || '所选来源' }} 生成确认卡</span>
-        <button v-if="st.phase === 'generated' || st.phase === 'cancelling'" type="button" class="link" :disabled="busy"
+        <span v-if="st.noSource">已生成确认卡</span>
+        <span v-else>已按 {{ st.usedLabel || sourceName(st.usedSource) || '所选来源' }} 生成确认卡</span>
+        <button v-if="!st.noSource && (st.phase === 'generated' || st.phase === 'cancelling')" type="button" class="link" :disabled="busy"
                 @click="changeSource">换付款来源</button>
       </div>
       <div v-if="st.phase === 'locked'" class="callout yellow" role="status">{{ st.lockedText }}</div>
@@ -206,6 +231,14 @@ async function cancelOld() {
 .card.checkout.closed { --hd-bg: var(--void-tint); --hd-ink: var(--ink-2); }
 .card.checkout:not(.closed) .hd-tag { background: var(--surface); color: var(--brand-strong); }
 .amount { margin: 2px 0 var(--space-2); padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.amount:has(+ .bl) { margin-bottom: 0; }
+.bl { padding: var(--space-3) 0; }
+.bl + .bl { border-top: 1px solid var(--line-soft); }
+.bl .h { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-body); line-height: 21px; font-weight: 600; }
+.bl .m { font-size: var(--fs-title); line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl .s { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: var(--space-1); }
+.sum { display: flex; align-items: baseline; justify-content: space-between; padding: var(--space-3) 0 var(--space-1); border-top: 1px solid var(--line); font-size: var(--fs-body); line-height: 21px; }
+.sum b { font-size: 17px; line-height: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .caption { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: 2px; }
 .sec { margin: var(--space-3) 0 6px; font-size: var(--fs-sm); line-height: 20px; font-weight: 600; color: var(--muted); }
 .callout { margin-top: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); font-size: var(--fs-sm); line-height: 20px; }

@@ -1,0 +1,103 @@
+{
+  "order_reads": [
+    {
+      "order_id": "O-b45da67a1e19498ab00132f67b598124",
+      "domain": "utility",
+      "operation": "utility.pay",
+      "summary": "2026-11 家庭电费 · 尾号11",
+      "trip_id": null,
+      "parent_order_id": null,
+      "source_ref": "debit",
+      "amount_fen": 8500,
+      "bank_state": "paid",
+      "refund_fen": 0,
+      "receipt_ref": "T2026110509001296021367",
+      "provider_state": "settled",
+      "created_at": "2026-11-05T09:00:12+08:00",
+      "as_of": "2026-11-05T09:02:00+08:00",
+      "stale": false,
+      "source_label": "本人借记卡 · 6688",
+      "provider_order_ref": "UTIL-O-b45da67a1e19498ab00132f67b598124",
+      "bill_ref": "E11"
+    },
+    {
+      "order_id": "O-b45da67a1e19498ab00132f67b598124",
+      "domain": "utility",
+      "operation": "utility.pay",
+      "summary": "2026-11 家庭电费 · 尾号11",
+      "trip_id": null,
+      "parent_order_id": null,
+      "source_ref": "debit",
+      "amount_fen": 8500,
+      "bank_state": "paid",
+      "refund_fen": 0,
+      "receipt_ref": "T2026110509001296021367",
+      "provider_state": "settled",
+      "created_at": "2026-11-05T09:00:12+08:00",
+      "as_of": "2026-11-05T09:02:00+08:00",
+      "stale": false,
+      "source_label": "本人借记卡 · 6688",
+      "provider_order_ref": "UTIL-O-b45da67a1e19498ab00132f67b598124",
+      "bill_ref": "E11"
+    }
+  ],
+  "bill_E11": {
+    "bill_ref": "E11",
+    "household_ref": "HH-E",
+    "version": 1,
+    "period": "2026-11",
+    "due_at": "2026-11-25T23:59:00+08:00",
+    "due_fen": 8500,
+    "status": "settled",
+    "auto_debit_state": "none",
+    "order_id": "O-b45da67a1e19498ab00132f67b598124"
+  },
+  "bill_W11": {
+    "bill_ref": "W11",
+    "household_ref": "HH-W",
+    "version": 1,
+    "period": "2026-11",
+    "due_at": "2026-11-25T23:59:00+08:00",
+    "due_fen": 4200,
+    "status": "unpaid",
+    "auto_debit_state": "none",
+    "order_id": null
+  },
+  "ledger": {
+    "balanced": true,
+    "debit_balance_fen": 2676642,
+    "debit_ledger_fen": 2676642,
+    "utility_txns": [
+      {
+        "txn_no": "T2026110509001296021367",
+        "direction": "out",
+        "amount_fen": 8500,
+        "status": "succeeded",
+        "category": "生活缴费",
+        "counterparty": "2026-11 家庭电费 · 尾号11"
+      }
+    ]
+  },
+  "orders": [
+    {
+      "order_id": "O-b45da67a1e19498ab00132f67b598124",
+      "domain": "utility",
+      "operation": "utility.pay",
+      "summary": "2026-11 家庭电费 · 尾号11",
+      "trip_id": null,
+      "parent_order_id": null,
+      "source_ref": "debit",
+      "amount_fen": 8500,
+      "bank_state": "paid",
+      "refund_fen": 0,
+      "receipt_ref": "T2026110509001296021367",
+      "provider_state": "settled",
+      "created_at": "2026-11-05T09:00:12+08:00",
+      "as_of": "2026-11-05T09:02:00+08:00",
+      "stale": false,
+      "source_label": "本人借记卡 · 6688",
+      "provider_order_ref": "UTIL-O-b45da67a1e19498ab00132f67b598124",
+      "bill_ref": "E11"
+    }
+  ]
+}

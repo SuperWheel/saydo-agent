@@ -1,0 +1,76 @@
+{
+  "balance_fen": 2833032,
+  "trip": {
+    "trip_id": "trip_de349a2c7b664876873a688867dd7d98",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "2026-11-02T14:30:00+08:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:36:51+08:00",
+    "intents": [],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 32000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001364730806566",
+        "provider_state": "issued",
+        "as_of": "2026-10-30T01:36:47+08:00",
+        "provider_order_ref": "travel_order_2d3447dc482e40b7bf85923e47325a25",
+        "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f"
+      },
+      {
+        "order_id": "O-1a3a34e9eccd4a13a189b5e7f9d11bf4",
+        "operation": "trip.refund",
+        "parent_order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+        "source_ref": "debit",
+        "amount_fen": 30200,
+        "bank_state": "refund_pending",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "refund_accepted",
+        "as_of": "2026-10-30T01:36:50+08:00",
+        "provider_order_ref": "travel_order_35d514228c4f47faaae263f72abd1903",
+        "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f"
+      }
+    ],
+    "tickets": [
+      {
+        "ticket_ref": "ticket_6ee710d8d1c24ddea7626bad7f7a716f",
+        "order_id": "O-3c044b02bd34444ea39e1b85a1ab6cfb",
+        "fare_fen": 32000,
+        "provider_ref": "travel.air",
+        "class_ref": "air.standard",
+        "mode": "air",
+        "service_no": "MU5101",
+        "passenger_ref": "passenger-1",
+        "offer_ref": "offer_f088e4b9441de1dfb02d4252",
+        "depart_at": "2026-11-02T11:00:00+08:00",
+        "arrive_at": "2026-11-02T13:10:00+08:00",
+        "version": 2,
+        "state": "refunded",
+        "ticket_no": "MU5101-6EE710D8D1C2",
+        "class_label": "经济舱",
+        "station_refs": [
+          "上海机场",
+          "杭州机场"
+        ],
+        "as_of": "2026-10-30T01:36:50+08:00",
+        "aftersale_order_id": "O-1a3a34e9eccd4a13a189b5e7f9d11bf4"
+      }
+    ],
+    "transfers": [],
+    "stale": false
+  }
+}

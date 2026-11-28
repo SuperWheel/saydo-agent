@@ -15,6 +15,9 @@ from ..db import Base, get_db
 from ..models import User
 from ..money import fmt_yuan
 from ..routes import current_user_id, require_entry
+from ..travel_schedule import (
+    CITIES, LEGACY_SERVICES, LEGACY_VARIANTS, city_name, hub, legacy_route, legacy_service, scheduled_services,
+)
 from .common import check_grant, connection, fail, get_order, issue_quote, load_quote, lock_user, require_module
 
 router = APIRouter(prefix="/api/scene/trips", dependencies=[Depends(require_entry)])
@@ -143,8 +146,11 @@ def _validate_constraints(db, uid, c):
         fail(422, "MISSING_CONSTRAINTS", "请补全行程日期、起终点、预算与截止时刻")
     if _deadline(c) <= clock.now():
         fail(422, "INVALID_DEADLINE", "行程截止时刻已经过去")
-    if c["from_place"] == c["destination"]:
+    origin, destination = city_name(c["from_place"]), city_name(c["destination"])
+    if origin == destination:
         fail(422, "INVALID_ROUTE", "行程起终点相同")
+    if origin not in CITIES or destination not in CITIES:
+        fail(422, "INVALID_ROUTE", "支持的城市为" + "、".join(CITIES))
     if c.get("event_ref"):
         require_module(db, uid, "calendar")
         # 日历事件引用的归属通过共同的 D01 目录校验。
@@ -188,63 +194,73 @@ def edit_trip(trip_id: str, body: Patch, uid: Uid, db: Db):
 
 # 固定夹具同时含可购票、免费意向、订金及状态未知的原单。
 # 开售／候补时刻相对于创建行程的时刻，可对同一日期复演快进。
-_VARIANTS = ("standard", "later", "unreleased", "standby", "no_waitlist", "presale", "paid_standby",
-             "standby_timeout", "pending_issue")
-_SERVICES = {"rail": ("G7301", "二等座", 33800, time(10, 0), time(13, 0), 25, 1200),
-             "air": ("MU5101", "经济舱", 32000, time(11, 0), time(13, 10), 60, 4500)}
+_SERVICES = LEGACY_SERVICES
 
 
-def _offers(t, mapped, constraints=None):
+def _offers(t, mapped, constraints=None, *, legacy_only=False):
     c = constraints or t.constraints
     day = Date.fromisoformat(c["date"])
     now = clock.now()
-    for mode, (number, cabin, base, depart, arrive, transfer_min, transfer_fen) in _SERVICES.items():
-        for n, variant in enumerate(_VARIANTS):
-            offset = timedelta(minutes=20 if variant == "later" else n)
-            departure = datetime.combine(day, depart) + offset
-            arrival = datetime.combine(day, arrive) + offset
-            door = arrival + timedelta(minutes=transfer_min)
-            source = "|".join([t.id, c["date"], c["from_place"], c["destination"], mode, variant])
-            ref = "offer_" + sha256(source.encode()).hexdigest()[:24]
-            price = base + (2000 if variant == "later" else 0)
-            opens = t.created_at + timedelta(hours=1)
-            if variant in {"standby", "paid_standby"}:
-                opens = t.created_at + timedelta(hours=2)
-            state = "available"
-            if variant in {"presale", "unreleased"} and now < opens:
-                state = "not_on_sale"
-            elif variant in {"no_waitlist", "standby_timeout"} or (variant in {"standby", "paid_standby"} and now < opens):
-                state = "sold_out"
-            if now >= departure:
-                state = "departed"
-            wait = variant in {"standby", "paid_standby", "standby_timeout"}
-            charge = 5000 if variant in {"presale", "paid_standby"} else 0
-            handoff = ("站", "站") if mode == "rail" else ("机场", "机场")
-            reason = "地图未关联，到会场时间与接驳费未知" if not mapped else ""
-            if mapped and door > _deadline(c):
-                reason = "预计到会场时间超过截止"
-            elif price + (transfer_fen if mapped else 0) > c["budget_fen"]:
-                reason = "预计费用超出预算"
-            eligible = (not reason if mapped else price <= c["budget_fen"]) and state != "departed"
-            offer = {"offer_ref": ref, "provider_ref": f"travel.{mode}", "class_ref": f"{mode}.standard",
-                     "class_label": cabin, "mode": mode, "service_no": number[:len(number)-2] + f"{n+1:02}",
-                     "variant": variant, "depart_at": _iso(departure), "arrive_at": _iso(arrival),
-                     "station_refs": [c["from_place"]+handoff[0], c["destination"]+handoff[1]],
-                     "base_fen": price, "sale_state": state, "wait_supported": wait, "deposit_fen": charge,
-                     "cancellation_loss_fen": 1000 if charge else 0, "eligible": eligible, "reason": reason,
-                     "terms": "退票费18元，改签手续费10元。发车或起飞前30分钟截止退改。"}
-            if state == "not_on_sale":
-                offer["sale_at"] = _iso(opens)
-            if mapped:
-                offer.update(transfer_fen=transfer_fen, transfer_minutes=transfer_min, door_arrival=_iso(door),
-                             estimated_total_fen=price+transfer_fen, on_time=door <= _deadline(c))
-            yield offer
+    deadline = _deadline(c) if mapped else None
+    origin, destination = c["from_place"], c["destination"]
+    original_route = legacy_route(origin, destination)
+    fixtures = []
+    if original_route or legacy_only:
+        fixtures.extend((legacy_service(mode, variant, origin, destination), True)
+                        for mode in _SERVICES for variant in LEGACY_VARIANTS)
+    if not legacy_only:
+        fixtures.extend((service, False) for service in scheduled_services(day, origin, destination))
+    for service, legacy in fixtures:
+        mode, price, variant = service.mode, service.base_fen, service.variant
+        if legacy:
+            transfer_min, transfer_fen = _SERVICES[mode][-2:]
+        else:
+            _, transfer_min, transfer_fen = hub(mode, city_name(destination))
+        departure, arrival = service.times(day)
+        door = arrival + timedelta(minutes=transfer_min)
+        source = "|".join([t.id, c["date"], origin, destination, mode, variant if legacy else service.service_no])
+        ref = "offer_" + sha256(source.encode()).hexdigest()[:24]
+        opens = t.created_at + timedelta(hours=2 if variant in {"standby", "paid_standby"} else 1)
+        state = "available"
+        if now >= departure:
+            state = "departed"
+        elif variant in {"presale", "unreleased"} and now < opens:
+            state = "not_on_sale"
+        elif variant in {"no_waitlist", "standby_timeout"} or (variant in {"standby", "paid_standby"} and now < opens):
+            state = "sold_out"
+        wait = variant in {"standby", "paid_standby", "standby_timeout"}
+        charge = 5000 if variant in {"presale", "paid_standby"} else 0
+        reason = "地图未关联，到会场时间与接驳费未知" if not mapped else ""
+        if mapped and door > deadline:
+            reason = "预计到会场时间超过截止"
+        elif price + (transfer_fen if mapped else 0) > c["budget_fen"]:
+            reason = "预计费用超出预算"
+        eligible = (not reason if mapped else price <= c["budget_fen"]) and state != "departed"
+        offer = {"offer_ref": ref, "provider_ref": f"travel.{mode}", "class_ref": f"{mode}.standard",
+                 "class_label": service.class_label, "mode": mode, "service_no": service.service_no,
+                 "variant": variant, "depart_at": _iso(departure), "arrive_at": _iso(arrival),
+                 "station_refs": [service.departure_station, service.arrival_station],
+                 "base_fen": price, "sale_state": state, "wait_supported": wait, "deposit_fen": charge,
+                 "cancellation_loss_fen": 1000 if charge else 0, "eligible": eligible, "reason": reason,
+                 "terms": "退票费18元，改签手续费10元。发车或起飞前30分钟截止退改。"}
+        if state == "not_on_sale":
+            offer["sale_at"] = _iso(opens)
+        if mapped:
+            offer.update(transfer_fen=transfer_fen, transfer_minutes=transfer_min, door_arrival=_iso(door),
+                         estimated_total_fen=price+transfer_fen, on_time=door <= deadline)
+        yield offer
 
 
 def _offer(t, ref, cabin=None, *, constraints=None, mapped=False):
     for opt in _offers(t, mapped, constraints):
         if opt["offer_ref"] == ref and (cabin is None or opt["class_ref"] == cabin):
             return opt
+    c = constraints or t.constraints
+    if not legacy_route(c["from_place"], c["destination"]):
+        # 旧版直建行程也可能保存旧夹具的票证、报价和意向引用。
+        for opt in _offers(t, mapped, c, legacy_only=True):
+            if opt["offer_ref"] == ref and (cabin is None or opt["class_ref"] == cabin):
+                return opt
     fail(404, "OFFER_NOT_FOUND", "该行程没有此班次或席舱，请重新比选")
 
 

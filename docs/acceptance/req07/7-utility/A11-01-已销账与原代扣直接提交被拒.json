@@ -1,0 +1,50 @@
+{
+  "bills": [
+    {
+      "bill_ref": "W2026-09",
+      "household_ref": "HH-W",
+      "version": 1,
+      "period": "2026-09",
+      "due_at": "2026-09-25T23:59:00+08:00",
+      "due_fen": 4400,
+      "status": "settled",
+      "auto_debit_state": "none",
+      "order_id": null
+    },
+    {
+      "bill_ref": "E2026-09",
+      "household_ref": "HH-E",
+      "version": 1,
+      "period": "2026-09",
+      "due_at": "2026-09-25T23:59:00+08:00",
+      "due_fen": 8800,
+      "status": "unpaid",
+      "auto_debit_state": "accepted",
+      "order_id": null
+    }
+  ],
+  "responses": [
+    {
+      "status": 409,
+      "body": {
+        "detail": {
+          "code": "BILL_NOT_PAYABLE",
+          "message": "账单已受理、已销账或正在代扣，请查看原状态",
+          "recoverable": true,
+          "ref": "W2026-09"
+        }
+      }
+    },
+    {
+      "status": 409,
+      "body": {
+        "detail": {
+          "code": "BILL_NOT_PAYABLE",
+          "message": "账单已受理、已销账或正在代扣，请查看原状态",
+          "recoverable": true,
+          "ref": "E2026-09"
+        }
+      }
+    }
+  ]
+}

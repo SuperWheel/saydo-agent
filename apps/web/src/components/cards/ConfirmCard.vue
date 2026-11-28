@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../../api'
+import { fen } from '../../sceneLabels'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome', 'modify', 'select'])
@@ -43,6 +44,10 @@ const deadline = props.card.deadline_at ?? (props.card.expires_in_s == null
   ? new Date(props.card.expires_at).getTime() : Date.now() + props.card.expires_in_s * 1000)
 let timer
 
+// 多笔合并确认（家庭水电缴所选 N 笔，设计稿 PayMerge ③）：后端带 items:[{ref,title,subtitle,amount_fen}] 和合计 amount_fen；
+// 逐笔一行、合计一行，黄色说明只写核身方式
+const items = computed(() => (Array.isArray(props.card.items) && props.card.items.length ? props.card.items : null))
+const money = computed(() => (props.card.amount ? `¥${props.card.amount}` : items.value && props.card.amount_fen != null ? fen(props.card.amount_fen) : ''))
 const isRed = computed(() => props.card.level === 'RED')
 const authHint = computed(() => props.card.auth_hint || (!isRed.value ? '确认后默认进行人脸识别，也可改用支付密码。' : ''))
 const expired = computed(() => !done.value && left.value <= 0)
@@ -91,17 +96,25 @@ async function act(kind) {
       </van-tag>
     </div>
     <div v-if="card.warning" class="warning"><van-icon name="warning" /> {{ card.warning }}</div>
-    <div v-if="card.amount" class="amount">
-      <span class="money">¥{{ card.amount }}</span>
-      <div class="capital">{{ card.amount_capital }}</div>
+    <div v-if="money" class="amount">
+      <span class="money">{{ money }}</span>
+      <div v-if="card.amount_capital" class="capital">{{ card.amount_capital }}</div>
     </div>
+    <template v-if="items">
+      <div v-for="it in items" :key="it.ref" class="bl" data-testid="confirm-line">
+        <div class="h"><span>{{ it.title }}</span><span class="m">{{ fen(it.amount_fen) }}</span></div>
+        <div v-if="it.subtitle" class="s">{{ it.subtitle }}</div>
+      </div>
+      <div class="sum"><span>合计 {{ items.length }} 笔</span><b>{{ money }}</b></div>
+    </template>
     <div v-if="card.nopwd" class="nopwd" data-testid="confirm-nopwd">
       <van-tag type="success" plain size="medium">免密支付 · 今日已用 {{ card.nopwd.used_today }} / {{ card.nopwd.daily_max }} 元</van-tag>
       <span class="nopwd-note">本笔仍需确认并核身</span>
     </div>
     <div v-for="[k, v] in card.rows" :key="k" class="row"><span class="k">{{ k }}</span><span class="v">{{ v }}</span></div>
     <div v-if="card.today_after" class="row"><span class="k">今日累计转出</span><span class="v">¥{{ card.today_after }}</span></div>
-    <div class="reasons">
+    <div v-if="items" class="reasons plain">{{ authHint }}</div>
+    <div v-else class="reasons">
       <div v-for="r in card.reasons" :key="r">· {{ r }}</div>
       <div v-if="authHint" class="hint">{{ authHint }}</div>
     </div>
@@ -150,6 +163,15 @@ async function act(kind) {
 .nopwd-note { font-size: var(--fs-xs); color: var(--muted); }
 .voided .amount .money { text-decoration: line-through; text-decoration-thickness: 2px; }
 .reasons { background: var(--yellow-soft); color: var(--yellow-ink); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); font-size: var(--fs-sm); margin-top: var(--space-2); line-height: 1.6; }
+.reasons.plain { margin-top: var(--space-3); line-height: 20px; }
+.amount:has(+ .bl) { margin-bottom: 0; }
+.bl { padding: var(--space-3) 0; }
+.bl + .bl { border-top: 1px solid var(--line-soft); }
+.bl .h { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-body); line-height: 21px; font-weight: 600; }
+.bl .m { font-size: var(--fs-title); line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl .s { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: var(--space-1); }
+.sum { display: flex; align-items: baseline; justify-content: space-between; padding: var(--space-3) 0 var(--space-1); border-top: 1px solid var(--line); font-size: var(--fs-body); line-height: 21px; }
+.sum b { font-size: 17px; line-height: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .red .reasons { background: var(--red-soft); color: var(--red-ink); }
 .hint { color: var(--red-ink); font-weight: 600; margin-top: 2px; }
 .warning { display: flex; gap: 6px; background: var(--red); color: var(--on-brand); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); font-size: var(--fs-sm); line-height: 1.6; margin-bottom: 10px; }

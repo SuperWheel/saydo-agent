@@ -390,5 +390,5 @@ def test_plan_sync_with_stale_session_returns_empty(client):
     """重置演示数据后前端还拿着旧会话编号：按没有计划处理，不算越权。"""
     count = denied_count()
     response = client.post("/api/plans/sync", json={"session_id": "S-gone"})
-    assert response.status_code == 200 and response.json() == {"text": None, "cards": []}
+    assert response.status_code == 200 and response.json() == {"text": None, "cards": [], "reminders": []}
     assert denied_count() == count

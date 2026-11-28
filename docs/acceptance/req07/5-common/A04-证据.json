@@ -1,0 +1,185 @@
+{
+  "ledger_before": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "ledger_after_pot_deposit": {
+    "debit_balance": "28,350.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "h05_first_quote": {
+    "requires_source": true,
+    "default_ref": "debit",
+    "sources": [
+      {
+        "source_ref": "debit",
+        "type": "debit",
+        "masked_label": "本人借记卡 · 6688",
+        "available_fen": 2835032,
+        "eligible": true,
+        "reason": ""
+      },
+      {
+        "source_ref": "pot:P5152fe3dd446",
+        "type": "pot",
+        "masked_label": "心愿罐 · 心愿",
+        "available_fen": 30000,
+        "eligible": true,
+        "reason": ""
+      }
+    ]
+  },
+  "proposals": [
+    {
+      "source_ref": "debit",
+      "request_id": "1227de3f-3bdb-46b8-a9a6-d6fddf10d738",
+      "action_id": "Aebe6e65e32378d06",
+      "level": "YELLOW"
+    },
+    {
+      "source_ref": "pot:P5152fe3dd446",
+      "request_id": "bd9b001f-1909-4660-a7e8-4093a9ba17e0",
+      "action_id": "A08b6cd358637ddda",
+      "level": "YELLOW"
+    },
+    {
+      "source_ref": "pot:P5152fe3dd446",
+      "request_id": "2a59b814-89cc-4c73-9b4e-d53997a2e83c",
+      "action_id": "Acd626ba3a30faa9d",
+      "level": "YELLOW"
+    },
+    {
+      "source_ref": "debit",
+      "request_id": "d34094b7-b4ff-4e84-b0da-5c79dc49a365",
+      "action_id": "Ac5a1ab796cef1ebf",
+      "level": "YELLOW"
+    }
+  ],
+  "reuse_old_card_confirm": {
+    "status": 409,
+    "data": {
+      "detail": "这张确认卡已取消，没有扣款。"
+    }
+  },
+  "ledger_after_cancel": {
+    "debit_balance": "28,350.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "ledger_after_password_pay": {
+    "debit_balance": "28,350.32",
+    "spend_count": 1,
+    "spend_total": "269.00",
+    "spend_items": [
+      {
+        "at": "2026-10-30 01:35",
+        "name": "",
+        "amount": "-269.00",
+        "category": "其他"
+      }
+    ],
+    "orders": [
+      {
+        "order_id": "O-e90e4134f25146d38dac4128bf57c220",
+        "domain": "shop",
+        "operation": "shop.buy",
+        "summary": "透气健步鞋（中老年款）",
+        "amount_fen": 26900,
+        "source_ref": "pot:P5152fe3dd446",
+        "bank_state": "paid",
+        "provider_state": "accepted",
+        "receipt_ref": "T2026103001352098562168",
+        "stale": false
+      }
+    ]
+  },
+  "pot_after_pay": {
+    "source_ref": "pot:P5152fe3dd446",
+    "type": "pot",
+    "masked_label": "心愿罐 · 心愿",
+    "available_fen": 3100,
+    "eligible": false,
+    "reason": "可用余额不足"
+  },
+  "ledger_after_password_fail_to_limit": {
+    "debit_balance": "28,350.32",
+    "spend_count": 1,
+    "spend_total": "269.00",
+    "spend_items": [
+      {
+        "at": "2026-10-30 01:35",
+        "name": "",
+        "amount": "-269.00",
+        "category": "其他"
+      }
+    ],
+    "orders": [
+      {
+        "order_id": "O-e90e4134f25146d38dac4128bf57c220",
+        "domain": "shop",
+        "operation": "shop.buy",
+        "summary": "透气健步鞋（中老年款）",
+        "amount_fen": 26900,
+        "source_ref": "pot:P5152fe3dd446",
+        "bank_state": "paid",
+        "provider_state": "accepted",
+        "receipt_ref": "T2026103001352098562168",
+        "stale": false
+      }
+    ]
+  },
+  "order_detail": {
+    "order_id": "O-e90e4134f25146d38dac4128bf57c220",
+    "domain": "shop",
+    "operation": "shop.buy",
+    "summary": "透气健步鞋（中老年款）",
+    "trip_id": null,
+    "parent_order_id": null,
+    "source_ref": "pot:P5152fe3dd446",
+    "amount_fen": 26900,
+    "bank_state": "paid",
+    "refund_fen": 0,
+    "receipt_ref": "T2026103001352098562168",
+    "provider_state": "accepted",
+    "created_at": "2026-10-30T01:35:20+08:00",
+    "as_of": "2026-10-30T01:35:26+08:00",
+    "stale": false,
+    "source_label": "心愿罐 · 心愿",
+    "provider_order_ref": "shop:O-e90e4134f25146d38dac4128bf57c220",
+    "fulfillment_steps": [
+      {
+        "state": "pending_shipment",
+        "at": "2026-10-30T02:05:20+08:00"
+      },
+      {
+        "state": "shipped",
+        "at": "2026-10-31T04:00:00+08:00"
+      },
+      {
+        "state": "delivered",
+        "at": "2026-10-31T18:00:00+08:00"
+      }
+    ],
+    "item": {
+      "item_ref": "S303",
+      "item_name": "透气健步鞋（中老年款）",
+      "sku": "S303",
+      "size": "41",
+      "quantity": 1,
+      "delivery_window": {
+        "start_at": "2026-10-31T09:00:00+08:00",
+        "end_at": "2026-10-31T18:00:00+08:00"
+      }
+    }
+  },
+  "password_in_chat_text": false,
+  "password_in_order": false
+}

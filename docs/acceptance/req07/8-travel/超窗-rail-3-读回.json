@@ -1,0 +1,103 @@
+{
+  "ticket": {
+    "ticket_ref": "ticket_b000fb4c4bad4333b72a6078892f8035",
+    "order_id": "O-5229c2e5c3424d4991dcbc3926b2c572",
+    "fare_fen": 33800,
+    "provider_ref": "travel.rail",
+    "class_ref": "rail.standard",
+    "mode": "rail",
+    "service_no": "G7301",
+    "passenger_ref": "passenger-1",
+    "offer_ref": "offer_0eff20721abbabdbbde26efd",
+    "depart_at": "2026-11-02T10:00:00+08:00",
+    "arrive_at": "2026-11-02T13:00:00+08:00",
+    "version": 1,
+    "state": "issued",
+    "ticket_no": "G7301-B000FB4C4BAD",
+    "class_label": "二等座",
+    "station_refs": [
+      "上海站",
+      "杭州站"
+    ],
+    "as_of": "2026-10-30T01:36:28+08:00"
+  },
+  "window_closed": {
+    "detail": {
+      "code": "AFTERSALE_WINDOW_CLOSED",
+      "message": "已过退改办理截止时间",
+      "recoverable": true
+    }
+  },
+  "used": {
+    "detail": {
+      "code": "TICKET_USED",
+      "message": "班次已出发，票证已使用",
+      "recoverable": true
+    }
+  },
+  "trip_after": {
+    "trip_id": "trip_789c114f7eba42c4be8c60c276d730c2",
+    "version": 1,
+    "trip_version": 1,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-11-02T10:05:00+08:00",
+    "intents": [],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-5229c2e5c3424d4991dcbc3926b2c572",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 33800,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001362804564843",
+        "provider_state": "issued",
+        "as_of": "2026-10-30T01:36:28+08:00",
+        "provider_order_ref": "travel_order_ba3dfb830c4d44878f504c95e2747f09",
+        "ticket_ref": "ticket_b000fb4c4bad4333b72a6078892f8035"
+      }
+    ],
+    "tickets": [
+      {
+        "ticket_ref": "ticket_b000fb4c4bad4333b72a6078892f8035",
+        "order_id": "O-5229c2e5c3424d4991dcbc3926b2c572",
+        "fare_fen": 33800,
+        "provider_ref": "travel.rail",
+        "class_ref": "rail.standard",
+        "mode": "rail",
+        "service_no": "G7301",
+        "passenger_ref": "passenger-1",
+        "offer_ref": "offer_0eff20721abbabdbbde26efd",
+        "depart_at": "2026-11-02T10:00:00+08:00",
+        "arrive_at": "2026-11-02T13:00:00+08:00",
+        "version": 1,
+        "state": "issued",
+        "ticket_no": "G7301-B000FB4C4BAD",
+        "class_label": "二等座",
+        "station_refs": [
+          "上海站",
+          "杭州站"
+        ],
+        "as_of": "2026-10-30T01:36:28+08:00"
+      }
+    ],
+    "transfers": [
+      {
+        "ticket_ref": "ticket_b000fb4c4bad4333b72a6078892f8035",
+        "arrival_station": "杭州站",
+        "door_arrival": "2026-11-02T13:25:00+08:00",
+        "transfer_fen": 1200
+      }
+    ],
+    "stale": false
+  }
+}

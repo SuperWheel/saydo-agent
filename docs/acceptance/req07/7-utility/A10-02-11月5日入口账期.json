@@ -1,0 +1,24 @@
+{
+  "accounts": [
+    {
+      "household_ref": "HH-W",
+      "institution_ref": "water",
+      "masked_label": "家庭水费 · 尾号11",
+      "billing_type": "postpaid"
+    },
+    {
+      "household_ref": "HH-E",
+      "institution_ref": "electric",
+      "masked_label": "家庭电费 · 尾号11",
+      "billing_type": "postpaid"
+    },
+    {
+      "household_ref": "HH-P",
+      "institution_ref": "electric",
+      "masked_label": "家庭预付电表 · 尾号06",
+      "billing_type": "prepaid",
+      "meter_ref": "M06"
+    }
+  ],
+  "current_period": "2026-10"
+}

@@ -1,0 +1,68 @@
+{
+  "balance_before_fen": 2865032,
+  "balance_after_fen": 2833032,
+  "trip": {
+    "trip_id": "trip_df1ad02b2747421eb74e335cd9d65d07",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "2026-11-02T14:30:00+08:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:36:58+08:00",
+    "intents": [
+      {
+        "intent_id": "intent_ecece32cd481457d977b803049e6c7c1",
+        "order_id": "O-acb9eebc1dca4b22a6a481c244e7aa6c",
+        "kind": "buy",
+        "state": "issuing",
+        "offer_ref": "offer_42f807d4730e936ecae5f091",
+        "offer": {
+          "offer_ref": "offer_42f807d4730e936ecae5f091",
+          "class_ref": "air.standard",
+          "class_label": "经济舱",
+          "mode": "air",
+          "service_no": "MU5109",
+          "provider_ref": "travel.air",
+          "base_fen": 32000,
+          "depart_at": "2026-11-02T11:08:00+08:00",
+          "arrive_at": "2026-11-02T13:18:00+08:00",
+          "station_refs": [
+            "上海机场",
+            "杭州机场"
+          ]
+        },
+        "passenger_ref": "passenger-1",
+        "paid_fen": 32000,
+        "trip_version": 2,
+        "expires_at": null,
+        "result_at": "2026-10-30T01:38:57+08:00",
+        "version": 1,
+        "as_of": "2026-10-30T01:36:57+08:00"
+      }
+    ],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-acb9eebc1dca4b22a6a481c244e7aa6c",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 32000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001365737320594",
+        "provider_state": "issuing",
+        "as_of": "2026-10-30T01:36:57+08:00",
+        "provider_order_ref": "travel_order_018e7b8b02644dc48751537f3a8e1ad2"
+      }
+    ],
+    "tickets": [],
+    "transfers": [],
+    "stale": false
+  }
+}

@@ -1,10 +1,12 @@
 <script setup>
 // 原票售后（D20）：保留原票 / 改签 / 退票三选一。打开时先查一次退票报价；选改签后列出同交通方式的班次，选中一班再查改签报价。
-// 办理不在这里扣款或退款：推 scene_checkout（trip.change / trip.refund），由银行确认卡办理。已用或超窗时只留「保留原票」。
-import { computed, ref, watch } from 'vue'
+// 办理不在这里扣款或退款：改签要补差时推 scene_checkout 选付款来源；退票、改签到不补差的班次（报价 direction 不是 out）
+// 直接调 H06 出银行确认卡，不带 source_ref。已用或超窗时只留「保留原票」。
+import { computed, inject, ref, watch } from 'vue'
 import { showToast } from 'vant'
-import { aftersaleQuote, getTrip, tripOptions } from '../../../scenes/travelApi'
-import { buildCheckout, hm, md, yuan } from '../../../scenes/travelCheckout'
+import { aftersaleQuote, getTrip, requestSlot, tripOptions, withRequestId } from '../../../scenes/travelApi'
+import { buildCheckout, chargesSource, directProposal, hm, md, yuan } from '../../../scenes/travelCheckout'
+import { confirmCardOf, propose } from '../../../sceneApi'
 import { adaptOption } from '../../../scenes/travelAdapt'
 import { leftMs, stamp } from '../../../scenes/ttl'
 import './trip.css'
@@ -17,6 +19,9 @@ const props = defineProps({
   tripVersion: { type: Number, default: null }, // 当前行程版本：报价后行程被改过，后端办理时会拒绝旧报价
 })
 const emit = defineEmits(['update:show', 'outcome', 'changed'])
+const scene = inject('scene', null)
+// 不扣款的 H06 提交：网络中断、5xx 后报价留在弹层里，再点就是同一请求体，幂等槽给同一个 request_id
+const slot = requestSlot()
 
 const t = computed(() => props.ticket || {})
 const choice = ref('keep')
@@ -151,10 +156,18 @@ async function submit() {
       return
     }
     const op = choice.value === 'change' ? 'trip.change' : 'trip.refund'
-    emit('outcome', { cards: [buildCheckout(op, selected, { tripId: props.tripId, ticket: t.value, newService: newService.value })] })
+    if (chargesSource(op, selected)) {
+      emit('outcome', { cards: [buildCheckout(op, selected, { tripId: props.tripId, ticket: t.value, newService: newService.value })] })
+    } else {
+      const body = directProposal(op, selected, { tripId: props.tripId, sessionId: scene?.sessionId?.() })
+      const out = await withRequestId(slot, 'H06', body, propose)
+      emit('outcome', { cards: [confirmCardOf(out)], trace: out.trace_id })
+    }
     emit('update:show', false)
   } catch (e) {
-    if (live(mySeq, ticketRef)) handle(e)
+    if (!live(mySeq, ticketRef)) return
+    if (!e.status || e.status >= 500) showToast('网络中断，没有确认是否已生成，请重试') // 报价留着，再点即重试
+    else handle(e)
   } finally {
     busy.value = false
   }

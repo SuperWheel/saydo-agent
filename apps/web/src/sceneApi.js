@@ -43,6 +43,14 @@ export const propose = (body) => http.post('/api/scene/proposals', body)
   .then(check((r) => r.action_id && r.digest && r.card && typeof r.card === 'object'
     && r.card.action_id && r.card.digest && r.card.type))
 
+// H06 结果 → 聊天里的确认卡。换款、换来源后后端作废的旧动作放在 card.void_action_ids / void_reason（兼容放在响应顶层），
+// 推进聊天时由 App 的 voidStaleCards 把画面上的旧确认卡、核身卡作废
+export const confirmCardOf = (out) => ({
+  type: 'confirm',
+  ...(out.void_action_ids ? { void_action_ids: out.void_action_ids, void_reason: out.void_reason } : {}),
+  ...out.card,
+})
+
 // H11 本人订单列表：{ items[OrderView], next_cursor }；OrderView 见 H12
 export const orders = ({ domain, trip_id: tripId, tripId: tripId2, cursor, limit } = {}) =>
   http.get(`/api/scene/orders${qs({ domain, trip_id: tripId ?? tripId2, cursor, limit })}`)

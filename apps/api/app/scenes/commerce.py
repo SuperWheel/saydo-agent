@@ -405,7 +405,7 @@ def execute(db: Session, uid: int, operation: str, details: dict, order_id: str)
         )
         return {"provider_state": "accepted", "provider_order_ref": provider_order_ref,
                 "fulfillment_steps": _fulfillment(module, details, clock.now()),
-                "item": {key: details[key] for key in fields}, "receipt_rows": details["rows"][:4]}
+                "item": {key: details[key] for key in fields}}
 
     parent = _purchase_order(db, uid, details["parent_order_id"])
     parent_details = parent.data["details"]

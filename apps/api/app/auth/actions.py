@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..cards import auth_card, confirm_card, notice_card, receipt_card
+from ..cards import auth_card, confirm_card, life_order_card, notice_card, receipt_card
 from ..clock import now
 from ..config import get_settings
 from ..flags import kill_switch_on
@@ -23,7 +23,7 @@ from ..payments import agreement_card, agreement_valid, invite_after
 from ..policy import Decision, PolicyContext, Risk, evaluate, load_rules
 from ..security import breaker, ownership
 from ..tools import REGISTRY, ToolContext, ToolResult
-from ..tools.gateway import GatewayError, execute_write
+from ..tools.gateway import AuthorizationChanged, GatewayError, execute_write
 from . import pay_password
 from .tokens import compute_digest, issue_execution_token, otp_for
 
@@ -240,17 +240,23 @@ def _unchanged(a: PendingAction) -> str:
 def _invalidate(db: Session, a: PendingAction, reason: str) -> Outcome:
     _abandon(db, a, "invalidated")
     audit.record(db, a.trace_id, "action_invalidated", {"action_id": a.id, "reason": reason}, a.session_id)
-    return Outcome("invalidated", notice_card(f"{reason}。本次授权已作废，请重新发起。", "warning"))
+    return Outcome("invalidated", notice_card(f"{reason.rstrip('。')}。本次授权已作废，请重新发起。", "warning"))
 
 
-def _revalidate(db: Session, a: PendingAction) -> Outcome | None:
+def _revalidate(db: Session, a: PendingAction, challenge: AuthChallenge | None = None) -> Outcome | None:
     """执行前用同一个构造器重新取上下文（余额、额度、收款人状态等）；风险比生成确认卡时高，就作废授权。"""
     if not a.nonce.startswith(f"v{AUTH_VERSION}.") or compute_digest(a.tool, a.args, a.user_id, a.nonce) != a.digest:
         return _invalidate(db, a, "确认内容或授权版本已变化")
     if (block := breaker.check(db, user_id=a.user_id, tool=a.tool, session_id=a.session_id, args=a.args)) is not None:
         _invalidate(db, a, "安全保护：" + block.reason)
         return Outcome("invalidated", block.card)
-    decision = decide(db, a.tool, a.args, PolicyEnv(a.user_id, "app", a.display.get("injection_flag", False), exclude=a))
+    try:
+        decision = decide(db, a.tool, a.args, PolicyEnv(a.user_id, "app", a.display.get("injection_flag", False), exclude=a))
+    except AuthorizationChanged as exc:
+        if challenge is not None:
+            challenge.status = "failed"
+        _invalidate(db, a, str(exc))
+        raise ActionError(409, str(exc)) from exc
     audit.record(db, a.trace_id, "policy_revalidated", {"action_id": a.id, **decision.as_dict()}, a.session_id)
     if decision.block:
         return _invalidate(db, a, decision.block_reason or "策略拒绝")
@@ -292,7 +298,15 @@ def confirm(db: Session, *, action_id: str, digest: str, user_id: int) -> Outcom
     if a.status == "expired":
         return Outcome("expired", notice_card(f"确认卡已过期，{_unchanged(a)}。请重新发起。", "warning"))
     if a.status != "pending":
-        raise ActionError(409, f"当前状态为 {a.status}，不能再次确认")
+        message = {
+            "invalidated": "这张确认卡已作废，没有扣款，请按新的确认卡办理。",
+            "awaiting_auth": "这张确认卡已确认，请在原验证卡上完成核身。",
+            "executing": "这笔业务正在办理，请稍后查看结果。",
+            "succeeded": "这笔业务已办完，请查看原回执。",
+            "failed": "这笔业务办理失败，请查看失败原因后重新发起。",
+            "unknown": "这笔业务的结果待核实，请查询原办理记录。",
+        }.get(a.status, "这张确认卡无法再次确认，请查看办理记录。")
+        raise ActionError(409, message)
     if not hmac.compare_digest(digest.encode(), a.digest.encode()):
         audit.record(db, a.trace_id, "digest_mismatch", {"action_id": a.id}, a.session_id)
         raise ActionError(409, "确认内容与原动作不一致，已拒绝")
@@ -330,6 +344,10 @@ def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, us
     ch = db.get(AuthChallenge, challenge_id, with_for_update=True)
     if a.status == "expired":
         return Outcome("expired", notice_card(f"验证超时，本次{a.display['verb']}已取消，{_unchanged(a)}。", "warning"))
+    if (a.status == "succeeded" and a.tool in {"scene.pay", "scene.service", "scene.refund"}
+            and ch.status == "passed" and factor in ch.factors_passed
+            and a.display.get("confirmation", {}).get("challenge_id") == ch.id):
+        return Outcome("succeeded", receipt_card(a, a.result), extra_cards=_scene_order_cards(a))
     if a.status != "awaiting_auth" or ch.status != "pending":
         raise ActionError(409, "当前不在等待验证的状态")
     binding = a.display.get("confirmation", {})
@@ -338,7 +356,7 @@ def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, us
             or binding.get("user_id") != user_id or binding.get("session_id") != a.session_id):
         ch.status = "failed"
         return _invalidate(db, a, "身份验证与本笔确认内容不一致")
-    if (bad := _revalidate(db, a)) is not None:
+    if (bad := _revalidate(db, a, ch)) is not None:
         ch.status = "failed"
         return bad
     if factor not in ch.factors_required or factor not in _factors_of(a):
@@ -399,10 +417,17 @@ def cancel(db: Session, *, action_id: str, user_id: int) -> Outcome:
     return Outcome("cancelled", notice_card(f"已取消，{_unchanged(a)}。"))
 
 
+def _scene_order_cards(a: PendingAction) -> list[dict]:
+    operation = a.args.get("operation")
+    if a.tool == "scene.pay" and a.status == "succeeded" and operation in {"food.buy", "shop.buy"}:
+        return [life_order_card(a.result["order_id"], operation.split(".")[0])]
+    return []
+
+
 def _after_cards(db: Session, a: PendingAction) -> list[dict]:
     from ..tools.wealth import resume_after_assess
 
-    return invite_after(db, a) + resume_after_assess(db, a)
+    return invite_after(db, a) + resume_after_assess(db, a) + _scene_order_cards(a)
 
 
 def _execute(db: Session, a: PendingAction) -> Outcome:
@@ -412,6 +437,9 @@ def _execute(db: Session, a: PendingAction) -> Outcome:
     audit.record(db, a.trace_id, "token_issued", {"action_id": a.id, "jti": jti}, a.session_id)
     try:
         result = execute_write(a, token, db)
+    except AuthorizationChanged as exc:
+        _invalidate(db, a, str(exc))
+        raise ActionError(409, str(exc)) from exc
     except GatewayError as e:
         _abandon(db, a, "failed")
         a.result = {"status": "failed", "error": str(e)}

@@ -32,7 +32,7 @@ const bill = (ref, version, fen, extra = {}) => ({
 })
 const METER = {
   meter_ref: 'M06', household_ref: 'HH-P', balance_fen: 1600, read_at: '2026-11-28T08:00:00+08:00', denoms_fen: [3000, 5000],
-  max_balance_fen: 50000, version: 3, status: 'active',
+  max_balance_fen: 50000, custom_min_fen: 1000, version: 3, status: 'active',
 }
 const PENDING_METER = { ...METER, status: 'topup_pending',
   pending_topup: { amount_fen: 5000, accepted_at: '2026-11-28T10:29:00+08:00' } }
@@ -121,6 +121,16 @@ const payCard = (ref, version, fen, label, name) => ({
   amount_fen: fen, expires_at: DUE, rows: [['户号', label], ['账期', P], ['账单版本', `v${version}`]],
 })
 
+// 两笔合并的付款卡（W11 在前，按账单行顺序）
+const MERGED = {
+  type: 'scene_checkout', operation: 'utility.pay', title: '缴纳家庭水电费 · 2 笔', amount_fen: 12700, expires_at: DUE,
+  items: [{ ref: 'b-w11', ref_version: 1 }, { ref: 'b-e11', ref_version: 1 }],
+  lines: [
+    { ref: 'b-w11', title: '家庭水费 · 尾号11', amount_fen: 4200, subtitle: '水务机构 · 账期 2026-11 · 账单版本 v1' },
+    { ref: 'b-e11', title: '家庭电费 · 尾号11', amount_fen: 8500, subtitle: '供电机构 · 账期 2026-11 · 账单版本 v1' },
+  ],
+}
+
 test.describe('家庭水电卡', () => {
   test('a 两笔账单、电表、规则摘要；只勾 E11 缴费 → 推出付款卡，E11 待确认、W11 仍可勾；重查后以 D07 为准（A10）', async ({ page }) => {
     const { forbidden, card, h11 } = await setup(page)
@@ -182,22 +192,96 @@ test.describe('家庭水电卡', () => {
     expect(forbidden).toEqual([])
   })
 
-  test('a2 同时勾 W11 和 E11 → 恰好推出两张付款卡，各自 ref 和金额正确（A10）', async ({ page }) => {
+  test('a2 同时勾 W11 和 E11 → 合并成一张付款卡：items 带两笔 ref/version，逐笔明细 + 合计 2 笔（A10）', async ({ page }) => {
     const { forbidden, card } = await setup(page)
     await row(card, 'b-w11').click()
     await row(card, 'b-e11').click()
     await expect(card).toContainText('已选 2 笔，合计 ¥127.00')
+    await expect(card).not.toContainText('每笔账单单独确认')
     await card.getByRole('button', { name: '缴所选 2 笔' }).click()
-    await expect(page.getByTestId('checkout-card')).toHaveCount(2)
-    await expectCheckout(page, 0, '缴纳家庭水费', '¥42.00')
-    await expectCheckout(page, 1, '缴纳家庭电费', '¥85.00')
-    expect(await pushedCards(page)).toEqual([
-      payCard('b-w11', 1, 4200, '家庭水费 · 尾号11', '家庭水费'),
-      payCard('b-e11', 1, 8500, '家庭电费 · 尾号11', '家庭电费'),
-    ])
+    await expect(page.getByTestId('checkout-card')).toHaveCount(1)
+    await expectCheckout(page, 0, '缴纳家庭水电费 · 2 笔', '¥127.00')
+    expect(await pushedCards(page)).toEqual([MERGED])
+    const pay = page.getByTestId('checkout-card')
+    await expect(pay.getByTestId('checkout-line')).toHaveCount(2)
+    await expect(pay.getByTestId('checkout-line').nth(0)).toContainText('家庭水费 · 尾号11¥42.00水务机构 · 账期 2026-11 · 账单版本 v1')
+    await expect(pay.getByTestId('checkout-line').nth(1)).toContainText('家庭电费 · 尾号11¥85.00供电机构 · 账期 2026-11 · 账单版本 v1')
+    await expect(pay.getByTestId('checkout-sum')).toHaveText(/合计 2 笔\s*¥127\.00/)
     await expect(row(card, 'b-w11')).toContainText('待确认')
     await expect(row(card, 'b-e11')).toContainText('待确认')
     expect(forbidden).toEqual([])
+  })
+
+  test('a3 两笔合并：H06 只带 items → 一张确认卡逐笔列出 → 核身一次 → 回执每笔写银行已扣款和机构状态、原单号', async ({ page }) => {
+    const { card } = await setup(page)
+    const h06 = []
+    // 后端 resolve_bills 的明细：按 ref 排序，title 是户名，subtitle「机构 · 账期 · vN」
+    const LINES = [
+      { ref: 'b-e11', title: '家庭电费 · 尾号11', subtitle: '供电机构 · 账期 2026-11 · v1', amount_fen: 8500 },
+      { ref: 'b-w11', title: '家庭水费 · 尾号11', subtitle: '水务机构 · 账期 2026-11 · v1', amount_fen: 4200 },
+    ]
+    await page.route('**/api/scene/proposals', (route) => {
+      h06.push(route.request().postDataJSON())
+      return json(route, { action_id: 'A-9', digest: 'dg-A-9-0123456789', trace_id: 'T-9', card: {
+        type: 'confirm', action_id: 'A-9', digest: 'dg-A-9-0123456789', title: '缴纳家庭水电费 · 2 笔',
+        level: 'YELLOW', level_label: '需要确认', reasons: ['向公共事业机构付款'], amount: '127.00', amount_capital: '壹佰贰拾柒元整',
+        amount_fen: 12700, items: LINES, rows: [['付款账户', '本人借记卡 · 6411']], fields: { operation: 'utility.pay' },
+        auth_hint: '确认后默认进行人脸识别，也可改用支付密码。', expires_in_s: 300, status: 'pending',
+      } })
+    })
+    await page.route(/\/api\/actions\/A-9\/confirm$/, (route) => json(route, { status: 'awaiting_auth', card: {
+      type: 'auth', action_id: 'A-9', challenge_id: 'CH-9', digest: 'dg-A-9-0123456789', level: 'YELLOW', mode: 'any',
+      summary: '缴纳家庭水电费 2 笔，共 127.00 元', attempts_left: 3, expires_in_s: 300,
+      factors: [{ factor: 'face', label: '人脸识别（模拟）', passed: false }, { factor: 'pay_password', label: '支付密码', passed: false }],
+    } }))
+    await page.route('**/api/auth/challenges/CH-9/verify', (route) => json(route, { status: 'succeeded', card: {
+      type: 'receipt', status: 'succeeded', status_label: '缴费成功', title: '银行已扣款 2 笔', amount: '127.00',
+      amount_fen: 12700, txn_no: 'TXN-9', action_id: 'A-9', source: '核心系统（模拟）', watermark: '模拟回执 · 非真实交易', rows: [],
+      items: [{ ...LINES[0], order_id: 'O-0001', provider_state: 'pending' }, { ...LINES[1], order_id: 'O-0002', provider_state: 'settled' }],
+    } }))
+
+    await row(card, 'b-w11').click()
+    await row(card, 'b-e11').click()
+    await card.getByRole('button', { name: '缴所选 2 笔' }).click()
+    const pay = page.getByTestId('checkout-card')
+    await pay.getByRole('button', { name: '生成确认卡' }).click()
+    await expect.poll(() => h06.length).toBe(1)
+    expect(h06[0]).toEqual({ operation: 'utility.pay', items: MERGED.items, session_id: 's1', source_ref: 'debit',
+      request_id: expect.any(String) })
+
+    const confirm = page.getByTestId('confirm-card')
+    await expect(confirm.locator('.money')).toHaveText('¥127.00')
+    await expect(confirm).toContainText('壹佰贰拾柒元整')
+    await expect(confirm.getByTestId('confirm-line')).toHaveCount(2)
+    await expect(confirm.getByTestId('confirm-line').nth(0)).toContainText('家庭电费 · 尾号11¥85.00供电机构 · 账期 2026-11 · v1')
+    await expect(confirm.locator('.sum')).toHaveText(/合计 2 笔\s*¥127\.00/)
+    await expect(confirm).toContainText('付款账户本人借记卡 · 6411')
+    await expect(confirm.locator('.reasons')).toHaveText('确认后默认进行人脸识别，也可改用支付密码。')
+    await confirm.getByRole('button', { name: '确认', exact: true }).click()
+    await page.getByTestId('auth-card').getByRole('button', { name: '模拟人脸识别' }).click()
+
+    const receipt = page.getByTestId('receipt-card')
+    await expect(receipt.locator('.status')).toHaveText('银行已扣款 2 笔')
+    const lines = receipt.getByTestId('receipt-line')
+    await expect(lines).toHaveCount(2)
+    await expect(lines.nth(0)).toContainText('供电机构 · 账期 2026-11 · v1 · 原单号 O-0001')
+    await expect(lines.nth(0).locator('.van-tag')).toHaveText(['银行已扣款', '机构受理中'])
+    await expect(lines.nth(1).locator('.van-tag')).toHaveText(['银行已扣款', '已销账'])
+    await expect(receipt).not.toContainText('settled')
+    await expect(receipt.getByRole('button', { name: '查看原单 ›' })).toHaveCount(0)
+  })
+
+  test('a4 两笔合并时一笔账单变了：H06 409 中文句子直接显示在付款卡上', async ({ page }) => {
+    const { card } = await setup(page)
+    await page.route('**/api/scene/proposals', (route) => json(route,
+      { detail: '有账单在确认前发生变化，这次没有扣款，请重新勾选。' }, 409))
+    await row(card, 'b-w11').click()
+    await row(card, 'b-e11').click()
+    await card.getByRole('button', { name: '缴所选 2 笔' }).click()
+    const pay = page.getByTestId('checkout-card')
+    await pay.getByRole('button', { name: '生成确认卡' }).click()
+    await expect(pay.locator('.done-mask')).toHaveText('有账单在确认前发生变化，这次没有扣款，请重新勾选。')
+    await expect(page.getByTestId('confirm-card')).toHaveCount(0)
   })
 
   test('b 已销账、代扣受理中不可勾；切到下一期未出账（A10、A11）', async ({ page }) => {
@@ -419,6 +503,56 @@ test.describe('家庭水电卡', () => {
     await expect(card.getByTestId('meter-row')).toContainText('充值 · 银行已扣 · 机构受理中')
     await expect(page.getByTestId('checkout-card')).toHaveCount(1)
     expect(forbidden).toEqual([])
+  })
+
+  test('d3 自定义金额：输入 80 → 面额取消选中、按 8000 分报价；不是整元、低于下限、超过上限不请求；后端 422 原文显示', async ({ page }) => {
+    let reject = false
+    const { card, calls } = await setup(page, ({ path }) => (path === '/topup-quotes' && reject
+      ? [422, err('INVALID_DENOM', '自定义金额需为 10 元以上的整元金额', { recoverable: false })] : undefined))
+    const sheet = page.getByTestId('utility-topup-sheet')
+    await card.getByTestId('meter-row').getByRole('button', { name: '充值' }).click()
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    await expect(sheet.getByTestId('topup-quote')).toContainText('预计充值后余额¥66.00')
+    const quotes = () => calls.filter((c) => c.path === '/topup-quotes')
+    const custom = sheet.getByTestId('topup-custom')
+    await expect(custom).toHaveAttribute('placeholder', '自定义金额')
+
+    await custom.fill('80')
+    await expect(sheet.getByRole('radio', { name: '¥50.00' })).toHaveAttribute('aria-checked', 'false')
+    await expect(sheet.getByTestId('topup-quote')).toContainText('充值金额¥80.00')
+    await expect(sheet.getByTestId('topup-quote')).toContainText('预计充值后余额¥96.00')
+    expect(quotes().at(-1).body).toEqual({ meter_ref: 'M06', version: 3, denom_fen: 8000 })
+
+    const n = quotes().length
+    const errText = sheet.getByTestId('topup-custom-error')
+    await custom.fill('12.5')
+    await custom.press('Enter')
+    await expect(errText).toHaveText('请输入整元金额，例如 80。')
+    await custom.fill('5')
+    await custom.press('Enter')
+    await expect(errText).toHaveText('充值金额不能低于 ¥10.00。')
+    await custom.fill('500')
+    await custom.press('Enter')
+    await expect(errText).toHaveText('充值后余额不能超过储值上限 ¥500.00，最多还能充 ¥484.00。')
+    await expect(sheet.getByTestId('topup-confirm')).toBeDisabled()
+    await page.waitForTimeout(700)
+    expect(quotes().length).toBe(n)
+
+    reject = true
+    await custom.fill('100')
+    await custom.press('Enter')
+    await expect(sheet.getByTestId('topup-stop')).toHaveText('自定义金额需为 10 元以上的整元金额')
+    reject = false
+    await sheet.getByRole('button', { name: '关闭', exact: true }).click()
+    await card.getByTestId('meter-row').getByRole('button', { name: '充值' }).click()
+    await custom.fill('100')
+    await custom.press('Enter')
+    await expect(sheet.getByTestId('topup-quote')).toContainText('充值金额¥100.00')
+    await sheet.getByTestId('topup-confirm').click()
+    await expect(sheet).toBeHidden()
+    const pushed = (await pushedCards(page)).at(-1)
+    expect(pushed).toMatchObject({ operation: 'utility.topup', ref: 'q-10000', amount_fen: 10000,
+      rows: [['表号', 'M06'], ['充值金额', '¥100.00'], ['预计充值后余额', '¥116.00']] })
   })
 
   test('d2 报价在屏幕上到期：每秒计时自动提示并重报，按钮按新报价可用（A12）', async ({ page }) => {

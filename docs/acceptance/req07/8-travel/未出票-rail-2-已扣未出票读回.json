@@ -1,0 +1,68 @@
+{
+  "balance_before_fen": 2865032,
+  "balance_after_fen": 2831232,
+  "trip": {
+    "trip_id": "trip_19e5f473a813407daf9a48a03b515680",
+    "version": 1,
+    "trip_version": 1,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:36:23+08:00",
+    "intents": [
+      {
+        "intent_id": "intent_c4fecdc08cc14d13a2549b2b3add11cb",
+        "order_id": "O-8896b749cea64294bc5160c35f45e6fc",
+        "kind": "buy",
+        "state": "issuing",
+        "offer_ref": "offer_ed81fca74c9580a2db11d2d2",
+        "offer": {
+          "offer_ref": "offer_ed81fca74c9580a2db11d2d2",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7309",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:08:00+08:00",
+          "arrive_at": "2026-11-02T13:08:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "passenger_ref": "passenger-1",
+        "paid_fen": 33800,
+        "trip_version": 1,
+        "expires_at": null,
+        "result_at": "2026-10-30T01:38:22+08:00",
+        "version": 1,
+        "as_of": "2026-10-30T01:36:22+08:00"
+      }
+    ],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-8896b749cea64294bc5160c35f45e6fc",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 33800,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001362274963010",
+        "provider_state": "issuing",
+        "as_of": "2026-10-30T01:36:22+08:00",
+        "provider_order_ref": "travel_order_b34f3f54cbc644d3b39c318c360b5732"
+      }
+    ],
+    "tickets": [],
+    "transfers": [],
+    "stale": false
+  }
+}

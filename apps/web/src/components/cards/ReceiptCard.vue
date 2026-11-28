@@ -24,7 +24,18 @@ const authorizationRows = computed(() => {
 const scene = inject('scene', null)
 // 兼容旧回执缺少 order_id 的情况，订单号只在 rows 里的「订单号」一行。只认场景回执（banking.execute 的 receipt_rows
 // 带「机构状态」行）；旧的鲜花、蛋糕回执也有「订单号」，但那是 MerchantOrder，H12 查不到，不出原单入口
+// 多笔合并回执（设计稿 PayMerge ④）：items:[{ref,title,subtitle,amount_fen,order_id,provider_state}]，
+// 每笔写银行已扣款和机构状态（码值按 PROVIDER_STATES.utility 转成中文），副标题带原单号；整张回执不出单个原单入口
+const items = computed(() => (Array.isArray(props.card.items) && props.card.items.length ? props.card.items : null))
+const money = computed(() => (props.card.amount ? `¥${props.card.amount}` : items.value && props.card.amount_fen != null ? fen(props.card.amount_fen) : ''))
+const itemSub = (it) => [it.subtitle, it.order_id && !(it.subtitle || '').includes(it.order_id) ? `原单号 ${it.order_id}` : '']
+  .filter(Boolean).join(' · ')
+const itemState = (it) => providerState(it.domain || props.card.domain || 'utility', it.provider_state)
+// 徽章写法和家庭水电卡一致：绿色 success plain、黄色 warning、灰色 default
+const TONE_TAG = { green: ['success', true], yellow: ['warning', false], info: ['primary', true], neutral: ['default', false] }
+const tagOf = (it) => TONE_TAG[itemState(it).tone] || TONE_TAG.neutral
 const orderId = computed(() => {
+  if (items.value) return ''
   if (props.card.order_id) return props.card.order_id
   const rows = props.card.rows || []
   if (!rows.some(([k]) => k === '机构状态')) return ''
@@ -59,9 +70,19 @@ async function queryOrder() {
     <div class="watermark">{{ card.watermark }}</div>
     <div class="status" :class="card.status">
       <van-icon :name="card.status === 'succeeded' ? icon('receipt-success', 'checked') : icon('receipt-pending', 'warning')" size="22" />
-      <span>{{ card.status_label }}</span>
+      <span>{{ items && card.status === 'succeeded' && card.title ? card.title : card.status_label }}</span>
     </div>
-    <div v-if="card.amount" class="money center">¥{{ card.amount }}</div>
+    <div v-if="money" class="money center">{{ money }}</div>
+    <template v-if="items">
+      <div v-for="it in items" :key="it.ref || it.order_id" class="bl" data-testid="receipt-line">
+        <div class="h"><span>{{ it.title }}</span><span class="m">{{ fen(it.amount_fen) }}</span></div>
+        <div v-if="itemSub(it)" class="s">{{ itemSub(it) }}</div>
+        <div class="st">
+          <van-tag type="success" plain>银行已扣款</van-tag>
+          <van-tag v-if="it.provider_state" :type="tagOf(it)[0]" :plain="tagOf(it)[1]">{{ itemState(it).label }}</van-tag>
+        </div>
+      </div>
+    </template>
     <div v-for="[k, v] in card.rows" :key="k" class="row"><span class="k">{{ k }}</span><span class="v">{{ v }}</span></div>
     <div v-if="authorizationRows.length" class="authorization" data-testid="receipt-authorization">
       <div v-for="[k, v] in authorizationRows" :key="k" class="row"><span class="k">{{ k }}</span><span class="v">{{ v }}</span></div>
@@ -97,6 +118,13 @@ async function queryOrder() {
 .status:not(.succeeded) { background: var(--yellow-tint); color: var(--yellow-ink); }
 .status:not(.succeeded) .van-icon { color: var(--yellow-ink); }
 .center { text-align: center; margin: var(--space-1) 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.center:has(+ .bl) { margin-bottom: 0; }
+.bl { position: relative; padding: var(--space-3) 0; }
+.bl + .bl { border-top: 1px solid var(--line-soft); }
+.bl .h { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-body); line-height: 21px; font-weight: 600; }
+.bl .m { font-size: var(--fs-title); line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl .s { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: var(--space-1); }
+.bl .st { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .authorization { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .pending-note { margin-top: var(--space-2); font-size: var(--fs-sm); line-height: 1.55; color: var(--yellow-ink); }
 .queried { margin-top: var(--space-1); font-weight: 600; }

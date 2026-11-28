@@ -7,7 +7,7 @@ import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
 import AddressSheet from './AddressSheet.vue'
 import ConstraintSheet from './ConstraintSheet.vue'
-import { addMin, countdown, dateOf, hm, isoAt, todayCn, toMin, windowLabel, yuan } from './format'
+import { addMin, dateOf, hm, isoAt, todayCn, toMin, validFor, windowLabel, yuan } from './format'
 import { specLabel as specName } from './labels'
 
 const props = defineProps({ card: { type: Object, required: true } })
@@ -368,7 +368,7 @@ function restart() {
             <van-button type="danger" class="b38 block" :loading="busy" :disabled="busy" @click="requote">报价已过期，重新核对价格</van-button>
           </template>
           <template v-else>
-            <div class="meta num">报价在 {{ countdown(left) }} 内有效，确认时银行会再核对价格和库存。</div>
+            <div class="meta num">报价在 {{ validFor(left) }}，确认时银行会再核对价格和库存。</div>
             <div class="btns">
               <van-button size="small" class="b38" @click="restart">重新选择</van-button>
               <van-button size="small" type="danger" class="b38" @click="goConfirm">去确认</van-button>

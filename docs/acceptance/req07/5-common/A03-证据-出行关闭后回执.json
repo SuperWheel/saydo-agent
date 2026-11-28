@@ -1,0 +1,107 @@
+{
+  "trip_id": "trip_acdef3b45d3647309416cd97dc63bd4d",
+  "ledger_before": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "ledger_after_ticket": {
+    "debit_balance": "28,312.32",
+    "spend_count": 1,
+    "spend_total": "338.00",
+    "spend_items": [
+      {
+        "at": "2026-10-30 01:35",
+        "name": "",
+        "amount": "-338.00",
+        "category": "其他"
+      }
+    ],
+    "orders": [
+      {
+        "order_id": "O-7ebf79fb9ac34187b0681d58722810cb",
+        "domain": "travel",
+        "operation": "trip.buy",
+        "summary": "实名购票 G7301 二等座",
+        "amount_fen": 33800,
+        "source_ref": "debit",
+        "bank_state": "paid",
+        "provider_state": "issued",
+        "receipt_ref": "T2026103001350456840136",
+        "stale": false
+      }
+    ]
+  },
+  "h04_travel_off": {
+    "module": "travel",
+    "group": "行程服务",
+    "label": "出行",
+    "scenes": [
+      "出差"
+    ],
+    "connected": false,
+    "version": 2,
+    "catalog_url": "/api/mcp/catalog?service=travel"
+  },
+  "order_detail_after_off": {
+    "order_id": "O-7ebf79fb9ac34187b0681d58722810cb",
+    "domain": "travel",
+    "operation": "trip.buy",
+    "summary": "实名购票 G7301 二等座",
+    "trip_id": "trip_acdef3b45d3647309416cd97dc63bd4d",
+    "parent_order_id": null,
+    "source_ref": "debit",
+    "amount_fen": 33800,
+    "bank_state": "paid",
+    "refund_fen": 0,
+    "receipt_ref": "T2026103001350456840136",
+    "provider_state": "issued",
+    "created_at": "2026-10-30T01:35:04+08:00",
+    "as_of": "2026-10-30T01:35:04+08:00",
+    "stale": true,
+    "source_label": "本人借记卡 · 6688",
+    "provider_order_ref": "travel_order_b461084a7b6441749e12593745778a23",
+    "ticket_ref": "ticket_2c9d9be1b305453883d852f343200255"
+  },
+  "new_quote_after_off": {
+    "status": 409,
+    "data": {
+      "detail": {
+        "code": "MODULE_DISCONNECTED",
+        "message": "出行服务未连接，请到 设置 › MCP 连接 查看。",
+        "recoverable": true,
+        "ref": "travel",
+        "current_version": 2
+      }
+    }
+  },
+  "ledger_end": {
+    "debit_balance": "28,312.32",
+    "spend_count": 1,
+    "spend_total": "338.00",
+    "spend_items": [
+      {
+        "at": "2026-10-30 01:35",
+        "name": "",
+        "amount": "-338.00",
+        "category": "其他"
+      }
+    ],
+    "orders": [
+      {
+        "order_id": "O-7ebf79fb9ac34187b0681d58722810cb",
+        "domain": "travel",
+        "operation": "trip.buy",
+        "summary": "实名购票 G7301 二等座",
+        "amount_fen": 33800,
+        "source_ref": "debit",
+        "bank_state": "paid",
+        "provider_state": "issued",
+        "receipt_ref": "T2026103001350456840136",
+        "stale": true
+      }
+    ]
+  }
+}

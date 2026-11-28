@@ -3,7 +3,7 @@
 // 不可选（eligible:false）的来源整行变淡、单选禁用，原因写在下一行并挂到 aria-describedby。
 // 只在 default_ref 指向可用的借记卡时自动选中；否则留空，等用户主动选（不替用户选心愿罐）。
 // keep=true（外层有未决提议，重试要原样复用当时的来源）时，读到的结果不改所选来源，哪怕它此刻被标为不可选。
-// 读到来源后 emit('loaded', sources)，外层用它拿来源名；外层可调 reload() 重新读。
+// 读到来源后 emit('loaded', sources, 原始响应)，外层用它拿来源名和 requires_source；外层可调 reload() 重新读。
 import { onMounted, ref, watch } from 'vue'
 import { fundingSources } from '../../sceneApi'
 import { fen } from '../../sceneLabels'
@@ -35,7 +35,7 @@ async function load() {
       emit('update:modelValue', def && def.type === 'debit' && def.eligible !== false ? def.source_ref : '')
     }
     state.value = 'ready'
-    emit('loaded', sources.value)
+    emit('loaded', sources.value, r)
   } catch {
     if (my === seq) state.value = 'error'
   }

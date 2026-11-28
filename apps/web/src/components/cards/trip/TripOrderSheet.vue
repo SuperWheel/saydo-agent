@@ -3,7 +3,7 @@
 // 读到出票结果后发 read，让行程卡重读（公共订单详情没有这一步）。
 import { ref, watch } from 'vue'
 import { order } from '../../../scenes/travelApi'
-import { BANK_STATES, TICKET_STATES, pick } from '../../../scenes/travelLabels'
+import { BANK_STATES, pick, ticketState } from '../../../scenes/travelLabels'
 import { mdhm, yuan } from '../../../scenes/travelCheckout'
 import './trip.css'
 
@@ -50,7 +50,7 @@ watch(() => props.orderId, (id) => {
         <div v-else-if="error" class="co red retry"><span>没能取到原单，请稍后重试。</span><button type="button" class="lk sm" @click="load(orderId)">重试</button></div>
         <template v-else-if="view">
           <div class="row"><span class="k">银行</span><span class="v">{{ pick(BANK_STATES, view.bank_state).label }} {{ yuan(view.amount_fen) }}</span></div>
-          <div class="row"><span class="k">出票</span><span class="v">{{ pick(TICKET_STATES, view.provider_state).label }}</span></div>
+          <div class="row"><span class="k">出票</span><span class="v">{{ ticketState(view.provider_state).label }}</span></div>
           <div class="row"><span class="k">数据时间</span><span class="v">{{ mdhm(view.as_of) }}</span></div>
           <div class="cap">{{ view.stale ? '出行服务暂时没有返回最新结果，以上是最后一次查询到的状态。' : '言行按原单查询结果，不会重复扣款。' }}</div>
         </template>

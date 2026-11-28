@@ -982,7 +982,7 @@ test.describe('确认、核身、回执（5.4）', () => {
   })
 })
 
-// OrderView 字段与后端 H11/H12 一致；bank_state 用后端码，provider_state 用各领域真实码（还没有文案的显示原码）
+// OrderView 字段与后端 H11/H12 一致；bank_state 用后端码，provider_state 用各领域真实码（查不到文案的显示「状态未知」）
 const order = (o) => ({ trip_id: null, parent_order_id: null, source_ref: 'debit', refund_fen: 0, receipt_ref: null,
   created_at: '2026-11-28T12:20:00+08:00', as_of: '2026-11-28T12:21:00+08:00', stale: false, ...o })
 const ORDERS = [
@@ -1023,7 +1023,7 @@ test.describe('订单弹层（5.5）', () => {
     await expect(list.locator('.badge', { hasText: '银行 已扣款' })).toHaveCount(2)
     await expect(list.locator('.badge', { hasText: '商家 已取消' })).toBeVisible()
     await expect(list.locator('.badge', { hasText: '银行 退款中' })).toBeVisible() // refund_pending
-    await expect(list.locator('.badge', { hasText: '水电公司 settled' })).toBeVisible() // 7 号还没补文案：显示原码
+    await expect(list.locator('.badge', { hasText: '水电公司 已销账' })).toBeVisible() // 机构码值查 PROVIDER_STATES.utility，不显示原码
     await expect(list.locator('.badge', { hasText: '银行 已退款' })).toBeVisible()
     await expect(list).toContainText('¥36.00')
     await expect(list).toContainText('只显示你本人的订单')
@@ -1143,5 +1143,86 @@ test.describe('订单弹层（5.5）', () => {
     await page.route(H11, (route) => json(route, { items: [] }))
     await page.getByRole('button', { name: '订单' }).click()
     await expect(page.getByTestId('order-list')).toContainText('还没有跨场景订单。点外卖、网购、缴水电费或买票之后会出现在这里。')
+  })
+})
+
+// 澄清卡（设计稿 Clarify.dc.html）：后端 clarify 卡带 missing:[{field,label,presets}]（生日备礼、午餐、出差、网购的追问）
+const LUNCH_CLARIFY = {
+  type: 'clarify', question: '请补充午餐预算和最晚送达时间，例如40 元、12:30。', options: [], scene: 'food', scene_data: {},
+  missing: [
+    { field: 'budget', label: '午餐预算', presets: ['40 元', '50 元', '60 元'] },
+    { field: 'deliver_before', label: '最晚送达时间', presets: ['12:30', '12:40', '13:00'] },
+  ],
+}
+const TIME_CLARIFY = { ...LUNCH_CLARIFY, question: '请补充最晚送达时间，例如12:30。', missing: [LUNCH_CLARIFY.missing[1]] }
+
+test.describe('澄清卡（预设项 + 输入框）', () => {
+  test('一次只问第一项：点预设按原话发回对话（同一 session_id），卡片收起成「你选了 50 元 · 已发送」', async ({ page }) => {
+    const bodies = await mockChat(page, (b, n) => (n === 1 ? [LUNCH_CLARIFY] : [TIME_CLARIFY]))
+    await say(page, '帮我点份午饭')
+    const q = cards(page, 'clarify-card').first()
+    await expect(q.locator('.card-title')).toHaveText('午餐预算是多少？')
+    await expect(q.getByTestId('clarify-option')).toHaveText(['40 元', '50 元', '60 元'])
+    await expect(q).not.toContainText('12:30')
+    await expect(q.getByTestId('clarify-input')).toHaveAttribute('placeholder', '输入午餐预算')
+    await expect(q.getByTestId('clarify-send')).toBeDisabled()
+
+    await q.getByTestId('clarify-option').nth(1).click()
+    await expect.poll(() => bodies.length).toBe(2)
+    expect(bodies[1]).toMatchObject({ session_id: 'S-1', text: '50 元' })
+    expect(bodies[1].selection ?? null).toBeNull()
+    await expect(q.getByTestId('clarify-done')).toHaveText(/你选了\s*50 元\s*已发送/)
+    await expect(q.getByTestId('clarify-option').nth(1)).toHaveClass(/on/)
+    await expect(q.getByTestId('clarify-option').nth(0)).toHaveClass(/dim/)
+    await expect(q.getByTestId('clarify-input')).toHaveCount(0)
+    await expect(page.locator('.chat').getByText('50 元', { exact: true }).first()).toBeVisible() // 用户气泡
+
+    const next = cards(page, 'clarify-card').nth(1)
+    await expect(next.locator('.card-title')).toHaveText('最晚送达时间是几点？')
+  })
+
+  test('自填：输入后发送可点；时间看不懂时红边加一句说明、不发出；改成 12:50 后发出并收起', async ({ page }) => {
+    const bodies = await mockChat(page, (b, n) => (n === 1 ? [TIME_CLARIFY] : [notice('按 12:50 筛选餐品')]))
+    await say(page, '帮我点份午饭')
+    const q = cards(page, 'clarify-card').last()
+    const input = q.getByTestId('clarify-input')
+    const send = q.getByTestId('clarify-send')
+    await input.fill('   ')
+    await expect(send).toBeDisabled()
+    await input.fill('下午吧')
+    await expect(input).toHaveClass(/fill/)
+    await expect(send).toBeEnabled()
+    await send.click()
+    await expect(q.getByTestId('clarify-error')).toHaveText('请输入具体时间，例如 12:30。')
+    await expect(input).toHaveClass(/err/)
+    await page.waitForTimeout(200)
+    expect(bodies).toHaveLength(1)
+
+    await input.fill('12:50')
+    await expect(q.getByTestId('clarify-error')).toHaveCount(0)
+    await input.press('Enter')
+    await expect.poll(() => bodies.length).toBe(2)
+    expect(bodies[1]).toMatchObject({ session_id: 'S-1', text: '12:50' })
+    await expect(q.getByTestId('clarify-done')).toHaveText(/你选了\s*12:50\s*已发送/)
+    await expect(q.getByTestId('clarify-option')).toHaveCount(3)
+    for (let i = 0; i < 3; i += 1) await expect(q.getByTestId('clarify-option').nth(i)).toHaveClass(/dim/)
+  })
+
+  test('没有 missing 时沿用 options：卡头是后端问题，点选带 selection，不出输入框', async ({ page }) => {
+    const pick = { type: 'wealth_pick_confirm', op: 'compare', codes: ['WM01', 'WM02'], pid: 'p1' }
+    const bodies = await mockChat(page, (b, n) => (n === 1 ? [{
+      type: 'clarify', question: '你说的是这几款吗？第一个是稳盈 30 天，第二个是安享 90 天。',
+      options: [{ label: '是这几款，开始对比', detail: '稳盈 30 天：R2；安享 90 天：R2', selection: pick },
+        { label: '不是，我重新说', selection: { type: 'wealth_pick_confirm', op: 'cancel', pid: 'p1' } }],
+    }] : [notice('开始对比')]))
+    await say(page, '第一个和第二个哪个好')
+    const q = cards(page, 'clarify-card').last()
+    await expect(q.locator('.card-title')).toHaveText('你说的是这几款吗？第一个是稳盈 30 天，第二个是安享 90 天。')
+    await expect(q.getByTestId('clarify-input')).toHaveCount(0)
+    await expect(q).toContainText('稳盈 30 天：R2；安享 90 天：R2')
+    await q.getByText('是这几款，开始对比', { exact: true }).click()
+    await expect.poll(() => bodies.length).toBe(2)
+    expect(bodies[1].selection).toEqual(pick)
+    await expect(q.getByTestId('clarify-done')).toContainText('是这几款，开始对比')
   })
 })

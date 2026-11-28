@@ -1,0 +1,36 @@
+{
+  "v1": {
+    "bill_ref": "E11",
+    "household_ref": "HH-E",
+    "version": 1,
+    "period": "2026-11",
+    "due_at": "2026-11-25T23:59:00+08:00",
+    "due_fen": 8500,
+    "status": "unpaid",
+    "auto_debit_state": "none",
+    "order_id": null
+  },
+  "v2": {
+    "bill_ref": "E11",
+    "household_ref": "HH-E",
+    "version": 2,
+    "period": "2026-11",
+    "due_at": "2026-11-25T23:59:00+08:00",
+    "due_fen": 9200,
+    "status": "unpaid",
+    "auto_debit_state": "none",
+    "order_id": null
+  },
+  "ledger_before": {
+    "balanced": true,
+    "debit_balance_fen": 2685142,
+    "debit_ledger_fen": 2685142,
+    "utility_txns": []
+  },
+  "ledger_after_invalid": {
+    "balanced": true,
+    "debit_balance_fen": 2685142,
+    "debit_ledger_fen": 2685142,
+    "utility_txns": []
+  }
+}

@@ -6,6 +6,7 @@ import ConfirmCard from './ConfirmCard.vue'
 import { showToast } from 'vant'
 import { api } from '../../api'
 import { icon } from '../../icons'
+import { reminderText } from '../../sceneLabels'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['select', 'outcome'])
@@ -39,8 +40,10 @@ async function fastForward() { // 演示：快进到临期时间，触发自动�
   busy.value = true
   try {
     const r = await api.fastForward(props.card.due_at)
-    if (!r.events.length) showToast('没有到期的任务')
+    const reminders = (r.reminders || []).map(reminderText).filter(Boolean) // 快进跨过生日、发薪日时的提醒，每条说一句
+    if (!r.events.length && !reminders.length) showToast('没有到期的任务')
     for (const e of r.events) emit('outcome', { message: e.text, cards: e.cards, trace: e.trace_id })
+    for (const text of reminders) emit('outcome', { message: text })
   } catch (e) {
     showToast(e.message)
   } finally {

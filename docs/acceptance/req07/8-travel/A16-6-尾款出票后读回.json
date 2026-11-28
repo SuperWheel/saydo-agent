@@ -1,0 +1,219 @@
+{
+  "balance_before_fen": 2865032,
+  "balance_after_fen": 2831232,
+  "trip": {
+    "trip_id": "trip_4b46f7901574486d86baf5160e32c6ed",
+    "version": 1,
+    "trip_version": 1,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T02:38:38+08:00",
+    "intents": [
+      {
+        "intent_id": "intent_14c0222096cd4910a25c99dffc35338c",
+        "order_id": "O-c917ea19dd2149eaad1ac7e4bf8118bd",
+        "offer_ref": "offer_6dad2e70e83c21bc796296a0",
+        "kind": "hold",
+        "state": "expired",
+        "passenger_ref": null,
+        "offer": {
+          "offer_ref": "offer_6dad2e70e83c21bc796296a0",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7301",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:00:00+08:00",
+          "arrive_at": "2026-11-02T13:00:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "expires_at": "2026-10-30T02:07:28+08:00",
+        "paid_fen": 0,
+        "cancellation_loss_fen": 0,
+        "trip_version": 1,
+        "version": 2,
+        "as_of": "2026-10-30T02:08:34+08:00"
+      },
+      {
+        "intent_id": "intent_cea8625e147643a691af274b4dcc0ca1",
+        "order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "offer_ref": "offer_d9153e678e5e44ce9295fadf",
+        "kind": "presale",
+        "state": "fulfilled",
+        "passenger_ref": "passenger-1",
+        "offer": {
+          "offer_ref": "offer_d9153e678e5e44ce9295fadf",
+          "class_ref": "rail.standard",
+          "class_label": "二等座",
+          "mode": "rail",
+          "service_no": "G7306",
+          "provider_ref": "travel.rail",
+          "base_fen": 33800,
+          "depart_at": "2026-11-02T10:05:00+08:00",
+          "arrive_at": "2026-11-02T13:05:00+08:00",
+          "station_refs": [
+            "上海站",
+            "杭州站"
+          ]
+        },
+        "expires_at": "2026-10-30T05:37:31+08:00",
+        "paid_fen": 5000,
+        "cancellation_loss_fen": 1000,
+        "trip_version": 1,
+        "version": 3,
+        "as_of": "2026-10-30T02:38:37+08:00",
+        "ticket_ref": "ticket_e928686fe65b42d38ca2979b4dd2606e"
+      }
+    ],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-c917ea19dd2149eaad1ac7e4bf8118bd",
+        "operation": "trip.hold",
+        "parent_order_id": null,
+        "source_ref": null,
+        "amount_fen": 0,
+        "bank_state": "unpaid",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "held",
+        "as_of": "2026-10-30T01:37:29+08:00",
+        "provider_order_ref": "travel_order_3824dff786cd4e0bb6b817f0b29ae430"
+      },
+      {
+        "order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "operation": "trip.deposit",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 5000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001373314146720",
+        "provider_state": "presale",
+        "as_of": "2026-10-30T01:37:33+08:00",
+        "provider_order_ref": "travel_order_6f0218f88ec0469ea2823c12cf900907"
+      },
+      {
+        "order_id": "O-7d03060249c94deab2d9c3e9c60990d2",
+        "operation": "trip.balance",
+        "parent_order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "source_ref": "debit",
+        "amount_fen": 28800,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103002383718616950",
+        "provider_state": "issued",
+        "as_of": "2026-10-30T02:38:37+08:00",
+        "provider_order_ref": "travel_order_3c0e08d3b36b4c2aa8a63fa1ba5d1b98",
+        "ticket_ref": "ticket_e928686fe65b42d38ca2979b4dd2606e"
+      }
+    ],
+    "tickets": [
+      {
+        "ticket_ref": "ticket_e928686fe65b42d38ca2979b4dd2606e",
+        "order_id": "O-7d03060249c94deab2d9c3e9c60990d2",
+        "fare_fen": 33800,
+        "provider_ref": "travel.rail",
+        "class_ref": "rail.standard",
+        "mode": "rail",
+        "service_no": "G7306",
+        "passenger_ref": "passenger-1",
+        "offer_ref": "offer_d9153e678e5e44ce9295fadf",
+        "depart_at": "2026-11-02T10:05:00+08:00",
+        "arrive_at": "2026-11-02T13:05:00+08:00",
+        "version": 1,
+        "state": "issued",
+        "ticket_no": "G7306-E928686FE65B",
+        "class_label": "二等座",
+        "station_refs": [
+          "上海站",
+          "杭州站"
+        ],
+        "as_of": "2026-10-30T02:38:37+08:00"
+      }
+    ],
+    "transfers": [
+      {
+        "ticket_ref": "ticket_e928686fe65b42d38ca2979b4dd2606e",
+        "arrival_station": "杭州站",
+        "door_arrival": "2026-11-02T13:30:00+08:00",
+        "transfer_fen": 1200
+      }
+    ],
+    "stale": false
+  },
+  "orders": {
+    "items": [
+      {
+        "order_id": "O-7d03060249c94deab2d9c3e9c60990d2",
+        "domain": "travel",
+        "operation": "trip.balance",
+        "summary": "预售尾款出票 G7306 二等座",
+        "trip_id": "trip_4b46f7901574486d86baf5160e32c6ed",
+        "parent_order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "source_ref": "debit",
+        "amount_fen": 28800,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103002383718616950",
+        "provider_state": "issued",
+        "created_at": "2026-10-30T02:38:37+08:00",
+        "as_of": "2026-10-30T02:38:37+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "travel_order_3c0e08d3b36b4c2aa8a63fa1ba5d1b98",
+        "ticket_ref": "ticket_e928686fe65b42d38ca2979b4dd2606e"
+      },
+      {
+        "order_id": "O-a237f3dfc4ad412cabf6c60d58acee5e",
+        "domain": "travel",
+        "operation": "trip.deposit",
+        "summary": "预售订金 G7306 二等座",
+        "trip_id": "trip_4b46f7901574486d86baf5160e32c6ed",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 5000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001373314146720",
+        "provider_state": "presale",
+        "created_at": "2026-10-30T01:37:33+08:00",
+        "as_of": "2026-10-30T01:37:33+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "travel_order_6f0218f88ec0469ea2823c12cf900907",
+        "intent_id": "intent_cea8625e147643a691af274b4dcc0ca1"
+      },
+      {
+        "order_id": "O-c917ea19dd2149eaad1ac7e4bf8118bd",
+        "domain": "travel",
+        "operation": "trip.hold",
+        "summary": "限时预留 G7301 二等座",
+        "trip_id": "trip_4b46f7901574486d86baf5160e32c6ed",
+        "parent_order_id": null,
+        "source_ref": null,
+        "amount_fen": 0,
+        "bank_state": "unpaid",
+        "refund_fen": 0,
+        "receipt_ref": null,
+        "provider_state": "held",
+        "created_at": "2026-10-30T01:37:29+08:00",
+        "as_of": "2026-10-30T01:37:29+08:00",
+        "stale": false,
+        "provider_order_ref": "travel_order_3824dff786cd4e0bb6b817f0b29ae430",
+        "intent_id": "intent_14c0222096cd4910a25c99dffc35338c"
+      }
+    ],
+    "next_cursor": null
+  }
+}

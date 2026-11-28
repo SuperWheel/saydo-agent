@@ -15,6 +15,10 @@ class GatewayError(Exception):
     pass
 
 
+class AuthorizationChanged(GatewayError):
+    """已确认的办理内容发生变化，需要作废整次授权。"""
+
+
 class ToolViolation(GatewayError):
     """模型越权：调用写工具、夹带白名单外的参数、传非标量参数。熔断器按会话计数。"""
 
@@ -81,6 +85,8 @@ def execute_write(action: PendingAction, token: str, db) -> dict:
     except ownership.OwnershipError as e:
         ownership.record_denied(db, action.user_id, e.model, e.record_id, trace_id=action.trace_id)
         raise GatewayError(str(e)) from e
+    except AuthorizationChanged:
+        raise
     except LedgerError as e:
         raise GatewayError(str(e)) from e
     except Exception as e:

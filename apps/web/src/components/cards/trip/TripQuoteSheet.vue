@@ -1,13 +1,15 @@
 <script setup>
 // 选票弹层：按售卖状态分有票 / 已售罄 / 未开售三种；不符合当前条件的班次只给提醒。从意向进来时是「撤回 / 补尾款」。
-// 只读提醒走 D18；购票、免费预留、机构候补、预售订金、撤回意向、补尾款先 D16 报价，再推 scene_checkout 卡给聊天（本组件不调 H06）。
+// 只读提醒走 D18；购票、免费预留、机构候补、预售订金、撤回意向、补尾款先 D16 报价。要扣款的推 scene_checkout 卡选付款来源；
+// 不扣款的（免费保留、无款候补、撤回意向，报价 direction 不是 out）直接调 H06 出确认卡，不带 source_ref。
 // 每次打开记一个序号：上一次打开时发出的请求回来后不能改动、关闭当前弹层；进行中的提交不因重开弹层解锁。
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { addAlert, disclose, passengers, requestSlot, tripQuote, withRequestId } from '../../../scenes/travelApi'
 import { tripEntry } from '../../../scenes/travelStore'
 import { PROVIDER_LABEL } from '../../../scenes/travelLabels'
-import { buildCheckout, hm, md, weekday, yuan } from '../../../scenes/travelCheckout'
+import { buildCheckout, chargesSource, directProposal, hm, md, weekday, yuan } from '../../../scenes/travelCheckout'
+import { confirmCardOf, propose } from '../../../sceneApi'
 import { deadlineOf, leftMs, stamp } from '../../../scenes/ttl'
 import './trip.css'
 
@@ -23,6 +25,7 @@ const props = defineProps({
   offline: { type: Boolean, default: false }, // 出行未连接：只看不办
 })
 const emit = defineEmits(['update:show', 'outcome', 'changed'])
+const scene = inject('scene', null)
 
 const o = computed(() => props.option || {})
 const from = computed(() => o.value.from_label || '')
@@ -118,7 +121,7 @@ async function run(key, send, onOk) {
   const mySeq = seq
   try {
     const r = await send()
-    onOk(r, mySeq === seq)
+    await onOk(r, mySeq === seq)
   } catch (e) {
     if (mySeq !== seq) return
     showToast(e.message)
@@ -148,8 +151,29 @@ function liveIneligible(offerRef) {
   return live ? live.eligible === false : !!list
 }
 
+// 不扣款操作网络中断、5xx 后未决的 H06 提交 { key, op, quote, snap }：再点同一操作时复用这份报价，
+// 请求体不变，幂等槽给出同一个 request_id（后端同一 request_id 返回原结果），不重新报价
+let direct = null
+const directKey = (op, body) => JSON.stringify([props.tripId, op, body.offer_ref, body.class_ref, body.intent_id || '', body.passenger_ref || ''])
+async function sendDirect(d, current) {
+  try {
+    const body = directProposal(d.op, d.quote, { ...d.snap, sessionId: scene?.sessionId?.() })
+    const out = await withRequestId(slot, 'H06', body, propose)
+    direct = null
+    emit('outcome', { cards: [confirmCardOf(out)], trace: out.trace_id })
+    if (current) emit('update:show', false)
+  } catch (e) {
+    if (!e.status || e.status >= 500) { // 结果未定：留着报价和 request_id，用户再点就是重试
+      if (current) showToast('网络中断，没有确认是否已生成，请重试')
+      return
+    }
+    direct = null
+    throw e // 服务端明确拒绝：按 run 的 4xx 处理（409 关弹层重读）
+  }
+}
+
 // D16 报价 → scene_checkout。提交时就把班次、席别、乘客、许可拍成快照，报价回来后不再读弹层当前状态。
-// D16 不收 request_id：报价本身不动钱，幂等由 scene_checkout 提交时的 request_id 保证
+// D16 不收 request_id：报价本身不动钱，幂等由 H06 提交时的 request_id 保证
 function submitQuote(key, op, intent, extra = {}) {
   const needsGrant = intent !== 'hold' && intent !== 'withdraw'
   const g = needsGrant ? granted.value : null
@@ -168,6 +192,11 @@ function submitQuote(key, op, intent, extra = {}) {
   const snap = {
     tripId: props.tripId, service: { ...o.value }, classLabel: clsObj.value.label,
     passengerLabel: g ? passengerLabel.value : '', grantRef: g?.grant_ref, intent: props.act?.intent,
+  }
+  const dk = directKey(op, body)
+  if (direct && direct.key === dk && leftMs(direct.quote) > 0) { // 上次不扣款提交结果未定：原样重试
+    run(key, async () => null, (_r, current) => sendDirect(direct, current))
+    return
   }
   const ver = props.tripVersion
   run(key, () => tripQuote(props.tripId, body), (quote, current) => {
@@ -197,7 +226,12 @@ function submitQuote(key, op, intent, extra = {}) {
       emit('changed')
       return
     }
-    emit('outcome', { cards: [buildCheckout(op, stamp(quote), snap)] })
+    const q = stamp(quote)
+    if (!chargesSource(op, q)) { // 不扣款：不选付款来源，直接生成确认卡
+      direct = { key: dk, op, quote: q, snap }
+      return sendDirect(direct, current)
+    }
+    emit('outcome', { cards: [buildCheckout(op, q, snap)] })
     if (current) emit('update:show', false)
   })
 }

@@ -131,6 +131,25 @@ def test_template_plan_passes_validator():
     assert goal == "妈妈生日准备" and len(steps) == 5
 
 
+@pytest.mark.parametrize("mode", ["client", "llm_client"])
+def test_future_flower_order_preserves_yuan_nei_budget(request, fake, mode):
+    client = request.getfixturevalue(mode)
+    raw = {"goal": "订花", "event_date": "2026-11-13", "steps": [
+        {"id": "s1", "tool": "merchant_quote", "args": {"category": "flower", "budget_text": "300元内"},
+         "at": "due"},
+        {"id": "s2", "tool": "order_propose", "args": {"quote_id": "{{s1.quote_id}}"},
+         "depends_on": ["s1"], "at": "due"},
+    ]}
+    model = fake(text(json.dumps(raw, ensure_ascii=False)))
+    result = say(client, "下个月13号，买束花，300元内")
+    plan, = result["cards"]
+    assert plan["type"] == "plan" and plan["event_date"] == "2026-11-13"
+    assert plan["steps"][1]["purchase"]["budget_fen"] == 30000
+    assert plan["source"] == ("llm" if mode == "llm_client" else "rule")
+    assert len(model.calls) == (mode == "llm_client")
+    assert "plan_rejected" not in events(client, result["trace_id"])
+
+
 @pytest.mark.parametrize("said,multi", [
     (SAID, True),
     ("帮我订束花和蛋糕", True),

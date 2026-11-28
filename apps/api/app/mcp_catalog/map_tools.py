@@ -3,9 +3,11 @@
 from datetime import datetime, time, timedelta
 from hashlib import sha256
 
+from ..travel_schedule import CITIES, city_name
 from .cal_catalog import TZ, data_field, instant, minutes, register, shift
 from .geo_fixtures import (
     AIR,
+    CITY_ROUTES,
     HUBS,
     RAIL,
     ROUTES,
@@ -208,7 +210,9 @@ def group_cost(ref, n):
 def resolve(name):
     aliases = {"会场": VENUE, "杭州会议会场": VENUE, "铁路到站": HUBS["rail"], "航空到站": HUBS["air"]}
     found = aliases.get(name, name)
-    if any(found in points(ref) for ref in ROUTES):
+    if city_name(found) in CITIES:
+        return city_name(found) + "会场"
+    if any(found in points(ref) for ref in (*ROUTES, *CITY_ROUTES)):
         return found
     raise ValueError("没有该公开点位，请从点位清单选择；不需要填写私人地址")
 
@@ -1146,8 +1150,8 @@ m(
     "这个目的地支持自动估接驳吗？",
     "matches note",
     lambda destination: (
-        destination == VENUE,
-        "可使用会场样例" if destination == VENUE else "未收录目的地，可手填接驳或仅比较票价",
+        city_name(destination) in CITIES,
+        "可使用会场样例" if city_name(destination) in CITIES else "未收录目的地，可手填接驳或仅比较票价",
     ),
     "matches 为真才调用 map.venue_estimate。",
 )

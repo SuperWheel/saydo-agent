@@ -1,0 +1,93 @@
+{
+  "ledger_before": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "ledger_end": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "disclosures_from_ui": [
+    {
+      "request": {
+        "recipient": "food",
+        "purpose": "delivery",
+        "fields": [
+          "address"
+        ],
+        "context_ref": "F11",
+        "allow": false,
+        "request_id": "143c428e-7639-4d50-ac3f-740b4527b2e5"
+      },
+      "status": 200,
+      "result": {
+        "status": "withheld",
+        "recipient": "food",
+        "purpose": "delivery",
+        "subject_ref": null,
+        "context_ref": "F11"
+      }
+    },
+    {
+      "request": {
+        "recipient": "travel",
+        "purpose": "ticketing",
+        "fields": [
+          "identity"
+        ],
+        "subject_ref": "passenger-1",
+        "context_ref": "trip_6ac7e9ec6586481e99d10c91a8253b9e",
+        "allow": false,
+        "request_id": "ccbbe88e-9d8b-45e4-80d2-0daf4d62c48a"
+      },
+      "status": 200,
+      "result": {
+        "status": "withheld",
+        "recipient": "travel",
+        "purpose": "ticketing",
+        "subject_ref": "passenger-1",
+        "context_ref": "trip_6ac7e9ec6586481e99d10c91a8253b9e"
+      }
+    }
+  ],
+  "shop_grant_for_reuse": {
+    "status": "allowed",
+    "grant_ref": "G-98443e030ee34c0b97199832731a8c0b",
+    "expires_at": "2026-10-30T02:05:31+08:00",
+    "recipient": "shop",
+    "purpose": "delivery",
+    "subject_ref": "address-1",
+    "context_ref": "S303",
+    "fields": [
+      "address"
+    ],
+    "module_version": 1,
+    "expires_in_s": 1800
+  },
+  "reuse_shop_grant_for_food_quote": {
+    "status": 409,
+    "data": {
+      "detail": {
+        "code": "DISCLOSURE_SCOPE_CHANGED",
+        "message": "资料用途、接收方或订单已变化，请重新授权",
+        "recoverable": true
+      }
+    }
+  },
+  "reuse_shop_grant_for_ticket_quote": {
+    "status": 409,
+    "data": {
+      "detail": {
+        "code": "DISCLOSURE_SCOPE_CHANGED",
+        "message": "资料用途、接收方或订单已变化，请重新授权",
+        "recoverable": true
+      }
+    }
+  }
+}

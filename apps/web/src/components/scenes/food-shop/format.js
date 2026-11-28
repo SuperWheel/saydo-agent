@@ -48,3 +48,5 @@ export const stamp = (iso) => (dateOf(iso) === todayCn() ? hm(iso) : `${md(iso)}
 
 // 倒计时「4:59」
 export const countdown = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+// 报价有效期：一小时内写「4:59 内有效」；超过一小时写「1 小时 59 分内有效」，不出现「119:58」
+export const validFor = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分内有效` : `${countdown(s)} 内有效`)

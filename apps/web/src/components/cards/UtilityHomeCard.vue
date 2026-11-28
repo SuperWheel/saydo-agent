@@ -100,17 +100,36 @@ function switchPeriod(n) {
   loadBills()
 }
 
+// 机构名（和后端 utility_provider.INSTITUTIONS 一致），用于合并付款卡的明细副标题
+const INSTITUTIONS = { water: '水务机构', electric: '供电机构' }
+
+// 勾几笔就推一张付款卡：1 笔沿用单笔写法（ref/ref_version）；多笔带 items（原样交给 H06）和 lines（付款卡逐笔展示）
 function pay() {
   const list = chosen.value
   if (!list.length) return
-  const cards = list.map(({ acc, bill }) => ({
-    type: 'scene_checkout', operation: 'utility.pay', ref: bill.bill_ref, ref_version: bill.version,
-    title: `缴纳${nameOf(acc)}`, amount_fen: bill.due_fen, expires_at: bill.due_at,
-    rows: [['户号', acc.masked_label], ['账期', bill.period || period.value], ['账单版本', `v${bill.version}`]],
-  }))
+  let card
+  if (list.length === 1) {
+    const { acc, bill } = list[0]
+    card = {
+      type: 'scene_checkout', operation: 'utility.pay', ref: bill.bill_ref, ref_version: bill.version,
+      title: `缴纳${nameOf(acc)}`, amount_fen: bill.due_fen, expires_at: bill.due_at,
+      rows: [['户号', acc.masked_label], ['账期', bill.period || period.value], ['账单版本', `v${bill.version}`]],
+    }
+  } else {
+    const dues = list.map(({ bill }) => bill.due_at).filter(Boolean).sort()
+    card = {
+      type: 'scene_checkout', operation: 'utility.pay',
+      items: list.map(({ bill }) => ({ ref: bill.bill_ref, ref_version: bill.version })),
+      title: `缴纳家庭水电费 · ${list.length} 笔`, amount_fen: total.value, expires_at: dues[0],
+      lines: list.map(({ acc, bill }) => ({
+        ref: bill.bill_ref, title: acc.masked_label, amount_fen: bill.due_fen,
+        subtitle: [INSTITUTIONS[acc.institution_ref], `账期 ${bill.period || period.value}`, `账单版本 v${bill.version}`].filter(Boolean).join(' · '),
+      })),
+    }
+  }
   for (const { bill } of list) pending[bill.bill_ref] = true
   selected.value = []
-  emit('outcome', { cards })
+  emit('outcome', { cards: [card] })
 }
 
 // ---- 电表 ----
@@ -319,7 +338,6 @@ onMounted(loadAll)
               {{ chosen.length ? `缴所选 ${chosen.length} 笔` : '缴所选账单' }}
             </van-button>
           </div>
-          <div class="cap">每笔账单单独确认；没选的账单留在本期待缴。</div>
         </template>
       </section>
 
@@ -332,34 +350,34 @@ onMounted(loadAll)
         </div>
         <template v-else>
         <div v-for="m in meters.list" :key="m.acc.meter_ref" class="item meter" data-testid="meter-row">
-          <div class="main">
-            <span class="name">电表 · 表号 {{ m.acc.meter_ref }}</span>
-            <span class="bal num">{{ yuan(m.data.balance_fen) }}</span>
-          </div>
-          <div class="sub" role="status">
-            <template v-if="m.data.status === 'topup_pending'">
-              <span>充值 · 银行已扣 · 机构受理中</span><van-tag type="warning">待到账</van-tag>
-            </template>
-            <template v-else-if="m.data.status === 'topup_unknown'">
-              <span>充值 · 银行已扣 · 机构结果待确认</span>
-            </template>
-            <template v-else-if="m.data.status === 'active' && m.arrived">
-              <span>实际读数 · 采集于 {{ mmddhm(m.data.read_at) }}</span><van-tag type="success" plain>已到账</van-tag>
-            </template>
-            <template v-else>
-              <span>{{ hhOf(m).no }} · 采集于 {{ mmddhm(m.data.read_at) }}</span>
+          <div class="body">
+            <div class="main"><span class="name">电表 · 表号 {{ m.acc.meter_ref }}</span></div>
+            <div class="sub" role="status">
+              <template v-if="m.data.status === 'topup_pending'">
+                <span>充值 · 银行已扣 · 机构受理中</span><van-tag type="warning">待到账</van-tag>
+              </template>
+              <template v-else-if="m.data.status === 'topup_unknown'">
+                <span>充值 · 银行已扣 · 机构结果待确认</span>
+              </template>
+              <template v-else-if="m.data.status === 'active' && m.arrived">
+                <span>实际读数 · 采集于 {{ mmddhm(m.data.read_at) }}</span><van-tag type="success" plain>已到账</van-tag>
+              </template>
+              <span v-else>{{ hhOf(m).no }} · 采集于 {{ mmddhm(m.data.read_at) }}</span>
+            </div>
+            <div v-if="m.data.status === 'lost' || (m.data.status === 'active' && !m.arrived && lowBadge(m))" class="sub tg">
               <van-tag v-if="m.data.status === 'lost'" type="default">已停用</van-tag>
-              <van-tag v-else-if="lowBadge(m)" type="warning">{{ lowBadge(m) }}</van-tag>
+              <van-tag v-else type="warning">{{ lowBadge(m) }}</van-tag>
+            </div>
+            <div v-if="m.data.status === 'topup_pending'" class="cap ex">余额仍是上次读数，到账后重新读表。</div>
+            <div v-else-if="m.data.status === 'topup_unknown'" class="cap ex">请按原单查询，查询期间不要重复充值。</div>
+          </div>
+          <div class="rt">
+            <span class="amt num">{{ yuan(m.data.balance_fen) }}</span>
+            <template v-if="m.data.status === 'topup_pending' || m.data.status === 'topup_unknown'">
+              <van-button size="small" class="b32" @click="openOrders">查原单</van-button>
+              <van-button size="small" class="b32" :loading="m.busy" @click="refreshMeter(m)">刷新</van-button>
             </template>
-          </div>
-          <div v-if="m.data.status === 'topup_pending'" class="cap">余额仍是上次读数，到账后重新读表。</div>
-          <div v-else-if="m.data.status === 'topup_unknown'" class="cap">请按原单查询，查询期间不要重复充值。</div>
-          <div v-if="m.data.status === 'topup_pending' || m.data.status === 'topup_unknown'" class="ops">
-            <van-button size="small" class="b32" @click="openOrders">查原单</van-button>
-            <van-button size="small" class="b32" :loading="m.busy" @click="refreshMeter(m)">刷新</van-button>
-          </div>
-          <div v-else-if="m.data.status === 'active'" class="ops">
-            <van-button size="small" type="danger" plain class="b32" @click="openTopup(m)">充值</van-button>
+            <van-button v-else-if="m.data.status === 'active'" size="small" class="b32 soft" @click="openTopup(m)">充值</van-button>
           </div>
         </div>
         </template>
@@ -413,7 +431,7 @@ onMounted(loadAll)
 <style scoped>
 .card-title .van-tag.src { background: var(--surface); color: var(--brand-strong); }
 .reason { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin: calc(-1 * var(--space-1)) 0 var(--space-3); }
-.block + .block { margin-top: var(--space-4); }
+.block + .block { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--line); }
 .sec-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); min-height: 20px; }
 .sec { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; color: var(--muted); }
 .nav { display: inline-flex; margin: -6px -6px -6px 0; }
@@ -433,12 +451,12 @@ onMounted(loadAll)
 
 .item { border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3); background: var(--surface); }
 .item + .item { margin-top: var(--space-2); }
-.bill { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.bill { display: flex; gap: 10px; align-items: center; cursor: pointer; }
 .bill.off { cursor: default; }
 .bill.on { border-color: var(--brand); background: var(--brand-soft); }
 .bill.dim { background: var(--surface-2); }
 .bill.dim .amt { color: var(--muted); }
-.chk { flex-shrink: 0; margin-top: 1px; --van-checkbox-size: 20px; }
+.chk { flex-shrink: 0; --van-checkbox-size: 20px; }
 .body { flex: 1; min-width: 0; }
 .main { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); font-size: var(--fs-body); line-height: 21px; font-weight: 600; }
 .name { min-width: 0; }
@@ -447,9 +465,14 @@ onMounted(loadAll)
 .sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: var(--fs-xs); line-height: 18px; color: var(--muted); margin-top: 2px; }
 .note { margin-top: 6px; }
 .note .link { font-size: var(--fs-xs); line-height: 18px; margin-left: 4px; }
-.bal { flex-shrink: 0; font-size: var(--fs-money-md); line-height: 26px; font-weight: 700; }
-.meter .main { align-items: center; }
-.ops { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+/* 电表行两栏：左边表号、户号·采集时间、状态标签；右边余额叠在按钮上，右对齐 */
+.meter { display: flex; gap: 10px; align-items: center; }
+.sub.tg { margin-top: 6px; } /* 标签单独一行：和上一行隔 8px（含行间 2px） */
+.ex { margin-top: var(--space-1); }
+.rt { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); }
+.rt .amt { font-weight: 600; }
+.rt .van-button + .van-button { margin-left: 0; }
+.soft { border: 0; background: var(--brand-soft); color: var(--brand); font-weight: 600; }
 .b32 { height: 32px; min-width: 64px; }
 
 .sum { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); margin-top: var(--space-3); font-size: var(--fs-body); line-height: 21px; }

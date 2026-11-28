@@ -1,0 +1,262 @@
+{
+  "h03_before": {
+    "items": [
+      {
+        "module": "calendar",
+        "group": "行程服务",
+        "label": "日历",
+        "scenes": [
+          "午休点外卖",
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=calendar"
+      },
+      {
+        "module": "map",
+        "group": "行程服务",
+        "label": "地图",
+        "scenes": [
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=map"
+      },
+      {
+        "module": "travel",
+        "group": "行程服务",
+        "label": "出行",
+        "scenes": [
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=travel"
+      },
+      {
+        "module": "food",
+        "group": "生活服务",
+        "label": "外卖",
+        "scenes": [
+          "午休点外卖"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=food"
+      },
+      {
+        "module": "shop",
+        "group": "生活服务",
+        "label": "网购",
+        "scenes": [
+          "网购商品"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=shop"
+      },
+      {
+        "module": "utility",
+        "group": "生活服务",
+        "label": "公共支付",
+        "scenes": [
+          "家庭水电"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=utility"
+      }
+    ],
+    "groups": [
+      "行程服务",
+      "生活服务"
+    ],
+    "connected_count": 6,
+    "total": 6
+  },
+  "h03_after_settings_clicks": {
+    "items": [
+      {
+        "module": "calendar",
+        "group": "行程服务",
+        "label": "日历",
+        "scenes": [
+          "午休点外卖",
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=calendar"
+      },
+      {
+        "module": "map",
+        "group": "行程服务",
+        "label": "地图",
+        "scenes": [
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=map"
+      },
+      {
+        "module": "travel",
+        "group": "行程服务",
+        "label": "出行",
+        "scenes": [
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=travel"
+      },
+      {
+        "module": "food",
+        "group": "生活服务",
+        "label": "外卖",
+        "scenes": [
+          "午休点外卖"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=food"
+      },
+      {
+        "module": "shop",
+        "group": "生活服务",
+        "label": "网购",
+        "scenes": [
+          "网购商品"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=shop"
+      },
+      {
+        "module": "utility",
+        "group": "生活服务",
+        "label": "公共支付",
+        "scenes": [
+          "家庭水电"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=utility"
+      }
+    ],
+    "groups": [
+      "行程服务",
+      "生活服务"
+    ],
+    "connected_count": 6,
+    "total": 6
+  },
+  "h04_requests_from_settings_page": [],
+  "ledger_before": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "ledger_after_browse": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  },
+  "h04_off_shop": {
+    "connected_count": 5,
+    "item": {
+      "module": "shop",
+      "group": "生活服务",
+      "label": "网购",
+      "scenes": [
+        "网购商品"
+      ],
+      "connected": false,
+      "version": 2,
+      "catalog_url": "/api/mcp/catalog?service=shop"
+    }
+  },
+  "h03_after_reset": {
+    "items": [
+      {
+        "module": "calendar",
+        "group": "行程服务",
+        "label": "日历",
+        "scenes": [
+          "午休点外卖",
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=calendar"
+      },
+      {
+        "module": "map",
+        "group": "行程服务",
+        "label": "地图",
+        "scenes": [
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=map"
+      },
+      {
+        "module": "travel",
+        "group": "行程服务",
+        "label": "出行",
+        "scenes": [
+          "出差"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=travel"
+      },
+      {
+        "module": "food",
+        "group": "生活服务",
+        "label": "外卖",
+        "scenes": [
+          "午休点外卖"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=food"
+      },
+      {
+        "module": "shop",
+        "group": "生活服务",
+        "label": "网购",
+        "scenes": [
+          "网购商品"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=shop"
+      },
+      {
+        "module": "utility",
+        "group": "生活服务",
+        "label": "公共支付",
+        "scenes": [
+          "家庭水电"
+        ],
+        "connected": true,
+        "version": 1,
+        "catalog_url": "/api/mcp/catalog?service=utility"
+      }
+    ],
+    "groups": [
+      "行程服务",
+      "生活服务"
+    ],
+    "connected_count": 6,
+    "total": 6
+  }
+}

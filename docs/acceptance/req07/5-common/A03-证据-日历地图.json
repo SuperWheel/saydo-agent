@@ -1,0 +1,149 @@
+{
+  "h04_calendar_off": {
+    "module": "calendar",
+    "group": "行程服务",
+    "label": "日历",
+    "scenes": [
+      "午休点外卖",
+      "出差"
+    ],
+    "connected": false,
+    "version": 2,
+    "catalog_url": "/api/mcp/catalog?service=calendar"
+  },
+  "trip_options_without_map": [
+    {
+      "mode": "rail",
+      "service_no": "G7301",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5101",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7303",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7304",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7305",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7306",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7307",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7308",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7309",
+      "base_fen": 33800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "rail",
+      "service_no": "G7302",
+      "base_fen": 35800,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5103",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5104",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5105",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5106",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5107",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5108",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5109",
+      "base_fen": 32000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    },
+    {
+      "mode": "air",
+      "service_no": "MU5102",
+      "base_fen": 34000,
+      "door_arrival": null,
+      "estimated_total_fen": null
+    }
+  ],
+  "ledger_before": {
+    "debit_balance": "28,650.32",
+    "spend_count": 0,
+    "spend_total": "0.00",
+    "spend_items": [],
+    "orders": []
+  }
+}

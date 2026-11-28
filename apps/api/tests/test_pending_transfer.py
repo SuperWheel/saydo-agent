@@ -329,7 +329,7 @@ def test_completed_action_keeps_existing_conflict_messages(client):
     face = {"factor": "face", "value": f"face-ok:{challenge['digest']}"}
     assert client.post(url, json=face).json()["status"] == "succeeded"
     repeated = confirm_only(client, old)
-    assert repeated.status_code == 409 and repeated.json()["detail"] == "当前状态为 succeeded，不能再次确认"
+    assert repeated.status_code == 409 and repeated.json()["detail"] == "这笔业务已办完，请查看原回执。"
     repeated = client.post(url, json=face)
     assert repeated.status_code == 409 and repeated.json()["detail"] == "当前不在等待验证的状态"
 

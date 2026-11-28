@@ -1,5 +1,6 @@
 """公共支付本地机构。账单、表计实际读数和机构原单与银行账本分别保存。"""
 
+import json
 from datetime import datetime, timedelta
 
 from sqlalchemy import JSON, DateTime, ForeignKey, String, func, select
@@ -10,6 +11,10 @@ from ..config import get_settings
 from ..db import Base
 from ..money import fmt_yuan
 from .common import fail, issue_quote, load_quote, require_module
+
+
+CUSTOM_MIN_FEN = 1000
+INSTITUTIONS = {"water": "水务机构", "electric": "供电机构"}
 
 
 class UtilityBill(Base):
@@ -62,7 +67,7 @@ def _ref(uid, ref):
 
 
 def current_period():
-    return (clock.now().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    return clock.now().strftime("%Y-%m")
 
 
 def accounts(uid):
@@ -140,7 +145,7 @@ def meter(db, uid, meter_ref):
 def meter_view(reading, *, pending=None):
     result = {"meter_ref": reading.meter_ref, "household_ref": reading.household_ref, "balance_fen": reading.balance_fen,
             "read_at": iso(reading.read_at), "denoms_fen": reading.denoms_fen, "max_balance_fen": reading.max_balance_fen,
-            "version": reading.version, "status": reading.status}
+            "custom_min_fen": CUSTOM_MIN_FEN, "version": reading.version, "status": reading.status}
     if pending is not None and reading.status == "active":
         result["status"] = "topup_pending"
         result["pending_topup"] = {"amount_fen": pending.amount_fen, "accepted_at": iso(pending.submitted_at)}
@@ -163,8 +168,10 @@ def pending_topup(db, reading):
 def _check_topup(db, reading, version, denomination):
     if reading.version != version:
         fail(409, "METER_UPDATED", "表计读数已更新，请重新报价", current_version=reading.version)
-    if reading.status != "active" or denomination not in reading.denoms_fen:
+    if reading.status != "active":
         fail(422, "TOPUP_UNAVAILABLE", "表计状态或所选面额不支持充值")
+    if denomination not in reading.denoms_fen and (denomination < CUSTOM_MIN_FEN or denomination % 100):
+        fail(422, "INVALID_DENOM", "自定义金额需为 10 元以上的整元金额")
     pending = pending_topup(db, reading)
     if pending is not None:
         fail(409, "TOPUP_PENDING", "本表已有待到账充值，请查询原单", ref=pending.order_id)
@@ -183,7 +190,8 @@ def topup_quote(db, uid, meter_ref, version, denomination):
     return issue_quote(db, uid, "utility", "utility.topup", {
         "provider_ref": binding(uid, meter_ref)["institution_ref"], "item_ref": meter_ref, "quantity": 1,
         "base_fen": denomination, "fees_fen": 0, "total_fen": denomination, "required_grants": [],
-        "terms": "固定面额充值，以机构确认到账后的表计读数为准", "meter_ref": meter_ref,
+        "terms": ("固定面额充值" if denomination in reading.denoms_fen else "自定义金额充值")
+                 + "，以机构确认到账后的表计读数为准", "meter_ref": meter_ref,
         "meter_version": version, "household_ref": reading.household_ref,
         "projected_balance_fen": reading.balance_fen + denomination})
 
@@ -215,6 +223,23 @@ def resolve(db, uid, operation, ref, version=None):
     else:
         fail(422, "INVALID_OPERATION", "不支持的公共支付操作")
     return {**detail, "risk": "YELLOW", "direction": "out", "module_version": module_version}
+
+
+def resolve_bills(db, uid, items):
+    bills = []
+    lines = []
+    for item in items:
+        bill = resolve(db, uid, "utility.pay", item["ref"], item["ref_version"])
+        bills.append({**bill, "domain": "utility"})
+        account = binding(uid, bill["household_ref"])
+        institution = INSTITUTIONS[account["institution_ref"]]
+        lines.append({"ref": bill["bill_ref"], "ref_version": bill["version"], "title": account["masked_label"],
+                      "subtitle": f"{institution} · 账期 {bill['period']} · v{bill['version']}",
+                      "amount_fen": bill["due_fen"]})
+    refs = [line["ref"] for line in lines]
+    return {"domain": "utility", "direction": "out", "risk": "YELLOW", "module_version": bills[0]["module_version"],
+            "business_key": "utility.pay:batch:" + json.dumps(refs), "title": f"缴纳家庭水电费 · {len(bills)} 笔",
+            "total_fen": sum(line["amount_fen"] for line in lines), "bills": bills, "items": lines}
 
 
 def _receipt(submission):

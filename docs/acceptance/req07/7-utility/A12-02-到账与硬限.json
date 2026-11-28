@@ -1,0 +1,158 @@
+{
+  "credited_reads": [
+    {
+      "order": {
+        "order_id": "O-49f163be0bee4510bc147cf8c144e8ed",
+        "domain": "utility",
+        "operation": "utility.topup",
+        "summary": "家庭预付电表充值",
+        "trip_id": null,
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 5000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026110509000525273174",
+        "provider_state": "credited",
+        "created_at": "2026-11-05T09:00:05+08:00",
+        "as_of": "2026-11-05T09:02:00+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "UTIL-O-49f163be0bee4510bc147cf8c144e8ed",
+        "meter_ref": "M06",
+        "projected_balance_fen": 6600,
+        "actual_balance_fen": 6600,
+        "read_at": "2026-11-05T09:02:00+08:00"
+      },
+      "meter": {
+        "meter_ref": "M06",
+        "household_ref": "HH-P",
+        "balance_fen": 6600,
+        "read_at": "2026-11-05T09:02:00+08:00",
+        "denoms_fen": [
+          3000,
+          5000
+        ],
+        "max_balance_fen": 20000,
+        "version": 2,
+        "status": "active"
+      }
+    },
+    {
+      "order": {
+        "order_id": "O-49f163be0bee4510bc147cf8c144e8ed",
+        "domain": "utility",
+        "operation": "utility.topup",
+        "summary": "家庭预付电表充值",
+        "trip_id": null,
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 5000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026110509000525273174",
+        "provider_state": "credited",
+        "created_at": "2026-11-05T09:00:05+08:00",
+        "as_of": "2026-11-05T09:02:00+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "UTIL-O-49f163be0bee4510bc147cf8c144e8ed",
+        "meter_ref": "M06",
+        "projected_balance_fen": 6600,
+        "actual_balance_fen": 6600,
+        "read_at": "2026-11-05T09:02:00+08:00"
+      },
+      "meter": {
+        "meter_ref": "M06",
+        "household_ref": "HH-P",
+        "balance_fen": 6600,
+        "read_at": "2026-11-05T09:02:00+08:00",
+        "denoms_fen": [
+          3000,
+          5000
+        ],
+        "max_balance_fen": 20000,
+        "version": 2,
+        "status": "active"
+      }
+    }
+  ],
+  "ledger_after_credit": {
+    "balanced": true,
+    "debit_balance_fen": 2680142,
+    "debit_ledger_fen": 2680142,
+    "utility_txns": [
+      {
+        "txn_no": "T2026110509000525273174",
+        "direction": "out",
+        "amount_fen": 5000,
+        "status": "succeeded",
+        "category": "生活缴费",
+        "counterparty": "家庭预付电表充值"
+      }
+    ]
+  },
+  "cap_quote": {
+    "status": 422,
+    "body": {
+      "detail": {
+        "code": "METER_BALANCE_LIMIT",
+        "message": "充值后超过机构储值上限",
+        "recoverable": false
+      }
+    }
+  },
+  "final_meter": {
+    "meter_ref": "M06",
+    "household_ref": "HH-P",
+    "balance_fen": 6600,
+    "read_at": "2026-11-05T09:02:00+08:00",
+    "denoms_fen": [
+      3000,
+      5000
+    ],
+    "max_balance_fen": 10000,
+    "version": 2,
+    "status": "active"
+  },
+  "ledger_final": {
+    "balanced": true,
+    "debit_balance_fen": 2680142,
+    "debit_ledger_fen": 2680142,
+    "utility_txns": [
+      {
+        "txn_no": "T2026110509000525273174",
+        "direction": "out",
+        "amount_fen": 5000,
+        "status": "succeeded",
+        "category": "生活缴费",
+        "counterparty": "家庭预付电表充值"
+      }
+    ]
+  },
+  "orders": [
+    {
+      "order_id": "O-49f163be0bee4510bc147cf8c144e8ed",
+      "domain": "utility",
+      "operation": "utility.topup",
+      "summary": "家庭预付电表充值",
+      "trip_id": null,
+      "parent_order_id": null,
+      "source_ref": "debit",
+      "amount_fen": 5000,
+      "bank_state": "paid",
+      "refund_fen": 0,
+      "receipt_ref": "T2026110509000525273174",
+      "provider_state": "credited",
+      "created_at": "2026-11-05T09:00:05+08:00",
+      "as_of": "2026-11-05T09:02:00+08:00",
+      "stale": false,
+      "source_label": "本人借记卡 · 6688",
+      "provider_order_ref": "UTIL-O-49f163be0bee4510bc147cf8c144e8ed",
+      "meter_ref": "M06",
+      "projected_balance_fen": 6600,
+      "actual_balance_fen": 6600,
+      "read_at": "2026-11-05T09:02:00+08:00"
+    }
+  ]
+}

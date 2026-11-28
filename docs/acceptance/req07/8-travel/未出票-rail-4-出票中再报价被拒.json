@@ -1,0 +1,10 @@
+{
+  "status": 409,
+  "body": {
+    "detail": {
+      "code": "ISSUANCE_PENDING",
+      "message": "已扣款，正在查询原单出票结果",
+      "recoverable": true
+    }
+  }
+}

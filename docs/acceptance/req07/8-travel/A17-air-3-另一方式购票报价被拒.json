@@ -1,0 +1,10 @@
+{
+  "status": 409,
+  "body": {
+    "detail": {
+      "code": "ALREADY_TICKETED",
+      "message": "此行程已有该乘客的有效票证",
+      "recoverable": true
+    }
+  }
+}

@@ -69,10 +69,7 @@ def sources(operation: str, ref: str, uid: UID, db: DB):
     return banking.funding(db, uid, operation, ref)
 
 
-class Proposal(Body):
-    operation: TextRef
-    ref: TextRef
-    ref_version: int = Field(ge=1)
+class ProposalContext(Body):
     session_id: TextRef
     request_id: TextRef
     source_ref: TextRef | None = None
@@ -81,9 +78,31 @@ class Proposal(Body):
     pot_id: TextRef | None = None
 
 
+class ProposalItem(Body):
+    ref: TextRef
+    ref_version: int = Field(ge=1)
+
+
+class Proposal(ProposalContext, ProposalItem):
+    operation: TextRef
+
+
+class UtilityBillProposal(ProposalContext):
+    operation: Literal["utility.pay"]
+    items: list[ProposalItem] = Field(min_length=1, max_length=10)
+
+
 @router.post("/api/scene/proposals")
-def propose(body: Proposal, db: DB, uid: UID):
+def propose(body: Proposal | UtilityBillProposal, db: DB, uid: UID):
     data = body.model_dump(exclude_none=True)
+    if isinstance(body, UtilityBillProposal):
+        items = sorted(data.pop("items"), key=lambda item: item["ref"])
+        if len({item["ref"] for item in items}) != len(items):
+            fail(422, "INVALID_INPUT", "同一张账单只能勾选一次")
+        if len(items) == 1:
+            data.update(items[0])
+        else:
+            data["items"] = items
     if body.source_ref == "pot" or body.pot_id:
         if body.source_ref not in ("pot", "pot:" + (body.pot_id or "")) or not body.pot_id:
             fail(422, "INVALID_SOURCE", "请选择本人的具体心愿罐")

@@ -1,0 +1,24 @@
+{
+  "balance_before_fen": 2865032,
+  "balance_fen": 2865032,
+  "trip": {
+    "trip_id": "trip_432c656220cc48a3b0f505942b9cd48b",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "14:00",
+      "budget_fen": 39000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:37:45+08:00",
+    "intents": [],
+    "alerts": [],
+    "orders": [],
+    "tickets": [],
+    "transfers": [],
+    "stale": false
+  }
+}

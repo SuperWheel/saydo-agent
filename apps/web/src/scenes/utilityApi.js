@@ -50,11 +50,3 @@ export function newRequestId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
-
-// 机构侧状态（订单弹层用）。5 号公共层合并时搬进 sceneLabels.js 的 PROVIDER_STATES.utility；
-// 码值和后端 scenes/utility_provider.py 的 _receipt 一致：pending → settled（缴费）/ credited（充值）
-export const UTILITY_PROVIDER_STATES = {
-  pending: { label: '机构受理中', tone: 'yellow', pending: true },
-  settled: { label: '已销账', tone: 'green' },
-  credited: { label: '已到账', tone: 'green' },
-}

@@ -161,6 +161,15 @@ def test_hold_and_withdraw_without_disclosure(client):
     assert _ledger_rows() == []
 
 
+def test_free_waitlist_has_no_payment_source(client):
+    path, session = _bank_trip(client)
+    standby = inventory(client, path, "rail")["standby"]
+    q = quote(client, path, standby, "waitlist", **_bank_grant(client, path)).json()
+    assert q["total_fen"] == 0 and q["direction"] == "none"
+    _authorize(client, session, q, expected="YELLOW")
+    assert _ledger_rows() == []
+
+
 def test_original_intents_after_edit_and_reopen(client_travel):
     c = client_travel
     path = start(c)
@@ -351,8 +360,14 @@ def _bank_grant(c, path):
 def _proposal_card(c, session, q, expected="RED"):
     req = {"operation":q["operation"], "ref":q["quote_ref"], "ref_version":q["version"], "trip_id":q["trip_id"],
            "session_id":session, "request_id":uuid4().hex}
+    response = c.get("/api/scene/funding-sources", params={"operation": q["operation"], "ref": q["quote_ref"]})
+    assert response.status_code == 200, response.text
+    funding = response.json()
     if q["direction"] == "out":
+        assert funding["requires_source"] is True and funding["default_ref"] == "debit"
         req["source_ref"] = "debit"
+    else:
+        assert funding == {"requires_source": False, "default_ref": None, "sources": []}
     if q.get("grant_ref"):
         req["grant_ref"] = q["grant_ref"]
     prop = c.post("/api/scene/proposals", json=req)
@@ -467,6 +482,12 @@ def test_bank_original_ticket_change_only_charges_difference(client, mode):
     assert now["transfers"][0]["door_arrival"] != original["transfers"][0]["door_arrival"]
     assert [t["state"] for t in now["tickets"]] == ["exchanged","issued"]
     assert _ledger_rows() == [("out",item["base_fen"]),("out",3000)]
+    cheaper = client.post(path + "/aftersale-quotes", json={
+        "ticket_ref": now["tickets"][-1]["ticket_ref"], "op": "change",
+        "new_offer_ref": item["offer_ref"], "class_ref": item["class_ref"],
+    }).json()
+    assert cheaper["direction"] == "in" and cheaper["refund_fen"] == 1000
+    _proposal_card(client, session, cheaper)
     assert ledger_ok(client)
 
 

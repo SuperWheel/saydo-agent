@@ -1,11 +1,13 @@
 """REQ-0007 A10–A13: public HTTP flows backed by the seeded bank and utility databases."""
 
+import pytest
 from sqlalchemy import select
 
 from app.config import get_settings
 from app.db import new_session
-from app.models import Account, Transaction
-from app.scenes.utility_provider import UtilityBill, UtilityMeter
+from app.models import Account, AuthChallenge, PendingAction, Transaction
+from app.scenes import utility
+from app.scenes.utility_provider import UtilityBill, UtilityMeter, UtilitySubmission
 from .conftest import confirm_only, say
 from .helpers import ledger_ok, pass_face
 
@@ -71,7 +73,7 @@ def assert_payment(client, before, order, amount):
 def test_a10_selected_bill_only_and_repeated_monthly_scans(client):
     forward(client, "2026-11-01T09:00")
     entry = ok(client.get(UTILITY + "/accounts"))
-    assert entry["current_period"] == "2026-10"
+    assert entry["current_period"] == "2026-11"
     accounts = entry["accounts"]
     households = [a["household_ref"] for a in accounts if a["billing_type"] == "postpaid"]
     assert set(households) == {"HH-W", "HH-E"}
@@ -82,8 +84,9 @@ def test_a10_selected_bill_only_and_repeated_monthly_scans(client):
     november = forward(client, "2026-11-05T09:00")
     assert sorted((e["bill_ref"], e["due_fen"]) for e in november) == [("E11", 8500), ("W11", 4200)]
     assert forward(client, "2026-11-05T09:00") == []
-    water = bill(client, "HH-W")
-    electricity = bill(client, "HH-E")
+    water = bill(client, "HH-W", entry["current_period"])
+    electricity = bill(client, "HH-E", entry["current_period"])
+    assert water["due_at"][:10] == electricity["due_at"][:10] == "2026-11-25"
     assert water["status"] == electricity["status"] == "unpaid"
     before = funds()
     assert before[1] == original_transactions
@@ -91,9 +94,14 @@ def test_a10_selected_bill_only_and_repeated_monthly_scans(client):
     body = proposal(session, "utility.pay", electricity["bill_ref"], electricity["version"], "pay-e11")
     proposed = ok(client.post(PROPOSALS, json=body))
     assert ok(client.post(PROPOSALS, json=body)) == proposed
+    assert proposed["card"]["fields"]["ref"] == "E11" and "items" not in proposed["card"]
+    singleton = {k: v for k, v in body.items() if k not in {"ref", "ref_version"}}
+    singleton["items"] = [{"ref": "E11", "ref_version": electricity["version"]}]
+    assert ok(client.post(PROPOSALS, json=singleton)) == proposed
     auth = challenge(client, proposed["card"])
     assert funds() == before and orders(client) == []
-    assert pass_face(client, auth)["status"] == "succeeded"
+    result = pass_face(client, auth)
+    assert result["status"] == "succeeded" and "items" not in result["card"]
     order, = orders(client)
     url = ORDERS + "/" + order["order_id"]
     pending = ok(client.get(url))
@@ -109,7 +117,7 @@ def test_a10_selected_bill_only_and_repeated_monthly_scans(client):
     assert (paid["status"], paid["order_id"]) == ("settled", order["order_id"])
     assert bill(client, "HH-W") == water
     december = forward(client, "2026-12-05T09:00")
-    assert ok(client.get(UTILITY + "/accounts"))["current_period"] == "2026-11"
+    assert ok(client.get(UTILITY + "/accounts"))["current_period"] == "2026-12"
     assert len(december) == 2 and {e["household_ref"] for e in december} == set(households)
     assert all(e["period"] == "2026-12" and e["bill_ref"] not in {"W11", "E11"} for e in december)
     assert forward(client, "2026-12-05T09:00") == []
@@ -284,3 +292,159 @@ def test_a13_rule_pause_disconnect_and_restore_preserve_receipt(client):
     detail = ok(client.get(detail_url))
     assert not detail["stale"] and detail["receipt_ref"] == order["receipt_ref"]
     assert len(orders(client)) == 1 and funds()[1] == before[1] and ledger_ok(client)
+
+
+def bill_selection(client):
+    forward(client, "2026-11-05T09:00")
+    bills = [bill(client, household) for household in ("HH-W", "HH-E")]
+    return {"session_id": say(client, "你好")["session_id"], "operation": "utility.pay", "source_ref": "debit",
+            "request_id": "combined-bills", "items": [{"ref": b["bill_ref"], "ref_version": b["version"]} for b in bills]}
+
+
+def test_combined_bills_one_authorization_two_payments_and_replay(client):
+    body = bill_selection(client)
+    before = funds()
+    card = ok(client.post(PROPOSALS, json=body))["card"]
+    lines = [{"ref": "E11", "title": "家庭电费 · 尾号11", "subtitle": "供电机构 · 账期 2026-11 · v1", "amount_fen": 8500},
+             {"ref": "W11", "title": "家庭水费 · 尾号11", "subtitle": "水务机构 · 账期 2026-11 · v1", "amount_fen": 4200}]
+    assert (card["type"], card["title"], card["amount_fen"], card["items"]) == (
+        "confirm", "缴纳家庭水电费 · 2 笔", 12700, lines)
+    for request_id in (body["request_id"], "same-selection"):
+        replay = ok(client.post(PROPOSALS, json={**body, "request_id": request_id, "items": body["items"][::-1]}))
+        assert (replay["action_id"], replay["digest"]) == (card["action_id"], card["digest"])
+    auth = challenge(client, card)
+    assert funds() == before and orders(client) == []
+    result = pass_face(client, auth)
+    receipt = result["card"]
+    assert (result["status"], receipt["type"], receipt["title"], receipt["amount_fen"]) == (
+        "succeeded", "receipt", "银行已扣款 2 笔", 12700)
+    assert pass_face(client, auth) == result
+    listed = orders(client)
+    order_ids = {order["order_id"] for order in listed}
+    assert len(listed) == len(order_ids) == 2
+    assert {item["order_id"] for item in receipt["items"]} == order_ids
+    txn_rows = set()
+    for line, item in zip(lines, receipt["items"], strict=True):
+        detail = ok(client.get(ORDERS + "/" + item["order_id"]))
+        assert detail["bill_ref"] == line["ref"] and detail["amount_fen"] == line["amount_fen"]
+        assert item == {**line, "order_id": detail["order_id"], "provider_state": "pending"}
+        assert (detail["provider_state"], detail["bank_state"]) == ("pending", "paid")
+        txn_rows.add((detail["receipt_ref"], before[2], "out", line["amount_fen"], "succeeded"))
+    assert funds() == (before[0] - 12700, before[1] | txn_rows, before[2])
+    with new_session() as db:
+        challenges = db.scalars(select(AuthChallenge).where(AuthChallenge.action_id == card["action_id"])).all()
+        assert [(ch.id, ch.status) for ch in challenges] == [(auth["challenge_id"], "passed")]
+        submissions = db.scalars(select(UtilitySubmission)).all()
+        assert {(s.order_id, s.target_ref, s.amount_fen) for s in submissions} == {
+            (i["order_id"], i["ref"], i["amount_fen"]) for i in receipt["items"]}
+    forward(client, "2026-11-05T09:02")
+    for item in receipt["items"]:
+        assert ok(client.get(ORDERS + "/" + item["order_id"]))["provider_state"] == "settled"
+    assert pass_face(client, auth) == result and ledger_ok(client)
+
+
+@pytest.mark.parametrize("change", ["before_confirm", "before_verify", "auto_debit", "same_total", "during_submit"])
+def test_combined_changed_bill_voids_whole_authorization(client, monkeypatch, change):
+    body = bill_selection(client)
+    before = funds()
+    card = ok(client.post(PROPOSALS, json=body))["card"]
+    auth = None if change == "before_confirm" else challenge(client, card)
+    uid = get_settings().demo_user_id
+    if change == "during_submit":
+        # The second institution rejects its bill after the first submission has been written.
+        original_execute = utility.execute
+
+        def amend_second(db, user_id, operation, details, order_id):
+            if details["bill_ref"] == "W11":
+                assert db.scalar(select(UtilitySubmission.target_ref)) == "E11"
+                db.get(UtilityBill, (uid, "W11")).version += 1
+            return original_execute(db, user_id, operation, details, order_id)
+
+        monkeypatch.setattr(utility, "execute", amend_second)
+    else:
+        with new_session() as db:
+            changed = db.get(UtilityBill, (uid, "W11"))
+            if change == "auto_debit":
+                changed.auto_debit_state = "accepted"
+            elif change == "same_total":
+                changed.due_fen += 100
+                db.get(UtilityBill, (uid, "E11")).due_fen -= 100
+            else:
+                changed.version += 1
+            db.commit()
+    if auth:
+        response = client.post(f"/api/auth/challenges/{auth['challenge_id']}/verify",
+                               json={"factor": "face", "value": "face-ok:" + auth["digest"]})
+    else:
+        response = confirm_only(client, card)
+    assert response.status_code == 409 and response.json()["detail"] == "有账单在确认前发生变化，这次没有扣款，请重新勾选。"
+    with new_session() as db:
+        action = db.get(PendingAction, card["action_id"])
+        assert (action.status, action.reserved_fen) == ("invalidated", 0)
+        assert db.scalar(select(UtilitySubmission.order_id)) is None
+    assert funds() == before and orders(client) == [] and ledger_ok(client)
+    for household in ("HH-E", "HH-W"):
+        assert bill(client, household)["order_id"] is None
+
+
+def test_combined_revised_selection_replaces_old_card(client):
+    body = bill_selection(client)
+    original = ok(client.post(PROPOSALS, json=body))["card"]
+    with new_session() as db:
+        corrected = db.get(UtilityBill, (get_settings().demo_user_id, "W11"))
+        corrected.version, corrected.due_fen = 2, 4300
+        db.commit()
+    body["items"][0]["ref_version"] = 2
+    updated = ok(client.post(PROPOSALS, json={**body, "request_id": "corrected"}))["card"]
+    assert updated["void_action_ids"] == [original["action_id"]]
+    assert updated["amount_fen"] == 12800 and updated["digest"] != original["digest"]
+    assert confirm_only(client, original).status_code == 409
+
+
+def test_bill_selection_shape(client):
+    item = {"ref": "E11", "ref_version": 1}
+    basic = {"operation": "utility.pay", "session_id": "unused", "request_id": "invalid"}
+    for payload in ({"items": [item], **item}, {"items": [item], "ref": "E11"},
+                    {"items": [item], "ref_version": 1}, {"items": [item, item]},
+                    {"items": []}, {"items": [{**item, "ref": str(i)} for i in range(11)]},
+                    {"items": [{"ref": "E11"}]}, {"items": [item], "operation": "utility.topup"},
+                    {"items": [item], "operation": "shop.buy"}):
+        response = client.post(PROPOSALS, json={**basic, **payload})
+        assert response.status_code == 422 and response.json()["detail"]["code"] == "INVALID_INPUT"
+
+
+def test_bill_selection_validates_all_ten_before_proposing(client):
+    forward(client, "2026-11-05T09:00")
+    bills = [bill(client, household, period) for period in ("2026-11", "2026-10", "2026-08", "2026-07", "2026-06")
+             for household in ("HH-E", "HH-W")]
+    items = [{"ref": b["bill_ref"], "ref_version": b["version"]} for b in bills]
+    body = {"session_id": say(client, "你好")["session_id"], "operation": "utility.pay",
+            "request_id": "ten-bills", "items": items}
+    stale = [*items[:-1], {**items[-1], "ref_version": 2}]
+    response = client.post(PROPOSALS, json={**body, "items": stale})
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "BILL_UPDATED"
+    with new_session() as db:
+        assert db.scalar(select(PendingAction.id).where(PendingAction.tool == "scene.pay")) is None
+    card = ok(client.post(PROPOSALS, json=body))["card"]
+    assert len(card["items"]) == 10 and card["amount_fen"] == sum(b["due_fen"] for b in bills)
+
+
+def test_custom_topup_quote_and_payment(client):
+    meter = ok(client.get(METER))
+    assert meter["custom_min_fen"] == 1000
+    quote_url = UTILITY + "/topup-quotes"
+    selection = {"meter_ref": meter["meter_ref"], "version": meter["version"]}
+    for amount, code, message in ((1050, "INVALID_DENOM", "自定义金额需为 10 元以上的整元金额"),
+                                  (900, "INVALID_DENOM", "自定义金额需为 10 元以上的整元金额"),
+                                  (18500, "METER_BALANCE_LIMIT", "充值后超过机构储值上限")):
+        response = client.post(quote_url, json={**selection, "denom_fen": amount})
+        assert response.status_code == 422
+        assert (response.json()["detail"]["code"], response.json()["detail"]["message"]) == (code, message)
+    cap = meter["max_balance_fen"] - meter["balance_fen"]
+    assert ok(client.post(quote_url, json={**selection, "denom_fen": cap}))["projected_balance_fen"] == meter["max_balance_fen"]
+    quote = ok(client.post(quote_url, json={**selection, "denom_fen": 1000}))
+    assert (quote["total_fen"], quote["projected_balance_fen"]) == (1000, 2600)
+    body = proposal(say(client, "你好")["session_id"], "utility.topup", quote["quote_ref"], quote["version"], "custom")
+    before = funds()
+    receipt = pass_face(client, challenge(client, ok(client.post(PROPOSALS, json=body))["card"]))["card"]
+    assert_payment(client, before, ok(client.get(ORDERS + "/" + receipt["order_id"])), 1000)

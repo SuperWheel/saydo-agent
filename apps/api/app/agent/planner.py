@@ -317,11 +317,11 @@ def uses_pot(text: str) -> bool:
 
 def _amount_of(text) -> int | None:
     """模型填的金额常带口语后缀（「300左右」「500元以内」）：去掉再解析，金额本身仍要是用户说过的。"""
-    return parse_amount(re.sub(r"(?:块钱|钱|左右|上下|以内|以下|之内)+$", "", str(text).strip()))
+    return parse_amount(re.sub(r"(?:块钱|钱|左右|上下|以内|以下|之内|(?<=[元块])内)+$", "", str(text).strip()))
 
 
 def shopping_budget(text: str) -> str | None:
-    m = re.search(rf"({_MONEY})\s*(?:以内|以下|之内|预算)", text)
+    m = re.search(rf"({_MONEY})\s*(?:以内|以下|之内|[元块]\s*内|预算)", text)
     m = m or re.search(rf"(?:预算|不超过|最多|上限)\s*({_MONEY})", text)
     # 「600块钱的鞋子」「300左右的花」：商品前面的价钱也当预算上限
     m = m or re.search(rf"({_MONEY})\s*钱?\s*(?:左右|上下)?\s*的\s*[^\s，,。；;]+", text)

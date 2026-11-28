@@ -6,7 +6,7 @@ import { deadlineOf, leftMs, stamp } from '../../../scenes/ttl'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
 import AddressSheet from './AddressSheet.vue'
-import { countdown, windowLabel, yuan } from './format'
+import { validFor, windowLabel, yuan } from './format'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome'])
@@ -209,7 +209,8 @@ function swap() {
               <div v-if="focus" class="l2"><span>{{ quoteSel?.size }} 码 × {{ quoteSel?.qty }}</span></div>
               <template v-else>
                 <div class="l2"><span v-if="i === 0" class="pill">推荐</span><span>{{ it.reason }}</span></div>
-                <div v-if="it.attributes?.description" class="l3">{{ it.attributes.description }}</div>
+                <!-- 后端非健步款的推荐理由就是商品卖点（reason = description），相同时只显示一行 -->
+                <div v-if="it.attributes?.description && it.attributes.description !== it.reason" class="l3">{{ it.attributes.description }}</div>
                 <div class="l3">预计 {{ it.lead_days }} 天送达 · 运费以核价为准</div>
               </template>
             </button>
@@ -251,7 +252,7 @@ function swap() {
           </div>
           <van-button v-if="expired" type="danger" class="b38 block" :loading="busy" :disabled="busy" @click="requote">报价已过期，重新核对价格</van-button>
           <template v-else>
-            <div class="meta num">报价在 {{ countdown(left) }} 内有效，确认时银行会再核对价格和库存。</div>
+            <div class="meta num">报价在 {{ validFor(left) }}，确认时银行会再核对价格和库存。</div>
             <div class="btns">
               <van-button size="small" class="b38" @click="swap">换一款</van-button>
               <van-button size="small" type="danger" class="b38" @click="goConfirm">去确认</van-button>

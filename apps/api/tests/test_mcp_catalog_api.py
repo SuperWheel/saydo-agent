@@ -112,7 +112,8 @@ def test_catalog_sku_handoff_requires_real_scene_consent_and_bank_confirmation(c
                 "grant_ref": grant["grant_ref"]}
     _, challenge = challenged(client, proposal)
     assert postings(checkpoint) == []
-    assert ok(face_request(client, challenge))["status"] == "succeeded"
+    receipt = ok(face_request(client, challenge))
+    assert receipt["status"] == "succeeded"
     assert [p.amount_fen for p in postings(checkpoint) if p.direction == "out"] == [price]
-    assert face_request(client, challenge).status_code == 409
+    assert ok(face_request(client, challenge)) == receipt
     assert [p.amount_fen for p in postings(checkpoint) if p.direction == "out"] == [price]

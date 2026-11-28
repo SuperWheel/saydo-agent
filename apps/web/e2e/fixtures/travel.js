@@ -194,6 +194,21 @@ export async function mockTravel(page, { cards = [DRAFT_CARD], chatText = '比�
     record(route, 'H12')
     return reply(route, 'H12', () => ({}))
   })
+  // H06：不扣款的出行操作（退票、免费保留、无款候补、撤回、改签不补差）由场景卡直接提交，不带 source_ref
+  let actionSeq = 0
+  await page.route('**/api/scene/proposals', (route) => {
+    const c = record(route, 'H06')
+    return reply(route, 'H06', () => {
+      if (c.body.source_ref) return err('SOURCE_FIXED', '此操作无需选择付款来源', 422)
+      actionSeq += 1
+      const action_id = `A-${actionSeq}`
+      return { action_id, digest: `d-${actionSeq}`, trace_id: `t-${actionSeq}`, card: {
+        type: 'confirm', action_id, digest: `d-${actionSeq}`, title: `业务办理 ${c.body.operation}`, rows: [['业务', c.body.operation]],
+        fields: { operation: c.body.operation, ref: c.body.ref, source_ref: null }, level: 'YELLOW', level_label: '需要确认', reasons: [],
+        expires_at: T('10:45', '2026-11-28'), expires_in_s: 300, status: 'pending', amount: '0.00',
+      } }
+    })
+  })
   await page.route(/\/api\/scene\/profile-refs(\?.*)?$/, (route) => {
     record(route, 'H13')
     return reply(route, 'H13', () => state.passengers)

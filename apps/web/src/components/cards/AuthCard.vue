@@ -1,11 +1,13 @@
 <script setup>
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onUnmounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { api } from '../../api'
 import { icon } from '../../icons'
+import { order as fetchOrder } from '../../sceneApi'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome'])
+const scene = inject('scene', null)
 
 const cur = ref(props.card)
 const code = ref('')
@@ -15,6 +17,8 @@ const busy = ref('')
 const message = ref('')
 const ended = ref('')
 const left = ref(null)
+const doneOrder = ref('') // 已办完的原单号：显示「查看原单」，不引导重新下单
+const undecided = ref(false) // 上一次提交网络中断、没拿到结果：服务端可能已办完
 let expiryTimer
 
 const isRed = computed(() => cur.value.level
@@ -93,14 +97,43 @@ async function verify() {
       }[out.status] || '验证流程已结束')
     }
   } catch (e) {
-    if ([404, 409, 410].includes(e.status)) {
+    if (e.status === 409 || e.status === 410) {
+      await settleRejected(e)
+    } else if (e.status === 404) {
       finish({ status: 'invalidated' }, '验证已失效，请重新发起')
     } else {
+      if (!e.status || e.status >= 500) undecided.value = true
       message.value = '提交验证失败，请重试'
     }
   } finally {
     busy.value = ''
   }
+}
+
+// 409/410：可能是上一次提交其实已办完（响应丢了），不能直接说失效。
+// 后端在错误里带原单号（err.ref）时读原单 H12：查得到就是已办完，给「查看原单」；查不到才算失效。
+// 后端没有按动作读状态的接口；没带 ref 时，若上一次提交结果未定，提示去订单核对原单，不引导重新下单。
+async function settleRejected(e) {
+  if (e.ref) {
+    try {
+      const o = await fetchOrder(e.ref)
+      if (o?.order_id) {
+        doneOrder.value = o.order_id
+        finish({ status: 'succeeded' }, '这笔已办理完成')
+        return
+      }
+    } catch { /* 查不到原单：按下面的规则处理 */ }
+  }
+  if (undecided.value) {
+    finish({ status: 'unknown' }, '这笔可能已办理完成，请先查看订单，不要重新下单')
+    return
+  }
+  finish({ status: 'invalidated' }, '验证已失效，请重新发起')
+}
+
+function openDone() {
+  if (doneOrder.value) scene?.openOrder?.(doneOrder.value)
+  else scene?.openOrders?.()
 }
 
 async function cancel() {
@@ -130,6 +163,9 @@ const factorNames = { face: '人脸识别', sms: '短信验证码', pay_password
     </div>
     <div class="summary">{{ cur.summary }}</div>
     <div v-if="closed" class="done-mask">{{ typeof closed === 'string' ? closed : '验证已失效，请重新发起' }}</div>
+    <div v-if="ended && (doneOrder || ended.startsWith('这笔可能'))" class="auth-actions">
+      <van-button plain size="mini" data-testid="auth-open-order" @click="openDone">{{ doneOrder ? '查看原单' : '查看订单' }}</van-button>
+    </div>
     <template v-else>
       <div v-for="f in anyOne ? [active].filter(Boolean) : cur.factors" :key="f.factor" class="row step">
         <span class="k">{{ f.label }}</span>

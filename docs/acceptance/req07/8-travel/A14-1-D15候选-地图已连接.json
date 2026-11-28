@@ -1,0 +1,58 @@
+[
+  {
+    "offer_ref": "offer_e40564af5190e4935d6373fe",
+    "provider_ref": "travel.rail",
+    "class_ref": "rail.standard",
+    "class_label": "二等座",
+    "mode": "rail",
+    "service_no": "G7301",
+    "variant": "standard",
+    "depart_at": "2026-11-02T10:00:00+08:00",
+    "arrive_at": "2026-11-02T13:00:00+08:00",
+    "station_refs": [
+      "上海站",
+      "杭州站"
+    ],
+    "base_fen": 33800,
+    "sale_state": "available",
+    "wait_supported": false,
+    "deposit_fen": 0,
+    "cancellation_loss_fen": 0,
+    "eligible": true,
+    "reason": "",
+    "terms": "退票费18元，改签手续费10元。发车或起飞前30分钟截止退改。",
+    "transfer_fen": 1200,
+    "transfer_minutes": 25,
+    "door_arrival": "2026-11-02T13:25:00+08:00",
+    "estimated_total_fen": 35000,
+    "on_time": true
+  },
+  {
+    "offer_ref": "offer_e5eb2da8d5a4a8be64959d62",
+    "provider_ref": "travel.air",
+    "class_ref": "air.standard",
+    "class_label": "经济舱",
+    "mode": "air",
+    "service_no": "MU5101",
+    "variant": "standard",
+    "depart_at": "2026-11-02T11:00:00+08:00",
+    "arrive_at": "2026-11-02T13:10:00+08:00",
+    "station_refs": [
+      "上海机场",
+      "杭州机场"
+    ],
+    "base_fen": 32000,
+    "sale_state": "available",
+    "wait_supported": false,
+    "deposit_fen": 0,
+    "cancellation_loss_fen": 0,
+    "eligible": false,
+    "reason": "预计到会场时间超过截止",
+    "terms": "退票费18元，改签手续费10元。发车或起飞前30分钟截止退改。",
+    "transfer_fen": 4500,
+    "transfer_minutes": 60,
+    "door_arrival": "2026-11-02T14:10:00+08:00",
+    "estimated_total_fen": 36500,
+    "on_time": false
+  }
+]

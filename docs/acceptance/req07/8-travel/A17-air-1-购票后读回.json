@@ -1,0 +1,94 @@
+{
+  "balance_before_fen": 2865032,
+  "balance_after_fen": 2833032,
+  "trip": {
+    "trip_id": "trip_3a64a0c8d06644babd4bfe3d02602cd7",
+    "version": 2,
+    "trip_version": 2,
+    "constraints": {
+      "from_place": "上海",
+      "destination": "杭州",
+      "date": "2026-11-02",
+      "arrive_by": "2026-11-02T14:30:00+08:00",
+      "budget_fen": 38000,
+      "event_ref": null
+    },
+    "as_of": "2026-10-30T01:36:37+08:00",
+    "intents": [],
+    "alerts": [],
+    "orders": [
+      {
+        "order_id": "O-7b0d7476ccb94342beb6056684f955da",
+        "operation": "trip.buy",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 32000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001363682361201",
+        "provider_state": "issued",
+        "as_of": "2026-10-30T01:36:36+08:00",
+        "provider_order_ref": "travel_order_a3efec599f6d4358aef24a4ed5be3c2d",
+        "ticket_ref": "ticket_0cc9f6b9b3ed463593cb39f00630ed5f"
+      }
+    ],
+    "tickets": [
+      {
+        "ticket_ref": "ticket_0cc9f6b9b3ed463593cb39f00630ed5f",
+        "order_id": "O-7b0d7476ccb94342beb6056684f955da",
+        "fare_fen": 32000,
+        "provider_ref": "travel.air",
+        "class_ref": "air.standard",
+        "mode": "air",
+        "service_no": "MU5101",
+        "passenger_ref": "passenger-1",
+        "offer_ref": "offer_34b7ce863a1b5ae033a71f83",
+        "depart_at": "2026-11-02T11:00:00+08:00",
+        "arrive_at": "2026-11-02T13:10:00+08:00",
+        "version": 1,
+        "state": "issued",
+        "ticket_no": "MU5101-0CC9F6B9B3ED",
+        "class_label": "经济舱",
+        "station_refs": [
+          "上海机场",
+          "杭州机场"
+        ],
+        "as_of": "2026-10-30T01:36:36+08:00"
+      }
+    ],
+    "transfers": [
+      {
+        "ticket_ref": "ticket_0cc9f6b9b3ed463593cb39f00630ed5f",
+        "arrival_station": "杭州机场",
+        "door_arrival": "2026-11-02T14:10:00+08:00",
+        "transfer_fen": 4500
+      }
+    ],
+    "stale": false
+  },
+  "orders": {
+    "items": [
+      {
+        "order_id": "O-7b0d7476ccb94342beb6056684f955da",
+        "domain": "travel",
+        "operation": "trip.buy",
+        "summary": "实名购票 MU5101 经济舱",
+        "trip_id": "trip_3a64a0c8d06644babd4bfe3d02602cd7",
+        "parent_order_id": null,
+        "source_ref": "debit",
+        "amount_fen": 32000,
+        "bank_state": "paid",
+        "refund_fen": 0,
+        "receipt_ref": "T2026103001363682361201",
+        "provider_state": "issued",
+        "created_at": "2026-10-30T01:36:36+08:00",
+        "as_of": "2026-10-30T01:36:36+08:00",
+        "stale": false,
+        "source_label": "本人借记卡 · 6688",
+        "provider_order_ref": "travel_order_a3efec599f6d4358aef24a4ed5be3c2d",
+        "ticket_ref": "ticket_0cc9f6b9b3ed463593cb39f00630ed5f"
+      }
+    ],
+    "next_cursor": null
+  }
+}

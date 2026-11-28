@@ -6,7 +6,7 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { leftMs, stamp as stampTtl } from '../../../scenes/ttl'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
-import { order as fetchOrder, newRequestId, propose } from '../../../sceneApi'
+import { confirmCardOf, order as fetchOrder, newRequestId, propose } from '../../../sceneApi'
 import { bankState, providerState, TRACKS } from './labels'
 import { stamp, windowLabel, yuan } from './format'
 
@@ -108,7 +108,7 @@ async function submit() {
     const out = await propose({ ...pending.body, request_id: pending.id })
     pending = null
     submitted.value = true
-    emit('outcome', { cards: [{ type: 'confirm', ...out.card }], trace: out.trace_id })
+    emit('outcome', { cards: [confirmCardOf(out)], trace: out.trace_id })
   } catch (e) {
     if (e.status && e.status < 500) pending = null
     showToast(e.status && e.status < 500 ? e.message : '网络中断，没有确认是否已生成，请重试')
