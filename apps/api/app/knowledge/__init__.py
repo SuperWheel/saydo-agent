@@ -26,7 +26,7 @@ from pathlib import Path
 
 import yaml
 
-from ..core_mock.wealth import PRODUCTS, RISK_LABEL, pct
+from ..core_mock.wealth import ORIGINAL_PRODUCTS, PRODUCTS, PRODUCT_CODES, PRODUCT_MENTION, RISK_LABEL, Product, pct
 from ..security import inspect
 from . import embedding, rerank
 
@@ -108,13 +108,17 @@ def _yuan(fen: int) -> str:
     return f"{fen // 100:,}" if fen % 100 == 0 else f"{fen / 100:,.2f}"
 
 
-def _product_entries() -> list[Entry]:
+def _product_entries(products: list[Product]) -> list[Entry]:
     """每个产品两条：产品概要、赎回规则和费用。数字全部来自产品主数据。"""
     lib = PRODUCT_LIBRARY
     out = []
-    for code, name, kind, risk, term, settle, min_fen, bench, buy_bp, redeem_bp, redeem_days, _m, aliases, intro in PRODUCTS:
+    for code, name, kind, risk, term, settle, min_fen, bench, buy_bp, redeem_bp, redeem_days, _m, aliases, intro, status in products:
+        if not aliases:
+            aliases = (name.removesuffix("（虚构）"), code)  # 检索可按全名或代码，不添加产品简称
         term_text = (f"封闭期 {term} 天，封闭期内不能提前赎回，到期自动赎回到活期" if term
                      else "开放式净值型，交易日可以随时申购、赎回")
+        if status == "closed":
+            term_text = "暂停销售；" + (term_text if term else "开放式净值型，可申请赎回")
         bench_text = f"业绩比较基准 {pct(bench[0])}–{pct(bench[1])}（不代表实际收益）" if bench else "没有业绩比较基准，收益随净值变化"
         overview = (f"{name}是{kind}产品，风险等级 {RISK_LABEL[risk]}；{term_text}；起购金额 {_yuan(min_fen)} 元；{bench_text}。"
                     f"{intro}。本产品为虚构演示产品，不保本，过往业绩不代表未来表现。")
@@ -171,25 +175,34 @@ def _load_yaml(path: Path) -> list[Entry]:
 REJECTED: list[tuple[str, list[str]]] = []  # 入库扫描命中注入特征、没有入库的条目：(id, flags)
 
 
-@lru_cache
-def entries() -> tuple[Entry, ...]:
-    REJECTED.clear()
-    out, seen = [], set()
-    for e in [*_product_entries(), *(x for p in sorted(KB_DIR.glob("*.yaml")) for x in _load_yaml(p))]:
+_ORIGINAL_CODES = tuple(p.code for p in ORIGINAL_PRODUCTS)
+_GENERATED_CODES = {p.code for p in PRODUCTS}.difference(_ORIGINAL_CODES)
+
+
+@lru_cache(maxsize=16)
+def entries(product_codes: tuple[str, ...] | None = None) -> tuple[Entry, ...]:
+    """全库校验时读取全部条款；在线查询只构建所需产品的条款。"""
+    products = PRODUCTS if product_codes is None else [p for p in PRODUCTS if p.code in product_codes]
+    rejected, out, seen = [], [], set()
+    for e in [*_product_entries(products), *(x for p in sorted(KB_DIR.glob("*.yaml")) for x in _load_yaml(p))]:
         if e.id in seen:
             raise ValueError(f"知识库条目编号重复：{e.id}")
         seen.add(e.id)
         flags = inspect(" ".join((e.title, e.body, *e.q, *e.steps, *e.tips))).flags
         if flags:
-            REJECTED.append((e.id, flags))
+            rejected.append((e.id, flags))
             continue
         out.append(e)
+    if product_codes is None:
+        REJECTED[:] = rejected
+    else:
+        REJECTED.extend(hit for hit in rejected if hit not in REJECTED)
     return tuple(out)
 
 
 def merchant_entry(merchant: str) -> Entry | None:
     """登记商户规范名 → 商户取消指引条目。"""
-    return next((e for e in entries() if e.library == "merchant_cancel" and e.merchant == merchant), None)
+    return next((e for e in entries(_ORIGINAL_CODES) if e.library == "merchant_cancel" and e.merchant == merchant), None)
 
 
 # ---------- 切词 ----------
@@ -255,9 +268,10 @@ def _doc_tokens(e: Entry) -> list[str]:
     return tokens(e.title) * 2 + [t for q in e.q for t in tokens(q)] * 2 + tokens(e.body)
 
 
-@lru_cache
-def _index() -> _Index:
-    docs = list(entries())
+@lru_cache(maxsize=16)
+def _index(product_codes: tuple[str, ...] = ()) -> _Index:
+    # 通用问答维持原有词频与向量库大小。点名某款新产品时，只加入所问产品的说明，避免相似系列串款。
+    docs = list(entries(product_codes or _ORIGINAL_CODES))
     tfs = [Counter(_doc_tokens(e)) for e in docs]
     lens = [sum(tf.values()) for tf in tfs]
     df = Counter(t for tf in tfs for t in tf)
@@ -281,7 +295,9 @@ def warm_embeddings(block: bool = False) -> bool:
 
 def search(query: str, top_k: int = 3) -> SearchResult:
     """返回命中的条目（按分数从高到低，最多 top_k 条）。没过「查到」门槛时 hits 为空。"""
-    idx = _index()
+    mentioned = dict.fromkeys(PRODUCT_CODES.get(m, m.upper()) for m in PRODUCT_MENTION.findall(query))
+    targeted = any(code in _GENERATED_CODES for code in mentioned)
+    idx = _index(tuple(mentioned)[:4]) if targeted else _index()
     q = list(dict.fromkeys(tokens(query)))
     if not q or not idx.docs:
         return SearchResult()
@@ -294,7 +310,7 @@ def search(query: str, top_k: int = 3) -> SearchResult:
         scores.append(s)
     order = sorted(range(len(scores)), key=lambda i: -scores[i])
     best = order[0]
-    reranking = rerank.enabled()
+    reranking = not targeted and rerank.enabled()
     if scores[best] <= 0 and not reranking:  # 配了重排时关键词一个没对上也继续：向量候选还可能查到
         return SearchResult()
     total = sum(idx.idf(t) for t in q)
@@ -303,7 +319,7 @@ def search(query: str, top_k: int = 3) -> SearchResult:
         (scores[best] >= MIN_SCORE and coverage >= MIN_COVERAGE) or coverage >= SURE_COVERAGE)
 
     fallback, sims = "", None
-    if embedding.enabled() and (vecs := embedding.doc_vectors(doc_texts())) is not None:
+    if not targeted and embedding.enabled() and (vecs := embedding.doc_vectors(doc_texts())) is not None:
         qv, fallback = embedding.query_vector(query)
         if qv is not None:
             sims = [embedding.cosine(qv, v) for v in vecs]

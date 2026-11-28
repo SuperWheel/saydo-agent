@@ -96,7 +96,7 @@ test.describe('REQ-0004 对比页', () => {
     await expect(sheet).toContainText('没有找到和「黄金」有关的产品')
     await expect(sheet.getByRole('checkbox')).toHaveCount(0)
     await sheet.getByRole('button', { name: '清空搜索和筛选' }).click()
-    await expect(sheet.getByRole('checkbox')).toHaveCount(7)
+    await expect(sheet.getByRole('checkbox')).toHaveCount(productsFx.ok.items.length)
   })
 
   test('添加产品：选满 4 款后再点一款不选中并提示；完成后新选的追加在后面', async ({ page }) => {

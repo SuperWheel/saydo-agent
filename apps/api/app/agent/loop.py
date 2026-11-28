@@ -22,7 +22,7 @@ from ..nlu.when import parse_date
 from ..config import get_settings
 from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
 from ..nlu import (amounts_in, names_merchant, narrow_payees, ordinal_index, parse_amount, public_guidance_query, quoted_bank_edit,
-                   requests_credit_line_change, resolve_payee, rule_intent)
+                   requests_credit_line_change, resolve_payee, rule_intent, wealth_demonstrative_mentions)
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
@@ -83,6 +83,24 @@ def _recent_user_texts(db: Session, session_id: str, limit: int = 3) -> list[str
     return list(rows)
 
 
+def _wealth_card_context(ctx: ToolContext) -> bool:
+    return (ctx.session.state or {}).get("last_card_type", "").startswith("wealth_")
+
+
+def _remember_shown_cards(ctx: ToolContext) -> None:
+    if not ctx.cards:
+        return
+    state = {**(ctx.session.state or {}), "last_card_type": ctx.cards[-1]["type"]}
+    for card in reversed(ctx.cards):
+        if card["type"] == "wealth_compare":
+            state["wealth_shown"] = card["codes"]
+            break
+        if card["type"] == "wealth_recommend" and not card.get("needs_budget"):
+            state["wealth_shown"] = [item["code"] for item in card["items"]]
+            break
+    ctx.session.state = state
+
+
 def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
                 selection: dict | None = None, channel: str = "app") -> TurnResult:
     started = time.perf_counter()
@@ -116,7 +134,7 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
                       user_texts=_recent_user_texts(db, session.id), channel=channel, injection_flag=guard.suspicious)
 
     if not selection and (session.state or {}).get("wealth_pick_pending"):
-        intent = rule_intent(guard.text)
+        intent = rule_intent(guard.text, wealth_context=_wealth_card_context(ctx))
         if (intent.intent == "wealth" and intent.slots["op"] in ("subscribe", "compare")
                 and wealth.find_products(db, guard.text)):
             session.state = {k: v for k, v in session.state.items() if k != "wealth_pick_pending"}
@@ -168,6 +186,7 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         confidentiality.record_block(db, trace_id, session.id, "replace_reply")
         text_out, source = confidentiality.SAFE_REPLY, "template"
     _void_blocked_cards(ctx)
+    _remember_shown_cards(ctx)
     db.add(ChatMessage(session_id=session.id, role="assistant", content=text_out, trace_id=trace_id))
     took = round((time.perf_counter() - started) * 1000)
     audit.record(db, trace_id, "assistant_reply", {"source": source, "text": text_out, "workflow": on_workflow,
@@ -274,7 +293,7 @@ def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolRe
         args = json.loads(tc.function.arguments or "{}")
         if not isinstance(args, dict):
             raise GatewayError("参数必须是对象")
-        # 模型可能把序号或尚未确认的选项改写成产品名。
+        # 模型可能把序号、指示词或尚未确认的选项改写成产品名。
         if spec.name in ("wealth.compare", "wealth.subscribe_propose") and ctx.user_texts:
             original = ctx.user_texts[0]
             op = "compare" if spec.name == "wealth.compare" else "subscribe"
@@ -282,13 +301,20 @@ def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolRe
             state = ctx.session.state or {}
             question = state.get("pending_question") or {}
             if isinstance(args.get(product_key), str):
-                if ordinal_index(original) is not None or wealth.find_products(ctx.db, original):
+                if wealth_demonstrative_mentions(original):
+                    intent = rule_intent(original, wealth_context=_wealth_card_context(ctx))
+                    if intent.intent != "wealth" or intent.slots["op"] != op:
+                        raise GatewayError("用户本轮没有请求这项理财操作，请按原话处理。")
+                    args[product_key] = original
+                elif ordinal_index(original) is not None or wealth.find_products(ctx.db, original):
                     args[product_key] = original
                 elif op == "subscribe" and question.get("kind") == "wealth" and question.get("op") == op:
                     args[product_key] = question["code"]
                 elif not question and (state.get("wealth_pick_pending") or {}).get("op") == op:
                     # 工具按服务端暂存和原有效期处理「继续」，模型不能替用户点选。
                     args[product_key] = original
+                elif wealth_demonstrative_mentions(args[product_key]):
+                    raise GatewayError("理财产品指代必须来自用户本轮原话。")
         result = run_read_tool(spec, ctx, args)
     except (GatewayError, json.JSONDecodeError, TypeError) as e:
         result = ToolResult({"status": "error", "message": str(e)})
@@ -350,14 +376,15 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     db, llm = ctx.db, get_llm()
     user = db.get(User, ctx.user_id)
     public_query = public_guidance_query(text)
+    wealth_context = _wealth_card_context(ctx)
     history = [] if public_query else _history(db, ctx.session.id)
     messages = [{"role": "system", "content": system_prompt(user.name, now())}, *history,
                 {"role": "user", "content": mask_pii(text)}]  # 手机号、卡号不出域：工具再从用户原话里还原
     tools = (llm_tool_specs({"knowledge"}) if public_query
-             else llm_tool_specs(_tool_domains(text, messages), extra=ALWAYS_TOOLS))
+             else llm_tool_specs(_tool_domains(text, messages, wealth_context=wealth_context), extra=ALWAYS_TOOLS))
     datas: list[dict] = []
     final = ""
-    if public_query or _kb_first(text):
+    if public_query or _kb_first(text, wealth_context=wealth_context):
         _prefill_kb(ctx, messages, datas, query=public_query)
     for step in range(MAX_TOOL_STEPS + 1):
         db.commit()  # 调模型前结束事务，不占着数据库写锁
@@ -393,8 +420,11 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
             assistant["reasoning_content"] = reply.reasoning
         start = len(messages)
         messages.append(assistant)
+        reference_guidance = None
         for tc in reply.tool_calls:
             result = _run_tool_call(ctx, tc, public_only=bool(public_query))
+            if result.data.get("status") == "need_wealth_reference":
+                reference_guidance = result.data["message"]
             if result.card and not _same_kb_card(ctx.cards, result.card):
                 ctx.cards.append(result.card)
             datas.append(result.data)
@@ -406,6 +436,8 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
         if any(not c.get("kb_no_hit") for c in ctx.cards):
             # 模型同时查了知识库和别的工具（「有没有保本稳赚的理财」）：已经有别的卡片作答，就不再出「知识库没查到」
             ctx.cards[:] = [c for c in ctx.cards if not c.get("kb_no_hit")]
+        if reference_guidance:
+            return reference_guidance, "template"
         if any(c["type"] in ENDS_TURN for c in ctx.cards):
             # 出了确认卡 / 澄清卡 / 提示卡：卡片本身就是答复，不再调一次模型写「请核对确认卡」。
             # 省一次调用（约一半耗时），也免得模型把待确认说成「已办理」
@@ -445,11 +477,11 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     return _template_reply(ctx.cards), "template"  # 两次都不过：丢弃模型文字，只返回模板
 
 
-def _kb_first(text: str) -> bool:
+def _kb_first(text: str, *, wealth_context: bool = False) -> bool:
     """整句和每个分句都是知识问句（「赎回理财的时候需要刷脸吗」），而且知识库查得到。
     这时模型容易凭常识直接答，或者去调赎回、订阅这类办理工具：先替它查一次知识库，它只需要照条文作答。
     「挂失要钱吗？要的话帮我挂失 6688」后半句是办理，不算。"""
-    return _tool_domains(text, []) == {"knowledge"} and bool(knowledge.search(text).hits)
+    return _tool_domains(text, [], wealth_context=wealth_context) == {"knowledge"} and bool(knowledge.search(text).hits)
 
 
 def _same_kb_card(cards: list[dict], card: dict) -> bool:
@@ -518,14 +550,14 @@ _INTENT_DOMAIN = {"balance": "account", "transfer": "transfer", "aa": "transfer"
 _CLAUSE = re.compile(r"[，,。.？?！!；;\n]|再|另外|然后|顺便")
 
 
-def _tool_domains(text: str, messages: list[dict]) -> set[str] | None:
+def _tool_domains(text: str, messages: list[dict], *, wealth_context: bool = False) -> set[str] | None:
     """这句话涉及的业务域，加上历史里出现过的工具所在的域（「再给我妹转 800」这类接着说的话、
     以及重放的历史工具调用都要有对应的工具定义）。整句或任何一段规则认不出来就返回 None：发全部工具。"""
     domains: set[str] = set()
     for part in (text, *_CLAUSE.split(text)):
         if not (part := part.strip()):
             continue
-        intent = rule_intent(part).intent
+        intent = rule_intent(part, wealth_context=wealth_context).intent
         domain = "bill" if intent.startswith("bill_") else _INTENT_DOMAIN.get(intent)
         if domain is None:
             return None
@@ -565,8 +597,8 @@ FAST_INTENTS = set(WORKFLOW_TOOLS)
 _COREF = re.compile(r"[他她它]|那个|那张|这张|那笔|这笔|刚才|上面|同样|也")  # 多轮里指代上文的说法，交给模型理解
 
 
-def _intent_key(text: str) -> str:
-    ri = rule_intent(text)
+def _intent_key(text: str, *, wealth_context: bool = False) -> str:
+    ri = rule_intent(text, wealth_context=wealth_context)
     return f"{ri.intent}:{ri.slots['op']}" if ri.slots.get("op") else ri.intent
 
 
@@ -594,14 +626,16 @@ def _fast_path(ctx: ToolContext, guard) -> tuple[str, dict] | None:
     if (ctx.session.state or {}).get("pending_question"):
         cid = _payee_answer(ctx, text)
         return ("transfer.propose", {"contact_id": cid}) if cid is not None else None
-    key = _intent_key(text)
-    if key not in FAST_INTENTS or (len(ctx.user_texts) > 1 and _COREF.search(text)):
+    wealth_context = _wealth_card_context(ctx)
+    key = _intent_key(text, wealth_context=wealth_context)
+    wealth_reference = key in ("wealth:compare", "wealth:subscribe") and wealth_demonstrative_mentions(text)
+    if key not in FAST_INTENTS or (len(ctx.user_texts) > 1 and _COREF.search(text) and not wealth_reference):
         return None
     parts = [p.strip() for p in _CLAUSE.split(text) if p.strip()]
     allowed = {key, "unknown"} if key == "aa" else {key}  # AA 的金额、人名本来就分在几个分句里（「火锅 856，我和小王 AA」）
-    if not parts or any(_intent_key(p) not in allowed for p in parts):
+    if not parts or any(_intent_key(p, wealth_context=wealth_context) not in allowed for p in parts):
         return None
-    slots = rule_intent(text).slots
+    slots = rule_intent(text, wealth_context=wealth_context).slots
     if key == "transfer" and not (parse_amount(slots.get("amount_text") or "") is not None and (
             phones_in(text) or resolve_payee(ctx.db, ctx.user_id, slots["payee_hint"]))):
         return None
@@ -713,7 +747,7 @@ def _rule_turn(ctx: ToolContext, guard) -> tuple[str, str]:
         result = propose(ctx, payee_hint=pq["phone"], amount_fen=found.pop(), memo=pq.get("memo"))  # 按手机号转账补金额
         return prefix + _apply(ctx, result), "rule"
 
-    intent = rule_intent(text)
+    intent = rule_intent(text, wealth_context=_wealth_card_context(ctx))
     audit.record(ctx.db, ctx.trace_id, "intent", {"engine": "rule", "intent": intent.intent, "slots": intent.slots},
                  ctx.session.id)
     if intent.intent == "balance":

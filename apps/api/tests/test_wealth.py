@@ -2,6 +2,7 @@
 主动赎回 🔴、推荐 / 对比 / 持仓的数字由后端计算、话术不承诺本金或收益。默认走规则兜底模式，模型路径用脚本化的假模型。"""
 
 import json
+from collections import Counter
 from datetime import timedelta
 
 import pytest
@@ -18,7 +19,7 @@ from app.nlu import rule_intent
 from app.policy import Risk
 from app.tools import REGISTRY, wealth
 
-from .conftest import confirm, say, text, tool
+from .conftest import confirm, enter, say, text, tool
 from .helpers import BALANCE, balance, events, ledger_ok, pass_auth
 
 C3 = {"q1": "b", "q2": "b", "q3": "c", "q4": "c", "q5": "c"}  # 64 分，按分数是 C4，「最大亏损」一题压到 C3
@@ -85,11 +86,53 @@ def set_profile(level: int, *, days_ago: int = 0) -> None:
 def test_seed_products_cover_r1_to_r5_and_are_fictional(client):
     with new_session() as db:
         ps = db.scalars(select(WealthProduct)).all()
-        assert len(ps) == 7
-        assert {p.risk_level for p in ps} == {1, 2, 3, 4, 5}
+        assert Counter(p.risk_level for p in ps) == {level: 100 for level in range(1, 6)}
+        assert len({p.name for p in ps}) == len(ps)
+        assert {p.status for p in ps} == {"on_sale", "closed"}
+        originals = [p for p in ps if len(p.code) == 4]
+        reserved = {n for p in originals for n in (p.name.removesuffix("（虚构）"), *p.aliases)}
+        for p in ps:
+            if len(p.code) != 4:
+                name = p.name.removesuffix("（虚构）")
+                assert not p.aliases and not any(n in name or name in n for n in reserved)
+        assert wm.PRODUCTS == wm._catalog()
         assert all(p.name.endswith("（虚构）") for p in ps)
         assert {p.term_days for p in ps} >= {0, 30, 90, 365}  # 活期到 365 天
         assert compliant([p.name for p in ps], [p.intro for p in ps], [p.aliases for p in ps])
+
+
+def test_generated_products_have_risk_appropriate_terms_fees_and_nav():
+    kinds = {1: "现金管理类", 2: "固定收益类", 3: "固收增强类", 4: "混合类", 5: "权益类"}
+    original_codes = {p.code for p in wm.ORIGINAL_PRODUCTS}
+    generated = [p for p in wm.PRODUCTS if p.code not in original_codes]
+    assert [p.code for p in generated] == [f"WM{i:03d}" for i in range(8, 501)]
+    amplitudes = {risk: [] for risk in kinds}
+    for p in generated:
+        assert p.kind == kinds[p.risk] and p.settle in (0, 1, 2, 3)
+        assert p.term in (0, 7, 14, 30, 60, 90, 180, 270, 365, 730)
+        assert p.min_fen in (100, 10_000, 100_000, 1_000_000)
+        assert bool(p.redeem_bp) == bool(p.redeem_days)
+        if p.term:
+            assert p.benchmark[0] < p.model["drift_bp"] < p.benchmark[1] and p.redeem_bp == 0
+        else:
+            assert p.benchmark is None
+        amplitudes[p.risk].append(p.model.get("amp_bp", 0))
+    assert all(max(amplitudes[risk]) < min(amplitudes[risk + 1]) for risk in range(1, 5))
+
+
+def test_reset_restores_catalog_and_generated_products_match_by_name_or_code(client):
+    assert client.post("/dev/seed").is_success
+    enter(client)
+    catalog = client.get("/api/wealth/products").json()["items"]
+    assert Counter(p["risk_level"] for p in catalog) == {level: 100 for level in range(1, 6)}
+    with new_session() as db:
+        assert [p.code for p in wealth.find_products(db, "比较 wm010 和 WM01")] == ["WM010", "WM01"]
+        product = db.get(WealthProduct, "WM010")
+        name = product.name.removesuffix("（虚构）")
+        assert [p.code for p in wealth.find_products(db, name)] == [product.code]
+        assert wealth.amount_text_in(db, f"买{name}，1000元") == "1000元"
+    comparison = only(say(client, f"{name}和活钱宝哪个好"))
+    assert comparison["codes"] == ["WM010", "WM01"]
 
 
 @pytest.mark.parametrize("answers,score,level,capped", [
@@ -141,9 +184,7 @@ def test_rule_main_chain_assess_recommend_subscribe(client):
     rec = only(say(client, "推荐理财，拟投20000元，保留0元，365天后用款", sid))
     assert rec["type"] == "wealth_recommend"
     assert rec["items"] and all(i["risk_n"] <= 3 for i in rec["items"])
-    filtered = {f["name"]: f["reason"] for f in rec["filtered"]}
-    assert "均衡配置混合（虚构）" in filtered and "科技成长股票（虚构）" in filtered
-    assert "高于你的风险承受能力 C3 平衡型" in filtered["科技成长股票（虚构）"]
+    assert any("高于你的风险承受能力 C3 平衡型" in item["reason"] for item in rec["filtered"])
     assert rec["diff"] and compliant(rec)
 
     # 申购：🔴 + 风险揭示 → 确认 → 人脸 + 短信 → 回执
@@ -322,10 +363,11 @@ def test_recommend_respects_horizon_and_amount(client):
     sid = assess(client, C3)
     rec = only(say(client, "拟投20000元，保留0元，3个月内要用的钱放哪", sid))
     assert all(not i["term"].startswith("封闭") or int(i["term"].split()[1]) <= 90 for i in rec["items"])
-    assert any("年年盈" in f["name"] and "超过你的资金使用期限" in f["reason"] for f in rec["filtered"])
+    assert any("超过你的资金使用期限" in f["reason"] for f in rec["filtered"])
     assert rec["weights"].startswith("流动性 35%") is False  # 90 天不算「1 个月内要用」
     short = only(say(client, "下个月就要用，随时要用的钱放哪", sid))
-    assert short["weights"].startswith("流动性 35%") and short["items"][0]["name"] == "言行活钱宝（虚构）"
+    assert short["weights"].startswith("流动性 35%")
+    assert short["items"] and all(i["term"].startswith("开放式") for i in short["items"])
     small = only(say(client, "我有5000块闲钱买什么好", sid))
     assert any("起购金额" in f["reason"] for f in small["filtered"])  # 年年盈起购 1 万
 
@@ -555,8 +597,8 @@ def test_wealth_does_not_steal_other_intents(sentence, intent):
 
 # ---------- 推荐之后按序号买、产品详情卡上买 ----------
 
-def recommend_items(client, sid: str) -> list[dict]:
-    card = only(say(client, "推荐点理财产品，拟投20000元，保留0元，365天后用款", sid))
+def recommend_items(client, sid: str, budget: int = 20000) -> list[dict]:
+    card = only(say(client, f"推荐点理财产品，拟投{budget}元，保留0元，365天后用款", sid))
     assert card["type"] == "wealth_recommend" and len(card["items"]) >= 2
     return card["items"]
 
@@ -579,7 +621,7 @@ def test_buy_by_ordinal_after_recommend(client):
 ])
 def test_buy_by_ordinal_with_amount(client, sentence, index, amount):
     sid = assess(client, C3)
-    items = recommend_items(client, sid)
+    items = recommend_items(client, sid, budget=3000)
     pick = only(say(client, sentence, sid))
     card = only(say(client, "", sid, selection=pick["options"][0]["selection"]))
     assert card["type"] == "confirm", card
@@ -648,29 +690,40 @@ def test_budget_card_budget_changes_and_public_details(client):
     req = {"type": "wealth_budget", "amount": "2000", "retain": "2500", "need_on": due}
     rec = only(say(client, "", sid, selection=req))
     assert rec["funds_fen"] == 50_000 and rec["budget"]["need_on"] == due
-    assert [item["code"] for item in rec["items"]] == ["WM01"]
-    assert "C3" in next(f["reason"] for f in rec["filtered"] if f["code"] == "WM06")
+    with new_session() as db:
+        assert rec["items"] and all(db.get(WealthProduct, item["code"]).min_purchase_fen <= rec["funds_fen"]
+                                    for item in rec["items"])
+    assert any("高于你的风险承受能力 C3" in f["reason"] for f in rec["filtered"])
     assert not client.get("/api/wealth/products/WM06").json()["can_buy"]
     empty = only(say(client, "", sid, selection={**req, "retain": "3000"}))
-    assert not empty["items"] and len(empty["filtered"]) == 7 and empty["funds_fen"] == 0
+    assert not empty["items"] and 0 < len(empty["filtered"]) <= 8 and empty["filtered_total"] == len(wm.PRODUCTS) and empty["funds_fen"] == 0
     invalid = only(say(client, "", sid, selection={**req, "need_on": "2020-01-01"}))
     assert invalid["needs_budget"] and not invalid["items"]
     with new_session() as db:
         assert len(db.scalars(select(PendingAction)).all()) == 1
 
 
-def test_chat_budget_deadline_includes_settlement_and_fee_free_holding_period(client):
+def test_chat_budget_deadline_includes_settlement_and_fee_free_holding_period(client, monkeypatch):
+    eligible = set()
+    score = wealth._scores
+
+    def capture(candidates, level, horizon):
+        eligible.clear()
+        eligible.update(p.code for p in candidates)
+        return score(candidates, level, horizon)
+
+    monkeypatch.setattr(wealth, "_scores", capture)
     set_profile(3)
     result = say(client, "推荐理财，我有3000元可支配，七天后用款，须留2500元，拟投2000元")
     first = only(result)
     assert first["budget"]["retain_fen"] == 250_000 and first["funds_fen"] == 200_000
     assert first["weights"].startswith("流动性 35%")
-    assert "赎回费" in next(f["reason"] for f in first["filtered"] if f["code"] == "WM05")
+    assert "WM05" not in eligible and any("赎回费" in f["reason"] for f in first["filtered"])
     second = only(say(client, "用款日改为30天后", result["session_id"]))
-    assert any(f["code"] == "WM02" and "到账" in f["reason"] for f in second["filtered"])
+    assert "WM02" not in eligible and any("到账" in f["reason"] for f in second["filtered"])
     third = only(say(client, "用款日改为31天后", result["session_id"]))
     assert not third["weights"].startswith("流动性 35%")
-    assert "WM02" in [p["code"] for p in third["items"]]
+    assert "WM02" in eligible
     acceptance = say(client, "采纳你的推荐", result["session_id"])
     assert not acceptance["cards"] and "单独选择" in acceptance["reply"]["text"]
     with new_session() as db:

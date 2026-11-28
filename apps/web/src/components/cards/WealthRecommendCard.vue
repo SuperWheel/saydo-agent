@@ -2,7 +2,7 @@
 // 理财推荐（F-WM-02）：只列风险等级不高于客户等级的产品。分数、收益参考、过滤原因都来自后端，这里只负责排版。
 // 点产品打开详情，详情里填金额申购：转成 selection 回到对话，和说「买第一个，1万」走同一条申购流程。
 // 每款可勾「加入对比」（最多 4 款），选够 2 款出现「对比所选」，只改网址里的 ?compare=，对比页由 App.vue 打开。
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { showToast } from 'vant'
 import WealthProductSheet from './WealthProductSheet.vue'
 
@@ -27,11 +27,30 @@ function openCompare() {
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
+// 表单初值：卡上已有的预算（card.budget）优先；没有的字段才用后端的预填建议（card.suggested_budget），
+// 预填只放进输入框，仍要本人点「筛选产品」才提交。
+const yuan = (fen) => (Number.isFinite(fen) && fen >= 0 ? (fen % 100 === 0 ? String(fen / 100) : (fen / 100).toFixed(2)) : '')
 const budget = props.card.budget || {}
-const amount = ref(budget.amount_fen == null ? '' : String(budget.amount_fen / 100))
-const retain = ref(budget.retain_fen == null ? '' : String(budget.retain_fen / 100))
-const needOn = ref(budget.need_on || '')
+const sug = props.card.needs_budget && props.card.suggested_budget && typeof props.card.suggested_budget === 'object'
+  ? props.card.suggested_budget : {}
+const sugDate = /^\d{4}-\d{2}-\d{2}$/.test(sug.need_on || '') && !(props.card.today && sug.need_on < props.card.today) ? sug.need_on : ''
+const init = (own, suggested) => (own ? { v: own, s: false } : { v: suggested, s: Boolean(suggested) })
+const a0 = init(budget.amount_fen == null ? '' : yuan(budget.amount_fen), yuan(sug.amount_fen))
+const r0 = init(budget.retain_fen == null ? '' : yuan(budget.retain_fen), yuan(sug.retain_fen))
+const d0 = init(budget.need_on || '', sugDate)
+const amount = ref(a0.v)
+const retain = ref(r0.v)
+const needOn = ref(d0.v)
+const prefilled = a0.s || r0.s || d0.s
+const basis = typeof sug.basis === 'string' ? sug.basis.trim() : ''
 const editing = ref(Boolean(props.card.needs_budget))
+
+// 目录变大后后端只回前 8 款不推荐的产品，另给总数 filtered_total
+const filtered = computed(() => props.card.filtered || [])
+const moreFiltered = computed(() => {
+  const t = props.card.filtered_total
+  return Number.isInteger(t) && t > filtered.value.length ? t - filtered.value.length : 0
+})
 
 function screen() {
   emit('select', { label: '按用款安排筛选理财', detail: needOn.value,
@@ -50,13 +69,14 @@ function buy(b) {
     <div class="card-title"><span>为你筛选的理财产品</span><van-tag plain type="success"><IconText text="🟢 自动查询" /></van-tag></div>
     <div class="cond">
       风险承受能力 <b>{{ card.profile.level }}</b> · 可购 {{ card.profile.range }}<span v-if="card.condition"> · {{ card.condition }}</span>
+      <button v-if="!editing" type="button" class="link" @click="editing = true">调整预算或用款日</button>
     </div>
-    <button v-if="!editing" type="button" class="budget-toggle" @click="editing = true">调整预算或用款日</button>
     <form v-if="editing" class="budget-form" @submit.prevent="screen">
       <label>本笔拟投金额（元）<input v-model="amount" type="number" min="0.01" step="0.01" required /></label>
       <label>必须保留金额（元）<input v-model="retain" type="number" min="0" step="0.01" required /></label>
       <label>最早用款日<input v-model="needOn" type="date" :min="card.today" required /></label>
-      <button type="submit" class="budget-toggle">筛选产品</button>
+      <button type="submit" class="btn primary">筛选产品</button>
+      <p v-if="prefilled" class="prefill-note">已按你的测评预填，可以修改。<template v-if="basis">{{ basis }}</template></p>
     </form>
     <p v-if="!card.needs_budget && !card.items.length">当前条件下没有合格产品。</p>
     <div v-for="(p, i) in card.items" :key="p.code" class="item" data-testid="wealth-item" @click="open = p.code">
@@ -89,12 +109,13 @@ function buy(b) {
     <button v-if="picked.length >= 2" type="button" class="cmp-btn" data-testid="wealth-compare-go" @click="openCompare">对比所选（{{ picked.length }} 款）</button>
     <div v-if="card.items.length" class="how">点产品查看详情并申购，也可以直接说「买第一个，1万」。勾选两款以上可以对比。</div>
     <div v-if="card.diff" class="diff">{{ card.diff }}</div>
-    <template v-if="card.filtered.length">
+    <template v-if="filtered.length || moreFiltered">
       <div class="sec">没有推荐的产品</div>
-      <div v-for="f in card.filtered" :key="f.name" class="row small">
+      <div v-for="f in filtered" :key="f.name" class="row small">
         <button type="button" class="public-detail" @click="open = f.code">{{ f.name }} · 公开资料</button>
         <span class="v">{{ f.reason }}</span>
       </div>
+      <div v-if="moreFiltered" class="more-filtered">另有 {{ moreFiltered }} 款不符合条件</div>
     </template>
     <div v-if="card.weights" class="meta">打分权重：{{ card.weights }}</div>
     <div class="meta">{{ card.disclaimer }}</div>
@@ -110,11 +131,21 @@ function buy(b) {
 .budget-form { display: grid; gap: 8px; margin: 12px 0; }
 .budget-form label { display: grid; gap: 3px; font-size: var(--fs-sm); }
 .budget-form input { padding: 8px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); }
-.budget-toggle, .public-detail { color: var(--brand); cursor: pointer; }
-.budget-toggle { padding: 8px; margin-bottom: 8px; background: var(--brand-soft); border-radius: var(--radius-sm); }
-.public-detail { text-align: left; background: none; border: 0; }
-.cond { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 8px; }
+/* 提交：设计系统 .sd-btn.primary（高 38、圆角 8、brand 实心白字 600），和确认卡主按钮同一套 */
+.btn { height: 38px; margin-top: var(--space-1); border: 0; border-radius: var(--radius-sm); font: inherit; font-size: var(--fs-body);
+  cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.btn.primary { background: var(--brand); color: var(--on-brand); font-weight: 600; }
+.btn.primary:active { background: var(--brand-strong); }
+.prefill-note { margin: 0; font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.public-detail { color: var(--brand); cursor: pointer; text-align: left; background: none; border: 0; }
+.cond { font-size: var(--fs-sm); line-height: 20px; color: var(--muted); margin-bottom: var(--space-3); }
 .cond b { color: var(--ink); }
+/* 「调整预算或用款日」：跟在条件句末尾的文字按钮（brand 字、无底无框），放不下时整体换到下一行；上下 padding 撑大点击区，不改行高 */
+.cond .link { display: inline; padding: 6px 0; border: 0; background: none; font: inherit; font-weight: 500;
+  color: var(--brand); cursor: pointer; -webkit-tap-highlight-color: transparent; white-space: nowrap; }
+.cond .link:active { color: var(--brand-strong); }
+.cond .link:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: var(--radius-xs); }
+.more-filtered { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); padding: 5px 0; }
 .item { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 12px; cursor: pointer; transition: border-color .15s, background .15s; }
 .item:active:not(:has(.pick:active)) { border-color: var(--brand); background: var(--brand-soft); }
 .item + .item { margin-top: 8px; }

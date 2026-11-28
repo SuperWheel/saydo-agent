@@ -69,7 +69,7 @@ def test_save_siliconflow_key_takes_effect_without_restart(client, env_file):
     assert "EMBEDDING_PROVIDER=siliconflow" in text and f"EMBEDDING_API_KEY={KEY_SF}" in text
     assert "APP_SECRET=keep-me" in text and "# EMBEDDING_PROVIDER=siliconflow" in text
     c = _wait_ready(client)
-    assert c["state"] == "ready" and c["docs"] == len(knowledge.entries()) and c["state_text"] == "向量 + 关键词混合检索"
+    assert c["state"] == "ready" and c["docs"] == len(knowledge.doc_texts()) and c["state_text"] == "向量 + 关键词混合检索"
     assert knowledge.search("跨行转账多久到账").mode == "hybrid"
 
 
