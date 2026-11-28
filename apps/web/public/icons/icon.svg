@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="bubble">
+      <path d="M352 255 H672 A160 160 0 0 1 832 415 V540 A160 160 0 0 1 672 700 H366 L270 768 Q252 780 246 760 L268 662 A160 160 0 0 1 192 540 V415 A160 160 0 0 1 352 255 Z"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="#c8102e"/>
+  <path d="M352 255 H672 A160 160 0 0 1 832 415 V540 A160 160 0 0 1 672 700 H366 L270 768 Q252 780 246 760 L268 662 A160 160 0 0 1 192 540 V415 A160 160 0 0 1 352 255 Z" fill="#ffffff"/>
+  <path clip-path="url(#bubble)" d="M150 640 C420 650 700 580 860 400 V820 H150 Z" fill="#e9ebef"/>
+  <path d="M384 470 L482 572 L676 368" fill="none" stroke="#c8102e" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

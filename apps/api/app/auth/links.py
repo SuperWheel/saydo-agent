@@ -66,8 +66,13 @@ def issue(db: Session, *, purpose: str, channel: str, external_id: str | None = 
     return token
 
 
+def site_url(path: str) -> str:
+    """网页的公开地址加上路径；本机演示时 127.0.0.1 换成局域网地址，手机才打得开。"""
+    return netinfo.phone_url(get_settings().app_h5_url.rstrip("/")) + path
+
+
 def url(token: str) -> str:
-    return netinfo.phone_url(get_settings().app_h5_url.rstrip("/")) + "/l/" + token
+    return site_url("/l/" + token)
 
 
 def find(db: Session, token: str) -> OneTimeLink | None:

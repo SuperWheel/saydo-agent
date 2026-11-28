@@ -49,8 +49,10 @@ class _ResultLink:
     user_id: int
 
 
-def _card(title: str, description: str, url: str) -> _Reply:
-    return _Reply(description, {"title": title, "description": description, "url": url})
+def _card(title: str, description: str, url: str, cover: str) -> _Reply:
+    # 封面放在网页静态目录 public/covers（900×383，聊天里单条图文只显示中间裁出的方图）
+    return _Reply(description, {"title": title, "description": description, "url": url,
+                                "picurl": links.site_url(f"/covers/cover-{cover}.png")})
 
 
 def _error(openid: str, exc: Exception) -> _Reply:
@@ -81,7 +83,7 @@ class _Message:
                 links.issue(db, purpose="bind", channel=CHANNEL, external_id=self.openid, token=self.token)
                 title = "绑定手机号，开始使用言行" if self.subscribe else "请先绑定手机号"
                 lead = WELCOME if self.subscribe else "绑定手机号后才能查询账户。"
-                prepared = _card(title, lead + BIND_PROMPT, links.url(self.token))
+                prepared = _card(title, lead + BIND_PROMPT, links.url(self.token), "bind")
             elif self.subscribe:
                 prepared = _Reply(WELCOME + "你可以直接提问余额、账单和卡片状态。")
             else:
@@ -101,7 +103,7 @@ class _Message:
             return _Reply(WELCOME + "发送任意一条消息即可收到绑定手机号的卡片。")
         # 未绑定用户的后台任务会用这个令牌写绑定链接，点开就是绑定页；写库之前打开显示「生成中」
         links.reserve(self.token)
-        return _card("回复生成得有点慢，点开查看结果", "链接 10 分钟内有效，只能打开一次。", links.url(self.token))
+        return _card("回复生成得有点慢，点开查看结果", "链接 10 分钟内有效，只能打开一次。", links.url(self.token), "result")
 
     def _turn(self, content: str, user_id: int) -> ImReply:
         with new_session() as db:
@@ -141,7 +143,7 @@ class _Message:
             if reply.downgraded:
                 if not reply.link:
                     raise ValueError("渠道降权回复缺少办理链接。")
-                response = _card(HANDOFF_TITLE, HANDOFF_DESCRIPTION, reply.link)
+                response = _card(HANDOFF_TITLE, HANDOFF_DESCRIPTION, reply.link, "handoff")
                 if reply.link not in full_text:
                     full_text = f"{full_text}\n{reply.link}"
         except Exception as exc:

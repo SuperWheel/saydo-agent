@@ -180,6 +180,7 @@ def test_subscribe_issues_one_bind_link_per_event(mp):
     response = _post(mp, body)
     article = _article(response)
     assert article["Title"] == "绑定手机号，开始使用言行"
+    assert article["PicUrl"] == f"{H5}/covers/cover-bind.png"
     assert "欢迎关注言行" in article["Description"] and "10 分钟内有效" in article["Description"]
     _token(article)
     assert _post(mp, body).text == response.text
@@ -193,6 +194,7 @@ def test_unbound_text_only_returns_bind_card(mp, monkeypatch):
     response = _post(mp, _message(content="查余额"))
     article = _article(response)
     assert article["Title"] == "请先绑定手机号"
+    assert article["PicUrl"] == f"{H5}/covers/cover-bind.png"
     assert "绑定手机号后才能查询账户" in article["Description"]
     _token(article)
     assert all(phrase not in response.text for phrase in ("元", "尾号", "余额合计"))
@@ -226,6 +228,7 @@ def test_write_is_downgraded_to_one_time_handoff(mp):
     request = "给我妈转500"
     article = _article(_post(mp, _message(content=request)))
     assert article["Title"] == "这项操作需要在言行 App 内确认"
+    assert article["PicUrl"] == f"{H5}/covers/cover-handoff.png"
     assert "这句话会自动带进言行 App，核对后点发送" in article["Description"]
     token = _token(article)
     with new_session() as db:
@@ -259,6 +262,7 @@ def _retry_until_late(client, body):
 def _result_path(response):
     article = _article(response)
     assert article["Title"] == "回复生成得有点慢，点开查看结果"
+    assert article["PicUrl"] == f"{H5}/covers/cover-result.png"
     assert article["Description"] == "链接 10 分钟内有效，只能打开一次。"
     return f"/api/link/{_token(article)}"
 
