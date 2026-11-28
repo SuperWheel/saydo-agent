@@ -441,6 +441,10 @@ def reset_user(db: Session, user_id: int, data: UserSeed | None = None) -> None:
     """按外键从子表到父表清理本人业务数据，保留用户、IM 绑定与审计链。"""
     if data is None:
         data = prepare_user_seed(db)
+    from ..db import Base
+    for table in reversed(Base.metadata.sorted_tables):
+        if table.name.startswith("scene_") and "user_id" in table.c:
+            db.execute(delete(table).where(table.c.user_id == user_id))
     accounts = select(Account.id).where(Account.user_id == user_id)
     txns = select(Transaction.id).where(Transaction.account_id.in_(accounts))
     sessions = select(models.ChatSession.id).where(models.ChatSession.user_id == user_id)

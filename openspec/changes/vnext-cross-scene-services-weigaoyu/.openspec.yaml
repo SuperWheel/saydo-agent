@@ -1,0 +1,10 @@
+pm:
+  title: 跨场景联动：设置与四个模拟业务场景
+  version: next
+  creator: weigaoyu
+  creator_name: 卫高钰
+  requirement: REQ-0007
+  prd: docs/prd/2026-11-28-vnext-REQ-0007.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-28
