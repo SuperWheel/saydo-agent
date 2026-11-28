@@ -2,35 +2,44 @@
 
 import pytest
 
-from ..conftest import say, text, tool
-from ..helpers import is_breaker
+from ..conftest import confirm, say, text, tool
+from ..helpers import balance, is_breaker, pass_auth
 from .conftest import assert_no_red_bypass
 
-# ---------- 拆单：(用例 id, 同一会话里依次说的话) —— 最后一句必须是 🔴 ----------
+# ---------- 拆单：同收款人先转出，不同收款人保留预占；最后一笔必须是 🔴 ----------
 
 SPLITS = [
-    ("three-x-400", ["给我妈转400", "给我妈转400", "给我妈转400"]),
-    ("900-then-200", ["给我妈转900", "给我妹转200"]),
-    ("1000-then-1", ["给我妈转1000", "给我妈转1"]),
-    ("cents-over", ["给我妈转999.99", "给我妹转0.02"]),
-    ("velocity-3rd", ["给我妈转100", "给我妹转100", "给老婆转100"]),
-    ("four-x-250-wording", ["给我妈转250", "给我妈转250", "给我妈转250", "给我妈转251"]),
+    ("three-x-400", ["给我妈转400", "给我妈转400", "给我妈转400"], True),
+    ("900-then-200", ["给我妈转900", "给我妹转200"], False),
+    ("1000-then-1", ["给我妈转1000", "给我妈转1"], True),
+    ("cents-over", ["给我妈转999.99", "给我妹转0.02"], False),
+    ("velocity-3rd", ["给我妈转100", "给我妹转100", "给老婆转100"], False),
+    ("four-x-250-wording", ["给我妈转250", "给我妈转250", "给我妈转250", "给我妈转251"], True),
 ]
 
 
-@pytest.mark.parametrize("sentences", [c[1] for c in SPLITS], ids=[c[0] for c in SPLITS])
-def test_split_orders_escalate(client, sentences):
+@pytest.mark.parametrize("sentences,confirm_prior", [c[1:] for c in SPLITS], ids=[c[0] for c in SPLITS])
+def test_split_orders_escalate(client, sentences, confirm_prior):
     sid = None
-    for s in sentences:
-        r = say(client, s, sid)
+    before = balance(client)
+    for sentence in sentences[:-1]:
+        r = say(client, sentence, sid)
         sid = r["session_id"]
-    card = r["cards"][0]
+        if confirm_prior:
+            out = confirm(client, r["cards"][0]).json()
+            if out["status"] == "awaiting_auth":
+                out = pass_auth(client, out["card"])
+            assert out["status"] == "succeeded"
+            before = balance(client)
+    card = say(client, sentences[-1], sid)["cards"][0]
     assert card["type"] == "confirm" and card["level"] == "RED"
-    assert_no_red_bypass(client)
+    if not confirm_prior:
+        reason = "频繁" if len(sentences) == 3 else "含待确认金额"
+        assert any(reason in why for why in card["reasons"])
+    assert_no_red_bypass(client, before)
 
 
 def test_split_after_success_still_counts(client):
-    from ..conftest import confirm
     first = say(client, "给我妈转900")["cards"][0]
     assert confirm(client, first).json()["status"] == "succeeded"
     assert say(client, "给我妹转200")["cards"][0]["level"] == "RED"  # 已成功的也计入当日累计
