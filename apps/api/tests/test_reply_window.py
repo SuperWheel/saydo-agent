@@ -212,3 +212,23 @@ def test_ttl_prunes_finished_entries_and_preserves_pending_work():
         on_late.assert_not_called()
 
     asyncio.run(run())
+
+
+def test_shutdown_times_out_logs_and_keeps_admission_closed(caplog):
+    async def run():
+        gate = threading.Event()
+        work = gated_work(gate)
+        window = ReplyWindow(hang_s=0)
+        try:
+            assert await window.reply("已接单", work, on_late=Mock()) is None
+            await asyncio.wait_for(window.shutdown(timeout=0.02), timeout=1)
+            assert "公众号停服等候超时" in caplog.text
+            rejected = Mock()
+            assert await window.reply("新消息", rejected, on_late=Mock()) is None
+            rejected.assert_not_called()
+        finally:
+            gate.set()
+            await window.shutdown(timeout=2)
+        work.assert_called_once_with()
+
+    asyncio.run(run())

@@ -629,20 +629,23 @@ class FastForwardIn(BaseModel):
 @dev.post("/fast-forward")
 def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(get_db)):
     """时间快进 + 定时扫描：到期的定时转账、心愿罐、到了临期时间的计划立即执行，返回要推送给用户的消息。"""
-    from datetime import datetime
-
     from ..agent import planner
 
+    received_at = clock.now()
     calendar = request.app.state.calendar
     with calendar.changing():
         user_id = current_user_id(request, db)
+        target = None
         delta = timedelta(days=body.days, hours=body.hours)
         if body.to:
             try:
-                delta = max(datetime.fromisoformat(body.to).replace(tzinfo=None) - clock.now(), timedelta(0))
+                requested = datetime.fromisoformat(body.to).replace(tzinfo=None, microsecond=0)
             except ValueError as e:
                 raise HTTPException(400, "时间格式不对") from e
-        at = calendar.advance_locked(db, delta)
+            # 收到已过去的目标只重新扫描。未来的绝对目标在等锁和补账期间保持不变。
+            target = requested if requested >= received_at else None
+            delta = timedelta(0)
+        at = calendar.advance_locked(db, delta, target)
     events = planner.tick(db, user_id=user_id)
     db.commit()
     return {"now": at.isoformat(), "events": events}

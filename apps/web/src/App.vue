@@ -275,7 +275,8 @@ async function bindLink(token) {
     const r = await api.linkBind(token)
     pendingBind.value = null
     leaveLinkUrl()
-    linkView.value = { state: 'bound', displayName: r.display_name || me.value?.display_name }
+    // 账号名只用服务端回执里的：正文截断时不拿本页缓存的账号名猜（cookie 可能已换成别的账号），落地页显示「当前账号」
+    linkView.value = { state: 'bound', displayName: r?.display_name || null }
   } catch (e) {
     if (e.loginRequired) { pendingBind.value = token; linkView.value = null; return } // 已回到登录页
     pendingBind.value = null

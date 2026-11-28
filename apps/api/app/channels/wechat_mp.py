@@ -9,6 +9,7 @@
 import logging
 import threading
 import time
+from contextvars import Context
 from dataclasses import dataclass, field
 from weakref import WeakValueDictionary
 
@@ -23,7 +24,7 @@ from .wxcrypto import MsgCrypt, WxError, check_signature, news_reply, parse_xml,
 from ..auth import links
 from ..config import Settings, get_settings
 from ..core_mock.seed import catch_up
-from ..db import new_session
+from ..db import is_database_busy, new_session, write_wait_budget
 
 router = APIRouter()
 log = logging.getLogger("saydo.wechat_mp")
@@ -121,14 +122,20 @@ class _Message:
         with self._lock:
             self._completed = response
         if isinstance(prepared, _ResultLink):
-            try:
-                with new_session() as db:
-                    links.fill_result(db, prepared.token, full_text)
-                    db.commit()
-            except Exception as exc:
-                _error(self.openid, exc)
+            # 回填按同一令牌覆盖相同结果，可以安全重试。模型耗时不扣减这一步的写入预算。
+            for attempt in range(2):
+                try:
+                    with write_wait_budget(background=True), new_session() as db:
+                        links.fill_result(db, prepared.token, full_text)
+                        db.commit()
+                    break
+                except Exception as exc:
+                    if attempt or not is_database_busy(exc):
+                        _error(self.openid, exc)
+                        break
         return response
 
+    @write_wait_budget(background=True)
     def answer(self, content: str) -> _Reply:
         prepared: _Reply | _ResultLink | None = None
         try:
@@ -150,12 +157,18 @@ class _Message:
         return self._finish(response, prepared, full_text)
 
 
-_window = ReplyWindow[_Reply](wait_s=4.5, hang_s=14, ttl_s=300)
+_window: ReplyWindow[_Reply] | None = None
 _messages: WeakValueDictionary[tuple[ReplyWindow[_Reply], str], _Message] = WeakValueDictionary()
 _messages_lock = threading.Lock()
 
 
+def startup() -> None:
+    global _window
+    _window = ReplyWindow(wait_s=4.5, hang_s=14, ttl_s=300)
+
+
 def window() -> ReplyWindow[_Reply]:
+    assert _window is not None
     return _window
 
 
@@ -178,7 +191,7 @@ async def _dispatch(message: dict[str, str]) -> _Reply | None:
     with _messages_lock:
         # 排队的任务和进行中的回调持有强引用，完成后无需再保留令牌。
         state = _messages.setdefault((active_window, key), _Message(openid, subscribe=subscribe))
-    return await active_window.reply(key, lambda: state.answer(message.get("Content", "")), on_late=state.late_reply)
+    return await active_window.reply(key, lambda: Context().run(state.answer, message.get("Content", "")), on_late=state.late_reply)
 
 
 def _verified_settings(query: QueryParams) -> Settings:

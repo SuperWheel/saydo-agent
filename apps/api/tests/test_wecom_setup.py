@@ -8,7 +8,7 @@ from app import config
 from app.channels import wecom
 from app.config import get_settings
 
-from .test_wecom import FakeServer, FakeWS
+from .test_wecom import FakeServer, FakeWS, msg
 
 BOT = "aibTestBot0123456789"
 SECRET = "S3cretForLongConnection_abcdef"
@@ -59,6 +59,43 @@ def test_save_connects_without_restart(client, env_file, monkeypatch):
     assert f"WECOM_BOT_ID={BOT}" in text and f"WECOM_BOT_SECRET={SECRET}" in text and "APP_SECRET=keep-me" in text
     audit = client.get("/admin/audit?limit=5").json()
     assert any(e["event"] == "wecom_config" for e in audit) and SECRET not in str(audit)
+
+
+def test_restarted_bot_and_each_message_get_independent_db_budget(client, env_file, monkeypatch):
+    from app import db as database
+
+    ws = FakeWS()
+    use_server(monkeypatch, ws)
+    offset = 0
+    started, budgets = [], []
+    run = wecom.WecomBot.run
+    real_time = database.monotonic
+    monkeypatch.setattr(database, "monotonic", lambda: real_time() + offset)
+
+    async def record_start(bot):
+        started.append((database._http_write.get(), database._write_deadline.get()))
+        await run(bot)
+
+    def answer(bot, user, text):
+        with database.new_session() as db:
+            ms = db.connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+            budgets.append((database._http_write.get(), database._write_deadline.get(), ms))
+        return "完成"
+
+    monkeypatch.setattr(wecom.WecomBot, "run", record_start)
+    monkeypatch.setattr(wecom.WecomBot, "answer", answer)
+    assert client.post("/admin/wecom-config", json={"bot_id": BOT, "secret": SECRET}).status_code == 200
+    wait_state(client, "connected")
+    assert started == [(False, None)]
+    for i in (1, 2):
+        offset = 10 * i
+        client.portal.call(ws.push, msg(msgid=str(i)))
+        end = time.monotonic() + 2
+        while len(ws.of("aibot_respond_msg")) < i:
+            assert time.monotonic() < end
+            time.sleep(0.01)
+    assert all(not http and 4000 < ms <= 5000 for http, deadline, ms in budgets)
+    assert budgets[1][1] - budgets[0][1] >= 10
 
 
 def test_wrong_secret_shows_auth_failed(client, env_file, monkeypatch):

@@ -259,6 +259,19 @@ test.describe('只需确认成功的接口', () => {
     await expect(page.getByText('退出登录没有完成')).toHaveCount(0)
   })
 
+  test('p 绑定链接返回 200 但正文截断：显示已绑定，绑定账号写「当前账号」，不用本页缓存的账号名', async ({ page }) => {
+    let binds = 0
+    await page.route('**/api/me', (route) => json(route, { user: { id: 101, display_name: '甲用户', phone_tail: '1111' }, auth_mode: 'session' }))
+    await page.route('**/api/link/b2', (route) => json(route, { purpose: 'bind', status: 'ok', needs_login: true }))
+    await page.route('**/api/link/b2/bind', (route) => { binds += 1; return truncated(route) })
+    await page.goto('/l/b2')
+    const landing = page.getByTestId('link-landing')
+    await expect(landing).toContainText('公众号已绑定')
+    await expect(landing.locator('.auth-row').filter({ hasText: '绑定账号' }).locator('.v')).toHaveText('当前账号')
+    await expect(landing).not.toContainText('甲用户')
+    expect(binds).toBe(1)
+  })
+
   test('o 重置本人演示数据返回 200 但正文截断：提示已恢复，不提示失败', async ({ page }) => {
     await page.route('**/api/me/reset', truncated)
     await page.goto('/')

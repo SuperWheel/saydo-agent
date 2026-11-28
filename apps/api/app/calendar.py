@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import contextmanager
+from contextvars import Context
 from datetime import date, datetime, timedelta
 from threading import Lock
 
@@ -12,7 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import clock
 from .core_mock.seed import catch_up
-from .db import BUSY_DETAIL, new_session, remaining_write_wait
+from .db import BUSY_DETAIL, new_session, remaining_write_wait, write_wait_budget
 
 
 class Calendar:
@@ -37,21 +38,22 @@ class Calendar:
             self.checked_day = today
 
     def check(self) -> None:
-        with self.changing(), new_session() as db:
+        with write_wait_budget(background=True), self.changing(), new_session() as db:
             self.check_locked(db, clock.now().date())
 
-    def advance_locked(self, db: Session, delta: timedelta) -> datetime:
+    def advance_locked(self, db: Session, delta: timedelta, target: datetime | None = None) -> datetime:
         # 先拿写锁，按目标日期补账成功后才发布全局偏移。失败时同一增量可以直接重试。
         db.connection()
-        self.check_locked(db, (clock.now() + delta).date())
-        return clock.travel(delta)
+        target = target if target is not None else clock.now() + delta
+        self.check_locked(db, target.date())
+        return clock.set_time(target)
 
     def start_if_due(self) -> asyncio.Task | None:
         # 只在事件循环中创建任务。同一日期的并发请求复用正在运行的任务。
         if self.checked_day == clock.now().date():
             return None
         if self.task is None or self.task.done():
-            self.task = asyncio.create_task(run_in_threadpool(self.check))
+            self.task = asyncio.create_task(run_in_threadpool(self.check), context=Context())
             self.task.add_done_callback(_report_error)
         return self.task
 
@@ -66,5 +68,12 @@ async def wait_for_calendar(request: Request) -> None:
     calendar = request.app.state.calendar
     task = request.state.calendar_task or calendar.start_if_due()
     while task is not None:
-        await asyncio.shield(task)
+        limit = asyncio.timeout(remaining_write_wait())
+        try:
+            async with limit:
+                await asyncio.shield(task)
+        except TimeoutError:
+            if limit.expired():
+                raise HTTPException(503, BUSY_DETAIL) from None
+            raise
         task = calendar.start_if_due()

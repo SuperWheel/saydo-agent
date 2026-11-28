@@ -37,6 +37,14 @@ def travel(delta: timedelta) -> datetime:
     return now()
 
 
+def set_time(target: datetime) -> datetime:
+    """用发布瞬间的墙上时间计算偏移，补账耗时不再叠加到目标上。"""
+    global _offset
+    target = target.replace(microsecond=0)
+    _offset = target - datetime.now(TZ).replace(tzinfo=None)
+    return target
+
+
 def reset() -> None:
     """回到「今天」：没设 DEMO_DATE 就是真实日期。"""
     global _offset

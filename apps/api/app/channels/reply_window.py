@@ -6,10 +6,12 @@
 """
 
 import asyncio
+import logging
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from contextvars import Context
 from dataclasses import dataclass
 
 
@@ -52,6 +54,8 @@ class ReplyWindow[T]:
         self._hang_s = hang_s
         self._ttl_s = ttl_s
         self._max_attempts = max_attempts
+        self._owned_executor = executor is None
+        self._closed = False
         self._executor = executor if executor is not None else ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="wx-reply"
         )
@@ -63,6 +67,8 @@ class ReplyWindow[T]:
         loop = asyncio.get_running_loop()
         started = loop.time()
         with self._lock:
+            if self._closed:
+                return None
             now = self._clock()
             expired = [k for k, e in self._entries.items()
                        if now - e.created_at > self._ttl_s and e.work.done()]
@@ -82,7 +88,7 @@ class ReplyWindow[T]:
         with self._lock:
             if entry.work.done():
                 return entry.work.result()
-            if not last_attempt:
+            if self._closed or not last_attempt:
                 return None
             late = entry.late
             if late is None:
@@ -92,10 +98,24 @@ class ReplyWindow[T]:
                 publish = False
 
         if publish:
-            await asyncio.shield(asyncio.to_thread(_publish_late, on_late, late))
+            await asyncio.shield(asyncio.to_thread(Context().run, _publish_late, on_late, late))
         else:
             await _wait(late)
         return late.result()
+
+    async def shutdown(self, timeout: float = 15) -> None:
+        """原子地停止接单，等已接单的工作（含排队回填与兜底回复）实际结束。"""
+        with self._lock:
+            self._closed = True
+            pending = [future for entry in self._entries.values() for future in (entry.work, entry.late)
+                       if future is not None and not future.done()]
+        if self._owned_executor:
+            self._executor.shutdown(wait=False)
+        if pending:
+            joined = asyncio.gather(*(asyncio.wrap_future(f) for f in pending), return_exceptions=True)
+            _, waiting = await asyncio.wait({joined}, timeout=timeout)
+            if waiting:
+                logging.getLogger("saydo.wechat_mp").warning("公众号停服等候超时，仍有 %d 项工作", sum(not f.done() for f in pending))
 
     def stats(self) -> dict[str, int]:
         with self._lock:

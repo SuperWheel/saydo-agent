@@ -128,7 +128,7 @@ export const api = {
   resetMine: () => post('/api/me/reset', {}, OK_ONLY),
   // 公众号 / 企业微信发来的一次性链接 /l/<token>：GET 只查看不消耗，POST 才消耗
   linkInfo: (token) => get(`/api/link/${enc(token)}`),
-  linkBind: (token) => post(`/api/link/${enc(token)}/bind`, {}, OK_ONLY), // 已消费令牌；正文里的 display_name 缺了就用本页账号名
+  linkBind: (token) => post(`/api/link/${enc(token)}/bind`, {}, OK_ONLY), // 已消费令牌；正文截断时照常算绑定成功，账号名缺省显示「当前账号」
   linkOpen: (token) => post(`/api/link/${enc(token)}/open`),
   entryFace: () => post('/api/auth/entry-face', { value: 'face-ok:entry' }), // 模拟活体检测通过
   billTxns: (params) => get(`/api/bill/txns?${new URLSearchParams(params)}`),

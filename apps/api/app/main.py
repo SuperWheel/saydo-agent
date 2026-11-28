@@ -17,7 +17,7 @@ from .calendar import Calendar
 from .channels import wechat_mp, wecom
 from .config import get_settings
 from .core_mock.seed import seed
-from .db import BUSY_DETAIL, Base, dispose_engines, init_engine, is_database_locked, new_session, write_wait_budget
+from .db import BUSY_DETAIL, Base, dispose_engines, init_engine, is_database_busy, new_session, write_wait_budget
 from .knowledge import warm_embeddings
 from .routes import admin, api, dev, entry_api, public, read_api
 from .routes.link import router as link_router
@@ -56,6 +56,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         engine = init_engine(get_settings().database_url)
+        wechat_mp.startup()
         try:
             if _schema_outdated(engine):
                 logging.getLogger("saydo").warning("演示库结构是旧版本的，按种子数据重建（等同「重置演示数据」）")
@@ -68,9 +69,9 @@ def create_app() -> FastAPI:
             warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
             yield
         finally:
+            await asyncio.gather(wechat_mp.window().shutdown(), wecom.shutdown())
             if calendar.task is not None:
                 await asyncio.gather(calendar.task, return_exceptions=True)
-            await wecom.shutdown()
             dispose_engines()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
@@ -80,7 +81,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(PoolTimeout)
     @app.exception_handler(OperationalError)
     async def _operational_error(request: Request, exc: Exception):
-        if isinstance(exc, PoolTimeout) or is_database_locked(exc):
+        if is_database_busy(exc):
             return JSONResponse(status_code=503, content={"detail": BUSY_DETAIL})
         raise exc
 

@@ -17,7 +17,9 @@ from app import calendar, clock, db as database, routes
 from app.core_mock.ledger import post
 from app.db import (BUSY_DETAIL, HTTP_WRITE_SLOTS, dispose_engines, get_engine, get_read_db, init_engine,
                     is_database_locked, new_read_session, new_session)
-from app.models import Account, LimitCounter, PendingAction, User
+from app.models import Account, ChatSession, LimitCounter, PendingAction, TaskPlan, User
+from app.flags import get_flag
+from app.security import breaker
 from app.tools import REGISTRY
 
 from .conftest import _make_client, enter, say
@@ -358,6 +360,78 @@ def test_due_plan_resumes_after_tool_lock_timeout(client, monkeypatch):
         assert response.json() == {"detail": "服务繁忙，请稍后重试"}
     # 再扫同一时刻，询价继续，原计划能正常出付款确认卡。
     assert card(fast_forward(client, plan["due_at"])[0])["type"] == "confirm"
+
+
+def test_due_balance_step_retries_after_real_pool_timeout(client, monkeypatch):
+    now = clock.now()
+    step = {"id": "s1", "tool": "account.balance", "args": {}, "depends_on": [], "at": "due",
+            "title": "查余额", "kind": "read", "status": "pending"}
+    with new_session() as db:
+        db.add(ChatSession(id="S-pool", user_id=1))
+        db.flush()
+        db.add(TaskPlan(id="TP-pool", user_id=1, session_id="S-pool", goal="查询余额", source_text="查询余额",
+                        source="rule", due_at=now, steps=[step], status="waiting"))
+        db.commit()
+    balance = REGISTRY["account.balance"]
+
+    def saturated_balance(ctx):
+        # 网关已经提交前一段事务，在余额查询实际取连接前占满写池。
+        with ExitStack() as held:
+            for _ in range(15):
+                held.enter_context(get_engine().connect())
+            assert get_engine().pool.checkedout() == 15
+            return balance.fn(ctx)
+
+    with monkeypatch.context() as patch:
+        patch.setitem(REGISTRY, balance.name, replace(balance, fn=saturated_balance))
+        patch.setattr(breaker, "tool_failed", lambda *a, **kw: pytest.fail("池超时被计入下游熔断"))
+        response = client.post("/dev/fast-forward", json={"to": now.isoformat()})
+        assert response.status_code == 503 and response.json() == {"detail": BUSY_DETAIL}
+    with new_session() as db:
+        assert db.get(TaskPlan, "TP-pool").steps[0]["status"] == "pending"
+        assert not get_flag(db, "circuit:account.balance").get("last_error")
+    assert client.post("/dev/fast-forward", json={"to": now.isoformat()}).status_code == 200
+    with new_session() as db:
+        assert db.get(TaskPlan, "TP-pool").steps[0]["status"] == "done"
+
+
+@pytest.mark.parametrize("absolute", [True, False], ids=["absolute", "relative"])
+def test_fast_forward_publishes_the_date_it_booked(client, monkeypatch, absolute):
+    elapsed = timedelta()
+    class TickingDateTime(clock.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz) + elapsed
+
+    monkeypatch.setattr(clock, "datetime", TickingDateTime)
+    clock.travel(timedelta(hours=11, minutes=59, seconds=56))
+    target = clock.now() + timedelta(days=1, seconds=3)
+    booked = []
+    real_check = calendar.catch_up
+
+    def waiting_for_lock(conn, cursor, statement, params, context, many):
+        nonlocal elapsed
+        if statement == "BEGIN IMMEDIATE" and not elapsed:
+            elapsed += timedelta(seconds=3)
+
+    def slow_check(db, day):
+        nonlocal elapsed
+        booked.append(day)
+        elapsed += timedelta(seconds=2)
+        return real_check(db, day)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", waiting_for_lock)
+    monkeypatch.setattr(calendar, "catch_up", slow_check)
+    try:
+        body = {"to": target.isoformat()} if absolute else {"days": 1}
+        response = client.post("/dev/fast-forward", json=body)
+    finally:
+        event.remove(engine, "before_cursor_execute", waiting_for_lock)
+    assert response.status_code == 200
+    assert response.json()["now"] == target.isoformat() and clock.now() == target
+    assert booked == [target.date()] and client.app.state.calendar.checked_day == target.date()
+    assert client.get("/api/accounts").status_code == 200 and len(booked) == 1
 
 
 def test_read_routes_use_one_deferred_transaction(client):

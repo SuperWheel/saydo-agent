@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 import time
+import threading
 from datetime import timedelta
 
 import pytest
@@ -166,6 +167,71 @@ def test_group_chat_non_text_and_duplicates_are_not_sent_to_agent():
     replies = {f["headers"]["req_id"]: f["body"]["stream"]["content"] for f in ws.of("aibot_respond_msg")}
     assert replies == {"c1": wecom.GROUP_REPLY, "c2": TEXT_ONLY, "c3": "ok"}
     assert calls == ["查余额"]
+
+
+def test_stop_drains_active_wecom_message_and_rejects_new_work():
+    entered, release = threading.Event(), threading.Event()
+    ws = FakeWS([msg()])
+    received = []
+
+    def slow_answer(user, text):
+        received.append(text)
+        entered.set()
+        assert release.wait(5)
+        return "完成"
+
+    async def run():
+        bot = make_bot(FakeServer(ws), slow_answer)
+        bot.start()
+        stop = None
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            stop = asyncio.create_task(bot.stop())
+            await bot._stop.wait()
+            ws.push(msg("新消息", msgid="m2"))
+            await asyncio.sleep(0.01)
+            assert not stop.done()
+        finally:
+            release.set()
+            if stop is None:
+                await bot.stop()
+            else:
+                await stop
+        assert len(received) == len(ws.of("aibot_respond_msg")) == 1
+
+    asyncio.run(run())
+
+
+def test_shutdown_drains_message_left_over_from_config_restart(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def answer(user, text):
+        entered.set()
+        assert release.wait(5)
+        return "完成"
+
+    async def run():
+        old_bot = make_bot(FakeServer(FakeWS([msg()])), answer)
+        monkeypatch.setattr(wecom, "from_settings", lambda enabled: old_bot if enabled else None)
+        await wecom.restart(True)
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            # 缩短配置切换的宽限期，使旧连接停止接单，但消息线程还在运行。
+            stop = old_bot.stop
+            with monkeypatch.context() as patch:
+                patch.setattr(old_bot, "stop", lambda: stop(timeout=0.01))
+                await wecom.restart(False)
+            assert wecom.runtime_status()["state"] == "off"
+            shutdown = asyncio.create_task(wecom.shutdown())
+            await asyncio.sleep(0.02)
+            assert not shutdown.done()
+        finally:
+            release.set()
+            await wecom.shutdown()
+        await shutdown
+        assert not wecom._retiring
+
+    asyncio.run(run())
 
 
 def test_heartbeat_pings_with_official_format():

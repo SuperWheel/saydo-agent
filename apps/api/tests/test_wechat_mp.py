@@ -8,12 +8,13 @@ from xml.etree import ElementTree as ET
 import pytest
 from sqlalchemy import func, select
 
+from app.auth import links
 from app.auth.actions import ACTIVE
 from app.channels import ImReply, wechat_mp
 from app.channels.reply_window import ReplyWindow
 from app.channels.wxcrypto import MsgCrypt, parse_xml, sign
 from app.config import get_settings
-from app.db import new_session
+from app.db import get_engine, new_session
 from app.models import AuditLog, ChatSession, ImBinding, OneTimeLink, PendingAction
 from app.security import password_service
 
@@ -317,6 +318,79 @@ def test_slow_reply_publishes_pending_link_on_third_attempt(mp, monkeypatch):
     assert mp.post(f"{path}/open").json() == {"purpose": "result", "reply": {"text": full_text}}
     assert mp.post(f"{path}/open").status_code == 410
     assert calls == ["我还有多少钱"]
+
+
+def test_finish_fills_result_after_full_write_pool_releases(mp, monkeypatch):
+    from contextlib import ExitStack
+    from app import db as database
+
+    message = wechat_mp._Message(OPENID, subscribe=False)
+    with new_session() as db:
+        token = links.issue(db, purpose="result", channel="wechat_mp", user_id=1, token=message.token)
+        db.commit()
+    waiting = threading.Event()
+    sleep = database.sleep
+
+    def retry(delay):
+        waiting.set()
+        sleep(delay)
+
+    monkeypatch.setattr(database, "sleep", retry)
+    result = wechat_mp._ResultLink(token, links.url(token), 1)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with ExitStack() as held:
+            for _ in range(15):
+                held.enter_context(get_engine().connect())
+            work = pool.submit(message._finish, wechat_mp._Reply("完成"), result, "回填结果")
+            assert waiting.wait(2)
+            assert mp.get(f"/api/link/{token}").json()["status"] == "pending"
+        work.result(timeout=3)
+    assert mp.post(f"/api/link/{token}/open").json()["reply"]["text"] == "回填结果"
+
+
+def test_lifespan_drains_pending_mp_result_before_dispose(tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    from contextlib import closing
+    from .conftest import _make_client
+
+    app = _make_client(tmp_path, monkeypatch, llm=False).app
+    entered, release = threading.Event(), threading.Event()
+    message = wechat_mp._Message(OPENID, subscribe=False)
+
+    def paused(content, user_id):
+        entered.set()
+        assert release.wait(6)
+        return ImReply("停服前回填")
+
+    monkeypatch.setattr(message, "_turn", paused)
+
+    async def run():
+        lifespan = app.router.lifespan_context(app)
+        await lifespan.__aenter__()
+        with new_session() as db:
+            db.add(ImBinding(channel="wechat_mp", external_id=OPENID, user_id=1))
+            db.commit()
+        window = wechat_mp.window()
+        monkeypatch.setattr(window, "_hang_s", 0)
+        try:
+            assert await window.reply("已接单", lambda: message.answer("余额"), on_late=message.late_reply) is None
+            assert await asyncio.to_thread(entered.wait, 2)
+        finally:
+            closing_app = asyncio.create_task(lifespan.__aexit__(None, None, None))
+            try:
+                async with asyncio.timeout(2):
+                    while not window._closed:
+                        await asyncio.sleep(0.001)
+                assert not closing_app.done()
+                assert await window.reply("新消息", _unexpected, on_late=_unexpected) is None
+            finally:
+                release.set()
+                await closing_app
+
+    asyncio.run(run())
+    with closing(sqlite3.connect(tmp_path / "test.db")) as conn:
+        assert conn.execute("SELECT json_extract(payload, '$.text') FROM one_time_links").fetchall() == [("停服前回填",)]
 
 
 def test_third_attempt_can_reply_while_turn_holds_sqlite_write_lock(mp, monkeypatch):

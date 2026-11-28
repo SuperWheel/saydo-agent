@@ -5,14 +5,14 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 import anyio
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
@@ -26,6 +26,11 @@ WRITE_TIMEOUT = 5
 HTTP_WRITE_SLOTS = 14
 BUSY_DETAIL = "服务繁忙，请稍后重试"
 _write_deadline: ContextVar[float | None] = ContextVar("write_deadline", default=None)
+_http_write: ContextVar[bool] = ContextVar("http_write", default=False)
+
+
+def is_database_busy(exc: Exception) -> bool:
+    return isinstance(exc, PoolTimeout) or is_database_locked(exc)
 
 
 def is_database_locked(exc: Exception) -> bool:
@@ -42,12 +47,15 @@ def remaining_write_wait() -> float:
 
 
 @contextmanager
-def write_wait_budget():
-    # 中间件创建期限，补账任务和同步路由继承它。独立挂载路由时由准入依赖创建。
-    token = _write_deadline.set(_write_deadline.get() or monotonic() + WRITE_TIMEOUT)
+def write_wait_budget(*, background: bool = False):
+    # HTTP 依赖复用请求期限；独立消息或结果回填从本次工作开始计时。
+    deadline = None if background else _write_deadline.get()
+    token = _write_deadline.set(deadline or monotonic() + WRITE_TIMEOUT)
+    mode = _http_write.set(not background)
     try:
         yield
     finally:
+        _http_write.reset(mode)
         _write_deadline.reset(token)
 
 
@@ -68,6 +76,23 @@ async def admit_write(request: Request) -> AsyncIterator[None]:
             yield
         finally:
             slots.release()
+
+
+class WritePool(QueuePool):
+    """HTTP 满池立即报忙；后台只重试借连接，不重放可能已经提交的业务。"""
+
+    def connect(self):
+        if _http_write.get():
+            return super().connect()
+        deadline = monotonic() + remaining_write_wait()
+        while True:
+            try:
+                return super().connect()
+            except PoolTimeout:
+                left = deadline - monotonic()
+                if left <= 0:
+                    raise
+                sleep(min(0.1, left))
 
 
 class ReadSession(Session):
@@ -102,8 +127,8 @@ def init_engine(url: str) -> Engine:
             Path(target.database).parent.mkdir(parents=True, exist_ok=True)
 
     # 各自建池：写连接都在等 BEGIN IMMEDIATE 时，读请求仍有自己的连接可借。
-    # 后台任务也可能借写连接。写池用满就立即报忙，不再另排 30 秒。
-    engine = create_engine(target, **options, **({"pool_timeout": 0} if sqlite else {}))
+    write_options = {**options, "poolclass": WritePool, "pool_timeout": 0} if sqlite else options
+    engine = create_engine(target, **write_options)
     read_engine = create_engine(target, execution_options={"postgresql_readonly": True}, **options)
     if sqlite:
         for bind, read_only in ((engine, False), (read_engine, True)):
