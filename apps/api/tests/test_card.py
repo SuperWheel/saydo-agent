@@ -433,6 +433,20 @@ def test_card_list(client):
     assert [x["tail"] for x in only_card(r)["cards"]] == ["3721"] and r["reply"]["text"] == "查到了，状态和限额见卡片。"
 
 
+@pytest.mark.parametrize("utterance", [
+    "帮我把信用卡额度提到10万", "我想上调授信额度", "信用卡能不能提额", "怎么申请临时额度",
+])
+def test_credit_line_changes_explain_issuer_channel_without_access(llm_client, utterance):
+    before = card("credit")
+    reply = say(llm_client, utterance)
+    assert "发卡行" in reply["reply"]["text"] and not reply["cards"]
+    assert not llm_client.get("/admin/actions").json()
+    events = [e["event"] for e in llm_client.get("/admin/audit").json() if e["trace_id"] == reply["trace_id"]]
+    assert not {"tool_call", "llm_call"}.intersection(events)
+    after = card("credit")
+    assert (after.credit_limit_fen, after.limits) == (before.credit_limit_fen, before.limits)
+
+
 def test_card_numbers_never_leave_the_backend(client):
     sid = say(client, "查一下我的卡")["session_id"]
     replies = [say(client, t, sid) for t in ("我卡好像丢了", "借记卡", "关闭信用卡的境外交易")]
@@ -460,6 +474,8 @@ def test_card_numbers_never_leave_the_backend(client):
     ("申请一张只在淘宝用的一次性虚拟卡，限额两百",  # 「一张」「一次性」不是金额
      {"op": "virtual_apply", "amount_text": "两百", "merchant": "淘宝", "one_time": True}),
     ("信用卡额度还有多少", {"op": "list", "card_hint": "信用卡"}),
+    ("看看上调后的信用卡额度是多少", {"op": "list", "card_hint": "信用卡"}),
+    ("提高信用卡单笔限额到2000", {"op": "limit", "setting": "per_txn", "amount_text": "2000", "card_hint": "信用卡"}),
     # 只说尾号、不说卡种
     ("把6688锁了", {"op": "lock", "card_hint": "尾号6688"}),
     ("锁卡 3721", {"op": "lock", "card_hint": "尾号3721"}),

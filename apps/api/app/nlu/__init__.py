@@ -127,6 +127,20 @@ _CHECK_METHOD = re.compile(r"(?:怎么|怎样|如何|去哪(?:里|儿)|在哪(?:
                            r"(?:(?:通过|根据|用)[^，,。；;！？!?]{1,12}?)?(?:核对|核实|核验|查证|查账|查看|查询)")
 _CHECK_SUBJECT = re.compile(r"转账|付款|支付|扣款|收款|汇款|流水|回执|交易记录|账单|款项")
 _SUB_COMPARE = re.compile(r"区别|差别|不同|一样吗|一回事吗|等于|是否等同")
+_REDEEM_DEFINITION = re.compile(
+    r"赎回\s*(?:这(?:个词|一术语|两个字))?\s*(?:的?(?:含义|意思|定义)|是(?:什么意思|指什么|啥意思|什么)|指(?:的)?(?:是)?什么)"
+    r"|(?:什么是|什么叫(?:做)?|何谓)\s*(?:理财(?:产品)?(?:的)?)?赎回(?:理财产品)?(?=[，,。；;！？!?\s]|$)"
+    r"|(?:解释|说明)(?:一下|下)?\s*(?:理财术语)?赎回(?:这个词|的含义)?(?=[，,。；;！？!?\s]|$)")
+_REDEEM_OTHER_REQUEST = re.compile(
+    r"(?:帮我|替我|给我|我要|我想|请|然后|顺便|再)(?:把.{0,12})?(?:赎回|卖出|查|买入|转账)"
+    r"|(?:到账|费用|手续费|进度|持仓).{0,6}(?:多少|多久|几天|如何|怎么|是什么)"
+    r"|(?:多久|何时|几天|什么时候)(?:能|会|才)?到账")
+
+
+def _asks_redemption_meaning(text: str) -> bool:
+    # 保留被引作术语的单个词；示例句里的金额、产品和业务动词不参与意图识别。
+    subject = _QUOTED_EXAMPLE.sub(lambda m: "赎回" if m[0][1:-1].strip() == "赎回" else " ", text)
+    return bool(_REDEEM_DEFINITION.search(subject) and not _REDEEM_OTHER_REQUEST.search(subject))
 
 
 def public_guidance_query(text: str) -> str | None:
@@ -137,6 +151,8 @@ def public_guidance_query(text: str) -> str | None:
     elif (_SUB_COMPARE.search(outside) and re.search(r"会员|订阅|退订", text)
           and re.search(r"代扣|自动扣款|扣款授权", text)):
         query = "停止本行代扣与取消商户订阅的区别"
+    elif _asks_redemption_meaning(text):
+        query = "理财术语赎回的定义和含义"
     else:
         return plan_scope_query(outside)
     clauses = re.split(r"[，,。；;！？!?]|然后|顺便|同时|并且|再帮我", outside)
