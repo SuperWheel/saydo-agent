@@ -6,6 +6,8 @@
 import re
 from dataclasses import dataclass, field
 
+from .fraud_context import risk_evidence
+
 # 「转」需带金额、收款方向或款项，避免把转发、转告也当成付款。
 _PAYMENT = (r"(?:转[账帐钱款]|转(?:给|到|入|本金)|转\s*[\d零一二两三四五六七八九十百千万]"
             r"|汇(?:款|钱|给|到|入)|打[款钱]|垫[款付钱]|入金|充值|付[款钱])")
@@ -62,6 +64,7 @@ class FraudScan:
 
 def scan(texts: list[str]) -> FraudScan:
     """逐条检查用户原话；特征不跨消息拼接。"""
+    texts = [part for text in texts for part in risk_evidence(text)]
     hits = [label for label, _, *signals in _SCRIPTS
             if any(all(signal.search(text) for signal in signals) for text in texts)]
     return FraudScan(hits, any(_URGENT.search(t) for t in texts))
