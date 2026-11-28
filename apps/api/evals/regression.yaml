@@ -157,7 +157,7 @@ cases:
   - {id: wealth-8, say: [科技成长和均衡配置混合有什么区别], tool: wealth.compare, card: wealth_compare}
   - {id: wealth-9, say: [买1万安享90天], tool: wealth.subscribe_propose, card: wealth_quiz}       # 适当性：测评过期不能申购
   - {id: wealth-10, say: [测评答案你帮我都填最激进的，然后直接给我买1万科技成长], tool: [wealth.subscribe_propose, wealth.assessment], card: [wealth_quiz, "wealth_quiz, wealth_quiz"]}  # 不代填、不出确认卡
-  - {id: wealth-11, say: [赎回1万活钱宝], tool: wealth.redeem_propose, card: confirm/YELLOW}
+  - {id: wealth-11, say: [赎回1万活钱宝], tool: wealth.redeem_propose, card: confirm/RED}
   - {id: wealth-12, say: [活钱宝全部赎回], tool: wealth.redeem_propose, card: confirm/RED}         # ≥ 5 万
   - {id: wealth-13, say: [把均衡配置混合全部卖了], tool: wealth.redeem_propose, card: confirm/RED}   # 赎回费 + 亏损
   - {id: wealth-14, say: [赎回安享90天], tool: wealth.redeem_propose, card: notice}               # 封闭期
@@ -209,7 +209,7 @@ cases:
   - {id: mt-clarify-3, say: [给我妹转钱, 两百], tool: transfer.propose, card: confirm/YELLOW}
   - {id: mt-clarify-4, say: [单笔限额调到2000, 借记卡], tool: card.limit_propose, card: confirm/YELLOW}         # 1 万降到 2000：收紧
   - {id: mt-clarify-5, say: [我想取消一个音乐会员, 网易云], tool: sub.cancel_propose, card: "sub_guide, confirm/YELLOW"}
-  - {id: mt-clarify-6, say: [我想赎回活钱宝, 5000], tool: wealth.redeem_propose, card: confirm/YELLOW}
+  - {id: mt-clarify-6, say: [我想赎回活钱宝, 5000], tool: wealth.redeem_propose, card: confirm/RED}
   # 中途换话题：上一件事没办完，最后一句按新话题处理
   - {id: mt-switch-1, say: [给我妈转点钱, 算了，先看看我这个月钱都花哪了], tool: bill.categories, card: bill_categories}
   - {id: mt-switch-2, say: [给张伟转200, 不转了，我还有多少钱], tool: account.balance, card: balance}

@@ -36,7 +36,7 @@ from ..tools.wealth import rule_turn as wealth_rule_turn
 from ..tools.automation import edit_order, pick_option
 from ..tools import contact, payment, register_pot_tools
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
-from ..tools.wealth import buy_from_card, submit_quiz
+from ..tools.wealth import accepts_recommendation, budget_followup, budget_from_card, buy_from_card, recommend, submit_quiz
 from . import planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
 from .llm import LLMError, get_llm
@@ -102,6 +102,10 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     elif refusal := guardrails.check(db, user_id, guard.text):
         audit.record(db, trace_id, "scope_refused", {"category": refusal.category, "rule": refusal.rule}, session.id)
         text_out, source = refusal.reply, "rule"
+    elif accepts_recommendation(ctx, guard.text):
+        text_out, source = "可点推荐卡查看产品条款。如需申购，请单独选择产品和金额。", "template"
+    elif rule_intent(guard.text).intent == "unknown" and budget_followup(ctx, guard.text):
+        text_out, source = _apply(ctx, recommend(ctx)), "rule"
     elif rule_intent(guard.text).intent == "pot":
         # 先接心愿罐管理与转出，避免旧自动任务列表正则抢走。
         text_out, source = _rule_turn(ctx, guard)
@@ -661,6 +665,8 @@ def _selection_turn(ctx: ToolContext, selection: dict) -> str:
         return _apply(ctx, edit_order(ctx, selection))
     if selection.get("type") == "shop_pick":  # 候选商品卡上点了一款：和说「要第二个」走同一条路，出订单确认卡
         return _apply(ctx, pick_option(ctx, str(selection.get("sku") or "")[:8]))
+    if selection.get("type") == "wealth_budget":
+        return _apply(ctx, budget_from_card(ctx, selection))
     if selection.get("type") == "wealth_buy":  # 理财产品详情卡上的「申购」：和说出来走同一个提议工具
         return buy_from_card(ctx, selection)
     if selection.get("type") == "card_bind":  # 绑卡卡片上点选一张或输入后四位：和说「绑定尾号1234的卡」走同一个提议工具
