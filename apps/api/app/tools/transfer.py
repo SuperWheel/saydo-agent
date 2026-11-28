@@ -46,10 +46,25 @@ def _contact_view(c: Contact) -> dict:
 def _set_question(ctx: ToolContext, question: dict | None) -> None:
     state = dict(ctx.session.state or {})
     if question:
+        previous = state.get("pending_question") or {}
+        if previous.get("fraud_source_id"):
+            question["fraud_source_id"] = previous["fraud_source_id"]
+            question["fraud_contact_ids"] = sorted(set(previous.get("fraud_contact_ids", []))
+                                                   | set(previous.get("contact_ids", [])))
         state["pending_question"] = question
     else:
         state.pop("pending_question", None)
     ctx.session.state = state  # 整体赋值，JSON 列才会被识别为已修改
+
+
+def cancel_transfer_question(ctx: ToolContext, question: dict) -> None:
+    """取消未出卡的预警，只登记其消息 ID 与已涉及的收款对象。"""
+    _set_question(ctx, None)
+    if question.get("fraud_source_id") and not (question.get("phone") and not question.get("contact_ids")):
+        ctx.session.state = {**ctx.session.state, "closed_fraud_consultation": {
+            "source_id": question["fraud_source_id"],
+            "contact_ids": sorted(set(question.get("fraud_contact_ids", [])) | set(question.get("contact_ids", []))),
+        }}
 
 
 def _payee_reply_text(text: str) -> str:
@@ -110,7 +125,7 @@ def answer_payee_question(ctx: ToolContext, text: str = "", *, selection: dict |
     if question.get("kind") != "payee":
         return None
     if decline and selection is None:
-        _set_question(ctx, None)
+        cancel_transfer_question(ctx, question)
         return ToolResult({"status": "payee_declined"}, notice_card("已取消这次选择。请补充收款人的手机号、备注或账户尾号。"))
 
     ids = question["contact_ids"]
@@ -156,7 +171,6 @@ def answer_payee_question(ctx: ToolContext, text: str = "", *, selection: dict |
     if contact_id is None:
         return _show_payee_question(ctx, displayed, **params, prompt="请核对收款人。")
 
-    _set_question(ctx, None)
     result = _propose_to(ctx, amount_fen=params["amount_fen"], memo=params["memo"], contact=by_id[contact_id])
     result.data["contact_id"] = contact_id
     return result
@@ -254,7 +268,6 @@ def propose(ctx: ToolContext, *, payee_hint: str = "", amount_text: str = "", me
         return ToolResult({"status": "need_amount", "candidates": [_contact_view(c) for c in candidates]})
     if len(candidates) > 1:
         return _show_payee_question(ctx, candidates, amount_fen=amount_fen, memo=memo, lookup={"hint": payee_hint})
-    _set_question(ctx, None)
     return _propose_to(ctx, amount_fen=amount_fen, memo=memo, contact=candidates[0])
 
 
@@ -280,7 +293,6 @@ def _propose_by_phone(ctx: ToolContext, hint: str, amount_fen: int | None, memo:
         if amount_fen is None:
             _set_question(ctx, {"kind": "amount", "contact_ids": [contact.id], "memo": memo})
             return ToolResult({"status": "need_amount", "payee": contact.masked_name})
-        _set_question(ctx, None)
         return _propose_to(ctx, amount_fen=amount_fen, memo=memo, contact=contact, phone=phone)
     b = phone_directory.lookup(phone)
     if b is None:
@@ -290,7 +302,6 @@ def _propose_by_phone(ctx: ToolContext, hint: str, amount_fen: int | None, memo:
     if amount_fen is None:
         _set_question(ctx, {"kind": "amount", "contact_ids": [], "phone": mask_phone(phone), "memo": memo})
         return ToolResult({"status": "need_amount", "phone": mask_phone(phone), "payee": b.masked_name})
-    _set_question(ctx, None)
     return _propose_to(ctx, amount_fen=amount_fen, memo=memo, contact=contact, binding=b, phone=phone)
 
 
@@ -357,6 +368,10 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
                 void_reason: str = "resay") -> ToolResult:
     """收款人已确定：组织参数、识别诈骗话术、生成确认卡。contact 为空表示按手机号查到的新收款人。"""
     db = ctx.db
+    source_id = None
+    if void_reason == "resay":
+        source_id = ((ctx.session.state or {}).get("pending_question") or {}).get("fraud_source_id")
+        _set_question(ctx, None)
     acct = _debit_account(db, ctx.user_id)
     mandate = payments.active_mandate(db, ctx.user_id) if payments.known_family_payee(contact, ctx.user_id) else None
     source = _payment_card(db, acct, mandate.card_id if mandate else None)
@@ -378,7 +393,7 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
         args["from_card_id"] = source.id
     tail = account_no[-4:]
 
-    hits = _fraud_hits(ctx, amount_fen=amount_fen, payee_known=view["known_payee"])
+    hits = _fraud_hits(ctx, amount_fen=amount_fen, account_no=account_no, contact=contact, source_id=source_id)
     if hits:
         args["fraud_hits"] = hits  # 进 digest：执行前重新校验时诈骗嫌疑还在
 
@@ -429,16 +444,74 @@ def _propose_transfer_action(ctx: ToolContext, args: dict, display: dict, data: 
     return result
 
 
-def _fraud_hits(ctx: ToolContext, *, amount_fen: int, payee_known: bool) -> list[str]:
-    """看本会话里用户说过的所有话（不只最近几句）：诈骗话术，或「新收款人 + 大额 + 催促」的组合。"""
-    texts = ctx.db.scalars(select(ChatMessage.content).where(
-        ChatMessage.session_id == ctx.session.id, ChatMessage.role == "user").order_by(ChatMessage.id.desc()).limit(30)).all()
-    found = fraud.scan(list(texts))
+_SEPARATE_HOUSEHOLD = re.compile(
+    r"(?:这[笔次]是|这是|现在是|另外是)?(?:另一[笔次项]|单独(?:的)?|新(?:的一笔|的|一笔))"
+    r"(?:当面(?:核实|核对|确认)(?:过)?的?|给家里的|的)?(?:家用|生活费|家庭开支)"
+)
+_FINISHED_PREVIOUS = re.compile(r"(?:刚才|之前|上次)?(?:那笔|上一?笔)(?:咨询|转账|请求)?已(?:经)?(?:取消|结束)")
+_PAYMENT_CLAUSE = re.compile(r"(?:请|帮我)?(?:给|向)(?P<payee>\w{1,16}?)转(?:账)?\s*(?P<amount>[\w.]+)")
+
+
+def _independent_household_payment(ctx: ToolContext, contact: Contact | None, amount_fen: int,
+                                   current: ChatMessage, closed: dict) -> bool:
+    if (current.trace_id != ctx.trace_id or not payments.known_family_payee(contact, ctx.user_id)
+            or amount_fen > (_rule("cumulative_outflow") or {}).get("yellow_max_fen", 0)):
+        return False
+    clauses = [c.strip() for c in re.split(r"[，,。；;！!]", current.content) if c.strip()]
+    purpose = [c for c in clauses if _SEPARATE_HOUSEHOLD.fullmatch(c)]
+    requests = [c for c in clauses if c not in purpose and not _FINISHED_PREVIOUS.fullmatch(c)]
+    if not purpose or len(requests) != 1 or not (request := _PAYMENT_CLAUSE.fullmatch(requests[0])):
+        return False
+    hint = request["payee"]
+    if (parse_amount(request["amount"]) != amount_fen or hint not in (contact.name, contact.relation, *contact.aliases)
+            or resolve_payee(ctx.db, ctx.user_id, hint) != [contact]):
+        return False
+    involved = select(Contact.id).where(Contact.user_id == ctx.user_id, Contact.id.in_(closed["contact_ids"]),
+                                        Contact.account_no == contact.account_no)
+    prior_card = select(PendingAction.id).where(
+        PendingAction.user_id == ctx.user_id, PendingAction.tool == "transfer.create",
+        PendingAction.status.in_(actions.ACTIVE), PendingAction.expires_at > now(),
+        (PendingAction.session_id == ctx.session.id) | (PendingAction.args["account_no"].as_string() == contact.account_no),
+    )
+    history = select(Transaction.id).join(Account).where(
+        Account.user_id == ctx.user_id, Transaction.contact_id == contact.id, Transaction.direction == "out",
+        Transaction.status == "succeeded", Transaction.memo.in_(("家用", "生活费", "家庭开支")),
+        Transaction.created_at < current.created_at,
+    )
+    return bool(ctx.db.scalar(select(history.exists() & ~prior_card.exists() & ~involved.exists())))
+
+
+def _fraud_hits(ctx: ToolContext, *, amount_fen: int, account_no: str, contact: Contact | None,
+                source_id: int | None) -> list[str]:
+    """只有已关闭咨询的原消息可以排除。其他话术及本笔已出卡的风险继续计入。"""
+    messages = list(ctx.db.scalars(select(ChatMessage).where(
+        ChatMessage.session_id == ctx.session.id, ChatMessage.role == "user").order_by(ChatMessage.id.desc()).limit(30)))
+    closed = (ctx.session.state or {}).get("closed_fraud_consultation")
+    old = next((m for m in messages if closed and m.id == closed["source_id"]), None)
+    if (old and len(fraud.scan([old.content]).hits) == 1
+            and _independent_household_payment(ctx, contact, amount_fen, messages[0], closed)):
+        messages = [m for m in messages if m.id != closed["source_id"]]
+    if source_id and all(m.id != source_id for m in messages):
+        source = ctx.db.scalar(select(ChatMessage).where(ChatMessage.id == source_id,
+                               ChatMessage.session_id == ctx.session.id, ChatMessage.role == "user"))
+        if source:
+            messages.append(source)
+    found = fraud.scan([m.content for m in messages])
+    payee_known = contact is not None and contact.first_transfer_at is not None
     hits = list(found.hits)
     rule = _rule("anti_fraud")
     if rule and found.urgent and not payee_known and amount_fen > rule.get("combo_min_fen", 0):
         hits.append(fraud.COMBO)
-    return hits
+    # 重说或刚取消的同账户红卡在冷静期中仍然受保护，即使原话已超出会话扫描窗口。
+    originals = ctx.db.scalars(select(PendingAction.args).where(
+        PendingAction.session_id == ctx.session.id, PendingAction.user_id == ctx.user_id,
+        PendingAction.tool == "transfer.create", PendingAction.level == "RED",
+        PendingAction.args["account_no"].as_string() == account_no, PendingAction.expires_at > now(),
+        PendingAction.status.in_(actions.ACTIVE) | (PendingAction.display["not_before"].as_string() > now().isoformat()),
+    ))
+    for args in originals:
+        hits.extend(args.get("fraud_hits", []))
+    return list(dict.fromkeys(hits))
 
 
 # ---------- 转账执行 ----------

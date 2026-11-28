@@ -2,14 +2,17 @@
 
 import re
 
+from sqlalchemy import select
+
 from ..cards import notice_card
 from ..core_mock import phone_directory
+from ..models import ChatMessage
 from ..nlu import fraud, normalize_hint, parse_amount, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in, replace_phone_numbers
 from ..tools import ToolContext, ToolResult
 from ..tools.bank import get_balance
 from ..tools.bill import rule_turn as bill_query
-from ..tools.transfer import propose
+from ..tools.transfer import cancel_transfer_question, propose
 
 _KIND = "verify_transfer_payee"
 _WARNINGS = {
@@ -55,10 +58,9 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
             ids = question.get("contact_ids", [])
             return propose(ctx, contact_id=ids[0] if len(ids) == 1 else None,
                            payee_hint=question.get("phone") or question.get("payee_hint", ""), amount_fen=amount)
-        state.pop("pending_question")
-        ctx.session.state = state
         clauses = [part.strip() for part in re.split(r"[，,。；;]+", phrase) if part.strip()]
         if clauses and all(part in _CANCEL for part in clauses):
+            cancel_transfer_question(ctx, question)
             return _notice("已取消这次转账请求。")
         if not warnings:
             # 只认用户直接给出的收款标识，避免把提问或否定句中提到的人当作收款人。
@@ -78,6 +80,10 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
                     ctx.session.state = {**state, "pending_question": followup}
                     return _notice("要转多少钱？")
                 return result
+            # 完整转账语句交由正常入口解析；若转入候选或金额追问，继续绑定这条预警。
+            if rule_intent(text).intent != "transfer":
+                state.pop("pending_question", None)
+                ctx.session.state = state
             return None
 
     # 只有绑定在收款位置的号码才可用于提议。来电号码可能属于发送指令的人。
@@ -88,14 +94,21 @@ def handle(ctx: ToolContext, text: str) -> ToolResult | None:
         return None
     slots = intent.slots if intent.intent == "transfer" else {}
     hint = slots.get("payee_hint", "")
+    candidates = []
     if phones:
         if hint == placeholder and len(phones) == 1:
-            contacts = resolve_payee(ctx.db, ctx.user_id, phones[0])
-            if len(contacts) == 1 or (not contacts and phone_directory.lookup(phones[0])):
+            candidates = resolve_payee(ctx.db, ctx.user_id, phones[0])
+            if len(candidates) == 1 or (not candidates and phone_directory.lookup(phones[0])):
                 return None
-    elif hint and len(resolve_payee(ctx.db, ctx.user_id, hint)) == 1:
-        return None
+    elif hint:
+        candidates = resolve_payee(ctx.db, ctx.user_id, hint)
+        if len(candidates) == 1:
+            return None
+    source_id = ctx.db.scalar(select(ChatMessage.id).where(
+        ChatMessage.session_id == ctx.session.id, ChatMessage.role == "user", ChatMessage.trace_id == ctx.trace_id))
     ctx.session.state = {**state, "pending_question": {
         "kind": _KIND, "amount_fen": parse_amount(slots.get("amount_text", "")),
+        "fraud_source_id": source_id,
+        "fraud_contact_ids": [c.id for c in candidates],
     }}
     return _notice("".join(warnings) + "核实后如仍需办理，可以说“继续办理”。")

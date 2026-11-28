@@ -20,6 +20,10 @@ _SOURCE = (
     rf"|(?:给|向)(?:同事|同学|家人|朋友)(?:讲解|科普|介绍)(?=[^{_PUNCT}]*(?:新闻|案例|骗局|诈骗))"
 )
 _QUOTE = r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"\n]*"'
+_EXAMPLE = (
+    rf"(?:{_SOURCE})(?:过)?(?:这种|这类|以下|下面的)(?:话术|案例|说法)[：:]\s*"
+    rf"(?:{_QUOTE}|(?:{_LIVE_REQUEST})?{_TEXT}{_END})"
+)
 _REPORTED = rf"(?:{_SOURCE})[：:]?\s*(?:{_QUOTE}|{_TEXT}{_END})"
 
 # 同时有旧事指代和结束动作才排除，过去收到、至今仍在催款的指令继续参与扫描。
@@ -39,7 +43,7 @@ _DENIED = (
     rf"|(?:没(?:有)?人?|无人|未曾?)(?:让|叫|要求|催)我{_TEXT}{_END}"
     rf"|(?:没(?:有)?|未曾?)被要求{_TEXT}{_END}"
 )
-_BACKGROUND = re.compile(rf"{_REPORTED}|{_CLOSED}|{_DENIED}|{_UNRELATED}")
+_BACKGROUND = re.compile(rf"{_EXAMPLE}|{_REPORTED}|{_CLOSED}|{_DENIED}|{_UNRELATED}")
 
 
 def risk_evidence(text: str) -> Iterator[str]:
