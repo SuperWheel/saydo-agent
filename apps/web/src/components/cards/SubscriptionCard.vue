@@ -9,7 +9,8 @@ const STATE_TAG = { active: 'success', billing_stopped: 'default', overdue: 'war
 
 <template>
   <div class="card">
-    <div class="card-title"><span>{{ card.title }}</span><van-tag plain type="success"><IconText text="🟢 自动查询" /></van-tag></div>
+    <div class="card-title"><span>{{ card.title }}</span><van-tag plain type="success">已授权读取</van-tag></div>
+    <div v-if="card.authorization" class="meta">{{ card.authorization.account }} · 本会话有效至 {{ card.authorization.expires_at }}</div>
 
     <div v-if="!upcoming" class="totals">
       <div><div class="k">预计每月</div><div class="money">¥{{ card.monthly_total }}</div></div>
@@ -19,7 +20,7 @@ const STATE_TAG = { active: 'success', billing_stopped: 'default', overdue: 'war
     <div v-else class="totals">
       <div><div class="k">待扣合计</div><div class="money">¥{{ card.total }}</div></div>
       <div><div class="k">笔数</div><div class="year">{{ card.count }} 笔</div></div>
-      <div><div class="k">借记卡余额</div><div class="year" :class="{ short: !card.balance_enough }">{{ card.balance_enough ? '够扣' : '可能不足' }}</div></div>
+      <div><div class="k">账户余额</div><div class="year" :class="{ short: !card.balance_enough }">{{ card.balance_enough ? '够扣' : '可能不足' }}</div></div>
     </div>
 
     <div v-for="(s, i) in card.items" :key="i" class="item" :class="s.state">
@@ -45,7 +46,7 @@ const STATE_TAG = { active: 'success', billing_stopped: 'default', overdue: 'war
       <div v-for="(e, i) in card.excluded" :key="i" class="extra-row">已排除：{{ e.name }}（{{ e.reason }}）</div>
     </div>
     <div class="meta">{{ card.note || '扣费日按周期推算，以商户实际扣款为准' }} · {{ card.source }} · {{ card.as_of }}</div>
-    <div class="meta">想停掉某个订阅，直接说「取消 xx 会员」</div>
+    <div class="meta">如需停止本行代扣，请说出商户名称，并另行确认和核身。</div>
   </div>
 </template>
 

@@ -28,8 +28,8 @@ def workflow(fake, monkeypatch):
     ("挂失尾号6688的卡", ["confirm"]),
     ("这个月的账单报告", ["bill_report"]),
     ("上个月有没有异常消费", ["bill_anomalies"]),
-    ("我有哪些订阅", ["sub_overview"]),
-    ("取消爱奇艺会员", ["sub_guide", "confirm"]),
+    ("我有哪些订阅", ["confirm"]),
+    ("取消爱奇艺会员", ["confirm"]),
     ("我的理财赚了多少", ["wealth_holdings"]),
     ("赎回活钱宝1000元", ["confirm"]),
     ("昨晚火锅856，我和小王、小李、小张AA", ["confirm"]),
@@ -52,7 +52,7 @@ def workflow(fake, monkeypatch):
     # 带办理槽位的问句仍是办理，不当成知识问句：金额、尾号、点名了自己订的商户、卡丢了先锁卡
     ("给我妈转500行吗", ["confirm"]),
     ("能帮我锁一下尾号6688的卡吗", ["confirm"]),
-    ("怎么取消腾讯视频的自动续费", ["sub_guide", "confirm"]),
+    ("怎么取消腾讯视频的自动续费", ["confirm"]),
     ("我的卡丢了怎么办", ["card_list"]),
 ])
 def test_fixed_flows_skip_model(llm_client, workflow, words, cards):

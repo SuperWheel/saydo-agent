@@ -396,4 +396,8 @@ def _execute(db: Session, a: PendingAction) -> Outcome:
                       "contact.unbind_intimacy": "contact_intimacy_unbound"}
     if a.status == "succeeded" and a.tool in contact_events:
         audit.record(db, a.trace_id, contact_events[a.tool], {"action_id": a.id, **result}, a.session_id)
-    return Outcome(a.status, receipt_card(a, result), extra_cards=invite_after(db, a))
+    extra_cards = invite_after(db, a)
+    if a.status == "succeeded" and a.tool == "sub.authorize_read":
+        from ..tools.subscription import authorized_cards
+        extra_cards = authorized_cards(db, a)
+    return Outcome(a.status, receipt_card(a, result), extra_cards=extra_cards)

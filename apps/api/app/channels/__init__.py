@@ -34,7 +34,7 @@ TEXT_ONLY = "目前只支持文字消息，可以问我余额、账单、卡片�
 
 # IM 里能展示的卡片：都是只读查询的结果。确认卡、验证卡、回执、计划卡、收款人选择、理财推荐 / 问卷、候选商品等一律不展示
 READ_CARDS = {"balance", "bill_report", "bill_txns", "bill_categories", "bill_anomalies", "bill_analysis", "card_list",
-              "sub_overview", "sub_upcoming", "wealth_holdings", "knowledge", "notice"}
+              "wealth_holdings", "knowledge", "notice"}
 _CLAUSE = re.compile(r"[，,。.？?！!；;\n]|再|另外|然后|顺便")
 # App 里的回复会说「详情见卡片」，IM 里没有卡片，这些话去掉：括号里的整个去掉，其余去掉所在的那一小句
 _SEE_CARD_PAREN = re.compile(r"（[^（）]*见(下方)?(卡片|提示卡)[^（）]*）")
@@ -79,7 +79,7 @@ def wants_write(text: str) -> bool:
         it = rule_intent(part.strip())
         op = it.slots.get("op")
         if (it.intent in ("transfer", "aa") or it.intent == "card" and op != "list"
-                or it.intent == "wealth" and op != "holdings" or it.intent == "sub" and op == "cancel"):
+                or it.intent == "wealth" and op != "holdings" or it.intent == "sub"):
             return True
     return False
 
@@ -121,7 +121,7 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
     result = handle_turn(db, user_id=b.user_id, session_id=b.session_id, text=text, channel=channel)
     b.session_id = result.session_id
     actions = db.scalars(select(PendingAction).where(PendingAction.trace_id == result.trace_id)).all()
-    other_cards = [c["type"] for c in result.cards if c["type"] not in READ_CARDS]
+    other_cards = [c["type"] for c in result.cards if c["type"] not in READ_CARDS or c.get("requires_app")]
     session = db.get(ChatSession, result.session_id)
     asking = (session.state or {}).get("pending_question")  # 追问都是写操作的（「要转多少钱？」「锁哪张卡？」）
     if actions or other_cards or asking:
@@ -156,8 +156,6 @@ def _card_lines(c: dict) -> list[str]:
             return [f"{i['time']} {i['name']} {i['amount']} 元：{i['reason']}" for i in c["items"][:3]]
         case "bill_report":
             return list(c.get("insights") or [])[:2]
-        case "sub_overview" | "sub_upcoming":
-            return [f"{i['name']} {i['amount']} 元/{i['cycle']}，下次 {i['next']}" for i in c["items"][:3]]
         case "wealth_holdings":
             return [f"{i['name']}：市值 {i['value']} 元，累计收益 {i['income']} 元" for i in c["items"][:3]]
         case "notice":
@@ -181,6 +179,8 @@ def _clip(line: str, limit: int) -> str:
 
 def render(text: str, cards: list[dict], limit: int = MAX_REPLY) -> str:
     """回复文字在前，卡片要点每行一条（文字里已经说过的不重复），总长不超过 limit，放不下的提示回 App 看。"""
+    if any(c["type"].startswith("sub_") for c in cards):
+        return app_guide()
     head = _no_card(text or "")
     lines = [head] if head else []
     for ln in (_no_card(ln) for c in cards for ln in _card_lines(c)):

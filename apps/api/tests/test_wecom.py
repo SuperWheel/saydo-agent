@@ -274,7 +274,7 @@ def test_read_only_query_goes_through_agent_and_renders_plain_text(client):
         assert len(db.scalars(select(ChatSession).where(ChatSession.channel == "wecom")).all()) == 1
 
 
-@pytest.mark.parametrize("text", ["钱都花哪了", "我的卡状态", "我有哪些订阅", "我的理财这个月赚了多少", "跨行转账多久到账"])
+@pytest.mark.parametrize("text", ["钱都花哪了", "我的卡状态", "我的理财这个月赚了多少", "跨行转账多久到账"])
 def test_other_read_only_queries_are_answered(client, text):
     r = turn(text)
     assert not r.downgraded and r.text and H5 not in r.text and len(r.text) <= 220
@@ -282,7 +282,8 @@ def test_other_read_only_queries_are_answered(client, text):
 
 
 @pytest.mark.parametrize("text", ["给赵磊转100", "和小王小李AA 300", "把尾号1234的卡锁了", "取消爱奇艺",
-                                  "帮我买稳盈30天 1万", "下周六老婆生日订花订蛋糕", "存5000到心愿罐"])
+                                  "帮我买稳盈30天 1万", "下周六老婆生日订花订蛋糕", "存5000到心愿罐",
+                                  "我有哪些订阅", "最近有哪些订阅要扣费"])
 def test_write_requests_are_downgraded_before_agent(client, text):
     r = turn(text)
     assert r.downgraded
