@@ -29,11 +29,15 @@ async function call(fn) {
 export const createTrip = (body) => call(() => http.post('/api/scene/trips', body))
 // D14 改条件：body 含 expected_version 和变化的字段
 export const patchTrip = (tripId, body) => call(() => http.patch(base(tripId), body))
-// D15 班次比较；改签时按原票的交通方式筛选
-export const tripOptions = (tripId, mode) =>
-  call(() => http.get(`${base(tripId)}/options${mode ? `?mode=${enc(mode)}` : ''}`))
+// D15 班次比较；ticket_ref 让服务端按原票条件查询改签候选
+export function tripOptions(tripId, mode, ticketRef) {
+  const query = new URLSearchParams()
+  if (mode) query.set('mode', mode)
+  if (ticketRef) query.set('ticket_ref', ticketRef)
+  return call(() => http.get(`${base(tripId)}/options${query.size ? `?${query}` : ''}`))
+}
 // D16 报价：intent = buy | hold | waitlist | presale | withdraw | balance。后端不收 request_id（字段多了回 422），
-// 每种 intent 都要 passenger_ref + grant_ref；撤回带 intent_id，补尾款带 presale_order_ref。
+// 购票、预售订金、尾款和机构候补带乘客许可；撤回带 intent_id，补尾款带 presale_order_ref。
 // 未开售且不是预售订金时只回 {sale_state:'not_on_sale', sale_at}，没有 quote_ref
 export const tripQuote = (tripId, body) => call(() => http.post(`${base(tripId)}/quotes`, body))
 // D17 读整份行程

@@ -3,7 +3,7 @@
 // 办理不在这里扣款或退款：推 scene_checkout（trip.change / trip.refund），由银行确认卡办理。已用或超窗时只留「保留原票」。
 import { computed, ref, watch } from 'vue'
 import { showToast } from 'vant'
-import { aftersaleQuote, tripOptions } from '../../../scenes/travelApi'
+import { aftersaleQuote, getTrip, tripOptions } from '../../../scenes/travelApi'
 import { buildCheckout, hm, md, yuan } from '../../../scenes/travelCheckout'
 import { adaptOption } from '../../../scenes/travelAdapt'
 import { leftMs, stamp } from '../../../scenes/ttl'
@@ -51,8 +51,6 @@ function handle(e) {
 watch(() => props.show, async (v) => {
   if (!v) return
   seq += 1
-  const mySeq = seq
-  const ticketRef = t.value.ticket_ref
   choice.value = 'keep'
   refundQ.value = null
   changeQ.value = null
@@ -68,7 +66,7 @@ async function quoteRefund() {
   const ticketRef = t.value.ticket_ref
   loading.value = 'refund'
   try {
-    const q = await aftersaleQuote(props.tripId, { ticket_ref: ticketRef, op: 'refund' })
+    const q = await aftersaleQuote(props.tripId, { ticket_ref: ticketRef, ticket_version: t.value.version, op: 'refund' })
     if (live(mySeq, ticketRef)) refundQ.value = stamp(q) // 记下本机截止时刻（按后端剩余秒数）
   } catch (e) {
     if (live(mySeq, ticketRef)) handle(e)
@@ -85,19 +83,8 @@ async function chooseChange() {
   const ticketRef = t.value.ticket_ref
   loading.value = 'list'
   try {
-    const r = await tripOptions(props.tripId, t.value.mode)
-    // 同交通方式（同一供应方）、有票、不是原票这一班；后端按原票的出行日期和起终点核对新班次，
-    // 行程条件改过日期或起终点后 D15 列的是新条件下的班次，这些不能用来改签，所以只留同日、同起终点的
-    if (live(mySeq, ticketRef)) {
-      const day = (v) => String(v || '').slice(0, 10)
-      const list = (r.options || []).map(adaptOption)
-      // 日期必须和原票同一天；原票这一班还在列表里说明起终点没变，不在时再按站名核对（站名未知就不列）
-      const orig = list.find((o) => o.offer_ref === t.value.offer_ref)
-      const sameTrip = (o) => day(o.depart_at) === day(t.value.depart_at) && (!!orig || (!!t.value.from_label
-        && o.from_label === t.value.from_label && o.to_label === t.value.to_label))
-      candidates.value = list.filter((o) => o.sale_state === 'available' && o.offer_ref !== t.value.offer_ref
-        && o.service_no !== t.value.service_no && sameTrip(o))
-    }
+    const r = await tripOptions(props.tripId, t.value.mode, ticketRef)
+    if (live(mySeq, ticketRef)) candidates.value = r.options.map(adaptOption)
   } catch (e) {
     if (live(mySeq, ticketRef)) showToast(e.message)
   } finally {
@@ -116,7 +103,8 @@ async function pickNew(o) {
   changeQ.value = null
   loading.value = 'change'
   try {
-    const q = await aftersaleQuote(props.tripId, { ticket_ref: ticketRef, op: 'change', new_offer_ref: o.offer_ref, class_ref: o.class_ref })
+    const q = await aftersaleQuote(props.tripId, { ticket_ref: ticketRef, ticket_version: t.value.version,
+      op: 'change', new_offer_ref: o.offer_ref, class_ref: o.class_ref })
     if (live(mySeq, ticketRef) && newOffer.value === o.offer_ref) changeQ.value = stamp(q)
   } catch (e) {
     if (live(mySeq, ticketRef) && newOffer.value === o.offer_ref) handle(e)
@@ -130,7 +118,7 @@ const quote = computed(() => (choice.value === 'change' ? changeQ.value : choice
 const btnText = computed(() => ({ keep: '保留原票', change: '按改签报价办理', refund: '按退票报价办理' }[choice.value]))
 const btnDisabled = computed(() => choice.value !== 'keep' && (!quote.value || props.offline))
 
-function submit() {
+async function submit() {
   if (busy.value) return
   if (choice.value === 'keep') { emit('update:show', false); return }
   if (props.offline || !quote.value) return
@@ -148,10 +136,28 @@ function submit() {
     return
   }
   busy.value = true
-  const op = choice.value === 'change' ? 'trip.change' : 'trip.refund'
-  emit('outcome', { cards: [buildCheckout(op, quote.value, { tripId: props.tripId, ticket: { ...t.value }, newService: newService.value })] })
-  emit('update:show', false)
-  busy.value = false
+  const mySeq = seq
+  const ticketRef = t.value.ticket_ref
+  const selected = quote.value
+  try {
+    const trip = await getTrip(props.tripId)
+    if (!live(mySeq, ticketRef) || quote.value !== selected) return
+    const ticket = trip.tickets.find((row) => row.ticket_ref === ticketRef)
+    if (trip.stale || props.offline || ticket?.state !== 'issued' || ticket.version !== selected.ticket_version
+        || (qv != null && trip.version !== qv) || leftMs(selected) <= 0) {
+      showToast('原票或报价已更新，请重新查询')
+      emit('update:show', false)
+      emit('changed')
+      return
+    }
+    const op = choice.value === 'change' ? 'trip.change' : 'trip.refund'
+    emit('outcome', { cards: [buildCheckout(op, selected, { tripId: props.tripId, ticket: t.value, newService: newService.value })] })
+    emit('update:show', false)
+  } catch (e) {
+    if (live(mySeq, ticketRef)) handle(e)
+  } finally {
+    busy.value = false
+  }
 }
 </script>
 

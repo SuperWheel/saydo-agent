@@ -1,7 +1,6 @@
 <script setup>
 // 选票弹层：按售卖状态分有票 / 已售罄 / 未开售三种；不符合当前条件的班次只给提醒。从意向进来时是「撤回 / 补尾款」。
 // 只读提醒走 D18；购票、免费预留、机构候补、预售订金、撤回意向、补尾款先 D16 报价，再推 scene_checkout 卡给聊天（本组件不调 H06）。
-// 后端每种 D16 都要乘客和实名许可（passenger_ref + grant_ref），所以凡是要报价的办理都先在弹层里选乘客、同意分享。
 // 每次打开记一个序号：上一次打开时发出的请求回来后不能改动、关闭当前弹层；进行中的提交不因重开弹层解锁。
 import { computed, ref, watch } from 'vue'
 import { showToast } from 'vant'
@@ -42,8 +41,8 @@ const presaleOk = computed(() => !!o.value.presale && o.value.eligible !== false
 // 余位提醒后端只接受已售罄的班次（D18 kind=availability 要求 sold_out）
 const canWatchSeat = computed(() => o.value.sale_state === 'sold_out')
 const paidWait = computed(() => (o.value.wait_deposit_fen || 0) > 0 || (o.value.wait_cancellation_loss_fen || 0) > 0)
-// 要报价的办理（购票、预留、候补、预售、撤回、补尾款）都要乘客和实名许可
-const needsId = computed(() => mode.value === 'buy' || mode.value === 'act'
+// 有票弹层同时提供购票和免费保留，实名栏仅用于购票。
+const needsId = computed(() => mode.value === 'buy' || props.act?.kind === 'balance'
   || (mode.value === 'sold_out' && !!o.value.wait_supported) || (mode.value === 'not_on_sale' && presaleOk.value))
 const actText = computed(() => {
   const a = props.act
@@ -59,13 +58,13 @@ const classes = computed(() => o.value.classes?.length
 const cls = ref('')
 const clsObj = computed(() => classes.value.find((c) => c.class_ref === cls.value) || classes.value[0] || {})
 
-// 乘客（H13）与实名许可（H14）。许可绑定乘客和班次，任一变化就作废；撤回、补尾款只能用原意向的乘客
+// 乘客（H13）与实名许可（H14）。许可绑定乘客和班次，补尾款沿用原意向乘客。
 const people = ref([])
 const peopleLoaded = ref(false)
 const passenger = ref('')
 const verified = computed(() => people.value.filter((p) => p.verified
   && (props.act ? p.ref === props.act.intent.passenger_ref : true)
-  && (props.act?.kind === 'withdraw' || !props.ticketedPassengers.includes(p.ref)))) // 撤回不受限；补尾款、购票时这位乘客已有车票或在出票就不能办
+  && !props.ticketedPassengers.includes(p.ref)))
 const consent = ref(null) // { state: 'granted' | 'withheld', grant_ref?, subject, offer }
 const consentNow = computed(() => {
   const c = consent.value
@@ -152,22 +151,23 @@ function liveIneligible(offerRef) {
 // D16 报价 → scene_checkout。提交时就把班次、席别、乘客、许可拍成快照，报价回来后不再读弹层当前状态。
 // D16 不收 request_id：报价本身不动钱，幂等由 scene_checkout 提交时的 request_id 保证
 function submitQuote(key, op, intent, extra = {}) {
-  const g = granted.value
-  if (!g || !passenger.value) return
+  const needsGrant = intent !== 'hold' && intent !== 'withdraw'
+  const g = needsGrant ? granted.value : null
+  if (needsGrant && !canQuote.value) return
   if (!props.act && liveIneligible(o.value.offer_ref)) { // 提交前按 store 里最新的 D15 再核一次
     showToast('这班已不符合当前出差条件，请重新选择')
     emit('update:show', false)
     emit('changed')
     return
   }
-  if (leftMs(g) <= 0) { consent.value = null; showToast('实名许可已过期，请重新确认'); return }
+  if (g && leftMs(g) <= 0) { consent.value = null; showToast('实名许可已过期，请重新确认'); return }
   const body = {
     offer_ref: o.value.offer_ref, class_ref: cls.value || o.value.class_ref, intent,
-    passenger_ref: passenger.value, grant_ref: g.grant_ref, ...extra,
+    ...(g ? { passenger_ref: passenger.value, grant_ref: g.grant_ref } : {}), ...extra,
   }
   const snap = {
     tripId: props.tripId, service: { ...o.value }, classLabel: clsObj.value.label,
-    passengerLabel: passengerLabel.value, grantRef: g.grant_ref, intent: props.act?.intent,
+    passengerLabel: g ? passengerLabel.value : '', grantRef: g?.grant_ref, intent: props.act?.intent,
   }
   const ver = props.tripVersion
   run(key, () => tripQuote(props.tripId, body), (quote, current) => {
@@ -255,10 +255,9 @@ function alert(kind) {
               ? `${act.intent.label} 已开售。补尾款 ${yuan(act.intent.balance_due_fen)} 后出票（票价 ${yuan(o.base_fen)} 减已付订金 ${yuan(act.intent.deposit_fen)}）。`
               : `${act.intent.label} 已候到席位。补余款 ${yuan(act.intent.balance_due_fen)} 后出票（票价 ${yuan(o.base_fen)} 减已付押金 ${yuan(act.intent.deposit_fen)}）。`)
             : `${actText}：${act.intent.label}。${act.intent.deposit_fen ? `已付 ${yuan(act.intent.deposit_fen)}，按原条款扣除取消损失后原路退回。` : '不收费。'}` }}</div>
-          <div class="cap">办理前要按原意向的乘客重新确认实名信息，银行按最新报价出确认卡。</div>
+          <div v-if="needsId" class="cap">补款前要按原意向的乘客重新确认实名信息，银行按最新报价出确认卡。</div>
         </template>
 
-        <!-- 乘客与实名信息：凡是要报价的办理都要（后端 D16 每种 intent 都校验乘客和许可） -->
         <template v-if="needsId">
           <div class="grp-t">乘客</div>
           <van-skeleton v-if="!peopleLoaded" :row="1" />
@@ -346,13 +345,13 @@ function alert(kind) {
       <div v-if="mode === 'buy'" class="sheet-foot">
         <div class="foot-btns">
           <van-button v-if="blocked && canWatchSeat" :disabled="locked" :loading="busy === 'availability'" @click="alert('availability')">设余位提醒</van-button>
-          <van-button v-else :disabled="!canQuote || locked" :loading="busy === 'hold'" @click="hold">免费保留</van-button>
+          <van-button v-else :disabled="locked" :loading="busy === 'hold'" @click="hold">免费保留</van-button>
           <van-button type="danger" :disabled="!canQuote || locked" :loading="busy === 'buy'" @click="buy">购票 {{ yuan(clsObj.base_fen) }}</van-button>
         </div>
         <div class="cap center">购票会生成银行确认卡，确认并完成强验证后才扣款；免费保留 30 分钟内不扣款。</div>
       </div>
       <div v-else-if="mode === 'act'" class="sheet-foot">
-        <van-button type="danger" block :disabled="!canQuote || locked" :loading="busy === 'act'" @click="doAct">{{ actText }}</van-button>
+        <van-button type="danger" block :disabled="(needsId && !canQuote) || locked" :loading="busy === 'act'" @click="doAct">{{ actText }}</van-button>
       </div>
     </div>
   </van-popup>

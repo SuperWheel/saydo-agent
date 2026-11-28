@@ -100,6 +100,7 @@ class AlertIn(Body):
 
 class AfterIn(Body):
     ticket_ref: Ref
+    ticket_version: Annotated[StrictInt, Field(ge=1)] | None = None
     op: Literal["change", "refund"]
     new_offer_ref: Ref | None = None
     class_ref: Ref | None = None
@@ -247,15 +248,33 @@ def _offer(t, ref, cabin=None, *, constraints=None, mapped=False):
     fail(404, "OFFER_NOT_FOUND", "该行程没有此班次或席舱，请重新比选")
 
 
+def _ticket(t, ref):
+    ticket = t.tickets.get(ref)
+    if not ticket:
+        fail(404, "TICKET_NOT_FOUND", "原票不存在")
+    return ticket
+
+
+def _change_available(opt):
+    return (opt["sale_state"] == "available"
+            and clock.now() < _instant(opt["depart_at"]) - timedelta(minutes=30))
+
+
 @router.get("/{trip_id}/options")
-def options(trip_id: str, uid: Uid, db: Db, mode: Literal["rail", "air"] | None = None):
+def options(trip_id: str, uid: Uid, db: Db, mode: Literal["rail", "air"] | None = None,
+            ticket_ref: Ref | None = None):
     t = _trip(db, uid, trip_id)
     require_module(db, uid, "travel")
     mapped = connection(db, uid, "map").connected
-    opts = [o for o in _offers(t, mapped) if mode is None or o["mode"] == mode]
+    ticket = _ticket(t, ticket_ref) if ticket_ref else None
+    constraints = ticket["constraints"] if ticket else t.constraints
+    opts = [o for o in _offers(t, mapped, constraints) if mode is None or o["mode"] == mode]
+    if ticket:
+        opts = [o for o in opts if o["mode"] == ticket["mode"] and o["offer_ref"] != ticket["offer_ref"]
+                and _change_available(o)]
     opts.sort(key=lambda o: (o["variant"] != "standard", not o["eligible"], o["depart_at"]))
     db.commit()
-    return {**_basic(t), "map_available": mapped, "options": opts}
+    return {**_basic(t), "constraints": constraints, "map_available": mapped, "options": opts}
 
 
 def _save(t, collection, key, record):
@@ -266,7 +285,7 @@ def _save(t, collection, key, record):
         if previous and previous["state"] != record["state"]:
             version += 1
         record = {**record, "version": version}
-    setattr(t, collection, {**records, key: record})
+    setattr(t, collection, {**records, key: {**record, "as_of": _iso(clock.now())}})
 
 
 def _scan(t):
@@ -303,13 +322,28 @@ def _public_record(record):
     return {k: v for k, v in record.items() if k not in {"constraints", "payments", "grant_ref", "request_id"}}
 
 
+def _offer_snapshot(opt):
+    return {k: opt[k] for k in ("offer_ref", "class_ref", "class_label", "mode", "service_no", "provider_ref",
+                                "base_fen", "depart_at", "arrive_at", "station_refs")}
+
+
+def _public_intent(t, record):
+    offer = record.get("offer") or _offer_snapshot(_offer(t, record["offer_ref"], constraints=record["constraints"]))
+    return {**_public_record(record), "offer": offer}
+
+
+def _ticket_no(ticket):
+    suffix = ticket["ticket_ref"].removeprefix("ticket_")[:12].upper()
+    return ticket.get("ticket_no") or f"{ticket['service_no']}-{suffix}"
+
+
 @router.get("/{trip_id}")
 def trip_view(trip_id: str, uid: Uid, db: Db):
     t = _trip(db, uid, trip_id)
     connected = connection(db, uid, "travel").connected
     if connected:
         _scan(t)
-    tickets = [_public_record(v) for v in t.tickets.values()]
+    tickets = [{**_public_record(v), "ticket_no": _ticket_no(v)} for v in t.tickets.values()]
     mapped = connected and connection(db, uid, "map").connected
     transfers = []
     if mapped:
@@ -321,8 +355,13 @@ def trip_view(trip_id: str, uid: Uid, db: Db):
     fields = {"order_id", "operation", "provider_state", "bank_state", "receipt_ref", "amount_fen",
               "refund_fen", "parent_order_id", "provider_order_ref", "ticket_ref", "source_ref", "as_of"}
     orders = [{k: v for k, v in get_order(db, uid, oid).data.items() if k in fields} for oid in t.order_ids]
+    as_of = _iso(clock.now())
+    if not connected:
+        # 断联后只能读已存记录，刷新页面不能向前推进供应方的数据时间。
+        records = [*orders, *tickets, *t.intents.values(), *t.alerts.values()]
+        as_of = max((r["as_of"] for r in records if r.get("as_of")), default=_iso(t.created_at))
     db.commit()
-    return {**_basic(t), "intents": [_public_record(i) for i in t.intents.values()],
+    return {**_basic(t), "as_of": as_of, "intents": [_public_intent(t, i) for i in t.intents.values()],
             "alerts": [_public_record(a) for a in t.alerts.values()], "orders": orders, "tickets": tickets,
             "transfers": transfers, "stale": not connected}
 
@@ -391,20 +430,25 @@ def _parent_intent(t, request):
         return None
     if not parent or parent["offer_ref"] != request["offer_ref"]:
         fail(404, "INTENT_NOT_FOUND", "此行程没有匹配的机构意向或预订单")
-    if parent["passenger_ref"] != request.get("passenger_ref"):
-        fail(409, "PASSENGER_CHANGED", "乘客与原预订单不符")
     return parent
 
 
 def _purchase_details(db, uid, t, req):
     intent = req["intent"]
+    needs_identity = intent in {"buy", "presale", "balance", "waitlist"}
+    if not needs_identity:
+        req = {k: v for k, v in req.items() if k not in {"passenger_ref", "grant_ref"}}
+    passenger_ref = req.get("passenger_ref")
     parent = _parent_intent(t, req)
     constraints = parent["constraints"] if parent else t.constraints
     opt = _offer(t, req["offer_ref"], req["class_ref"], constraints=constraints)
     state = opt["sale_state"]
     if state == "not_on_sale" and intent != "withdraw" and not (intent == "presale" and opt["variant"] == "presale"):
         fail(409, "NOT_ON_SALE", "班次尚未开售", sale_at=opt["sale_at"])
-    _permission(db, uid, t.id, req.get("passenger_ref"), req.get("grant_ref"))
+    if needs_identity:
+        _permission(db, uid, t.id, passenger_ref, req.get("grant_ref"))
+        if intent == "balance" and parent["passenger_ref"] != passenger_ref:
+            fail(409, "PASSENGER_CHANGED", "乘客与原预订单不符")
     if intent != "withdraw" and state == "departed":
         fail(409, "DEPARTED", "班次已经出发")
     if intent in {"buy", "balance", "hold"} and state != "available":
@@ -422,10 +466,10 @@ def _purchase_details(db, uid, t, req):
         fail(409, "BALANCE_UNAVAILABLE", "请先核对原预订单是否已兑现、是否仍有效")
     if intent != "withdraw":
         for ticket in t.tickets.values():
-            if ticket["state"] == "issued" and ticket["passenger_ref"] == req["passenger_ref"]:
+            if ticket["state"] == "issued" and ticket["passenger_ref"] == passenger_ref:
                 fail(409, "ALREADY_TICKETED", "此行程已有该乘客的有效票证")
         for i in t.intents.values():
-            if i["passenger_ref"] != req["passenger_ref"]:
+            if i.get("passenger_ref") != passenger_ref and not (intent == i["kind"] == "hold"):
                 continue
             if i["state"] == "issuing":
                 fail(409, "ISSUANCE_PENDING", "已扣款，正在查询原单出票结果")
@@ -455,9 +499,9 @@ def _purchase_details(db, uid, t, req):
                  else "免费，可无损撤回。候补不保证席位。")
     # 同一业务重发重报价共用 key，完成撤回或退票后可办理下一代意向。
     completed = sum(i["state"] in {"withdrawn", "expired", "fulfilled", "closed"} for i in t.intents.values()
-                    if i["offer_ref"] == opt["offer_ref"] and i["passenger_ref"] == req["passenger_ref"])
-    completed += sum(ticket["passenger_ref"] == req["passenger_ref"] for ticket in t.tickets.values())
-    key = "|".join([t.id, req["passenger_ref"], intent, opt["offer_ref"], str(completed),
+                    if i["offer_ref"] == opt["offer_ref"] and i.get("passenger_ref") == passenger_ref)
+    completed += sum(ticket["passenger_ref"] == passenger_ref for ticket in t.tickets.values())
+    key = "|".join([t.id, passenger_ref or "", intent, opt["offer_ref"], str(completed),
                     parent["intent_id"] if parent else ""])
     result = {**req, "operation": _OPERATIONS[intent], "trip_id": t.id, "trip_version": t.version,
               "title": title, "provider_ref": opt["provider_ref"], "item_ref": opt["offer_ref"],
@@ -465,7 +509,8 @@ def _purchase_details(db, uid, t, req):
               "quantity": 1, "base_fen": amount, "fees_fen": 0, "total_fen": amount, "fare_fen": opt["base_fen"],
               "deposit_fen": paid or deposit, "balance_due_fen": opt["base_fen"]-paid-deposit,
               "hold_until": _iso(cutoff), "cancellation_loss_fen": loss, "wait_supported": opt["wait_supported"],
-              "terms": terms, "required_grants": ["identity"], "business_key": key, "direction": direction,
+              "terms": terms, "required_grants": ["identity"] if needs_identity else [],
+              "business_key": key, "direction": direction,
               "risk": "RED" if intent in {"buy","balance","presale"} or amount or loss else "YELLOW"}
     if parent:
         result["parent_order_id"] = parent["order_id"]
@@ -474,9 +519,10 @@ def _purchase_details(db, uid, t, req):
         result["refund_fen"] = amount
     # 两个供应方可并行候补；同一乘客的购票选择则互斥。
     result["intent_key"] = f"{t.id}|{req['passenger_ref']}|buy" if intent in {"buy", "balance"} else key
-    passenger = db.get(User, uid)
-    result["rows"] = [["乘客", passenger.name[:1] + "*"], ["班次／席舱", opt["service_no"]+" "+opt["class_label"]],
-                      ["出发时间", opt["depart_at"]], ["票面金额", fmt_yuan(opt["base_fen"])+" 元"]]
+    result["rows"] = [["班次／席舱", opt["service_no"]+" "+opt["class_label"]], ["出发时间", opt["depart_at"]],
+                      ["票面金额", fmt_yuan(opt["base_fen"])+" 元"]]
+    if needs_identity:
+        result["rows"].insert(0, ["乘客", db.get(User, uid).name[:1] + "*"])
     if intent in {"waitlist", "presale", "hold"}:
         result["rows"] += [["截止时间", result["hold_until"]], ["取消损失", fmt_yuan(loss)+" 元"]]
     if intent == "balance":
@@ -516,9 +562,9 @@ def _refund_parts(payments, amount):
 
 
 def _aftersale_details(t, body):
-    ticket = t.tickets.get(body["ticket_ref"])
-    if not ticket:
-        fail(404, "TICKET_NOT_FOUND", "原票不存在")
+    ticket = _ticket(t, body["ticket_ref"])
+    if body.get("ticket_version", ticket["version"]) != ticket["version"]:
+        fail(409, "TICKET_VERSION_CHANGED", "原票状态已更新，请刷新行程", current_version=ticket["version"])
     if ticket["state"] != "issued":
         fail(409, "TICKET_CLOSED", "原票已退、已改或已使用")
     now = clock.now()
@@ -539,7 +585,7 @@ def _aftersale_details(t, body):
         opt = _offer(t, body["new_offer_ref"], body["class_ref"], constraints=ticket["constraints"])
         if opt["provider_ref"] != ticket["provider_ref"] or opt["offer_ref"] == ticket["offer_ref"]:
             fail(409, "INVALID_CHANGE", "请选择原票务机构的其他班次")
-        if opt["sale_state"] != "available" or now >= _instant(opt["depart_at"])-timedelta(minutes=30):
+        if not _change_available(opt):
             fail(409, "CHANGE_UNAVAILABLE", "新班次没有可改席位或已过截止时间")
         new = opt["base_fen"]
     delta = new-old+fee
@@ -599,12 +645,14 @@ def _issue(t, d, order_id, payments, constraints, version=1):
               "service_no": opt["service_no"], "passenger_ref": d["passenger_ref"], "offer_ref": opt["offer_ref"],
               "depart_at": opt["depart_at"], "arrive_at": opt["arrive_at"], "version": version,
               "state": "issued", "constraints": constraints, "payments": payments}
+    ticket["ticket_no"] = _ticket_no(ticket)
+    ticket.update(class_label=opt["class_label"], station_refs=opt["station_refs"])
     _save(t, "tickets", ticket_ref, ticket)
     for k, a in t.alerts.items():
         if a["state"] in {"watching", "notified"}:
             _save(t, "alerts", k, {**a, "state": "closed"})
     for k, i in t.intents.items():
-        if i["passenger_ref"] != d["passenger_ref"]:
+        if i.get("passenger_ref") and i["passenger_ref"] != d["passenger_ref"]:
             continue
         if i["order_id"] in {p["order_id"] for p in payments} and i["state"] in {"ready","issuing","presale"}:
             _save(t, "intents", k, {**i, "state": "fulfilled", "ticket_ref": ticket_ref})
@@ -625,7 +673,8 @@ def _fulfill_purchase(t, d, order_id):
         state = {"hold": "held", "presale": "presale", "waitlist": "waiting"}[intent]
         ref = _id("intent")
         rec = {"intent_id": ref, "order_id": order_id, "offer_ref": d["offer_ref"], "kind": intent,
-               "state": state, "passenger_ref": d["passenger_ref"], "expires_at": d["hold_until"],
+               "state": state, "passenger_ref": d.get("passenger_ref"), "offer": _offer_snapshot(opt),
+               "expires_at": d["hold_until"],
                "paid_fen": d["total_fen"], "cancellation_loss_fen": d["cancellation_loss_fen"],
                "constraints": c, "trip_version": t.version}
         _save(t, "intents", ref, rec)
@@ -633,7 +682,7 @@ def _fulfill_purchase(t, d, order_id):
     if opt["variant"] == "pending_issue":
         ref = _id("intent")
         _save(t, "intents", ref, {"intent_id": ref, "order_id": order_id, "kind": intent, "state": "issuing",
-                                 "offer_ref": opt["offer_ref"], "passenger_ref": d["passenger_ref"],
+                                 "offer_ref": opt["offer_ref"], "offer": _offer_snapshot(opt), "passenger_ref": d["passenger_ref"],
                                  "paid_fen": d["total_fen"], "constraints": c, "trip_version": t.version,
                                  "expires_at": None, "result_at": _iso(clock.now()+timedelta(minutes=2))})
         return {"provider_state": "issuing", "intent_id": ref}
@@ -647,7 +696,7 @@ def _fulfill_aftersale(t, d, order_id):
     old = t.tickets[d["ticket_ref"]]
     op = d["op"]
     _save(t, "tickets", old["ticket_ref"], {**old, "state": "refunded" if op == "refund" else "exchanged",
-                                          "aftersale_order_id": order_id})
+                                          "version": old["version"]+1, "aftersale_order_id": order_id})
     if op == "refund":
         return {"provider_state": "refund_accepted", "ticket_ref": old["ticket_ref"]}
     # 新票的可退款保留每笔实付的原单。改签费不计入新票票面价值。

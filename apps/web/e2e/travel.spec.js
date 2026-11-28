@@ -4,7 +4,7 @@
 import { expect, say, test } from './helpers'
 import {
   BUY_ORDER, CLARIFY_CARD, G7311, G7315, MU5461, MU5461_SOLD, MU5463, MU5465, TICKET, TRANSFER,
-  baseTrip, err, mockTravel, quote, ticketedTrip,
+  baseTrip, err, intentOffer, mockTravel, quote, ticketedTrip,
 } from './fixtures/travel.js'
 import { buildCheckout, yuan, yuan2 } from '../src/scenes/travelCheckout.js'
 import { adaptOption, adaptTrip } from '../src/scenes/travelAdapt.js'
@@ -47,13 +47,13 @@ function intentsTrip() {
       { alert_ref: 'al-av', offer_ref: 'of-mu5461', kind: 'availability', state: 'withdrawn', expires_at: T('11:50'), trip_version: 2 },
     ],
     intents: [
-      { intent_id: 'i-ful', order_id: 'O-0005', offer_ref: 'of-g7309', kind: 'waitlist', state: 'ready', passenger_ref: 'psg-1',
+      { intent_id: 'i-ful', order_id: 'O-0005', offer: intentOffer(G7309), offer_ref: 'of-g7309', kind: 'waitlist', state: 'ready', passenger_ref: 'psg-1',
         expires_at: T('07:00'), paid_fen: 0, cancellation_loss_fen: 0, trip_version: 3, version: 2 },
-      { intent_id: 'i-hold', order_id: 'O-0006', offer_ref: 'of-g7311', kind: 'hold', state: 'held', passenger_ref: 'psg-1',
+      { intent_id: 'i-hold', order_id: 'O-0006', offer: intentOffer(G7311), offer_ref: 'of-g7311', kind: 'hold', state: 'held', passenger_ref: null,
         expires_at: T('20:30', '2026-11-28'), paid_fen: 0, cancellation_loss_fen: 0, trip_version: 3, version: 1 },
-      { intent_id: 'i-ps', order_id: 'O-0007', offer_ref: 'of-mu5465', kind: 'presale', state: 'presale', passenger_ref: 'psg-1',
+      { intent_id: 'i-ps', order_id: 'O-0007', offer: intentOffer(MU5465), offer_ref: 'of-mu5465', kind: 'presale', state: 'presale', passenger_ref: 'psg-1',
         expires_at: T('09:00', '2026-11-29'), paid_fen: 5000, cancellation_loss_fen: 2000, trip_version: 3, version: 1 },
-      { intent_id: 'i-exp', order_id: 'O-0008', offer_ref: 'of-mu5463', kind: 'waitlist', state: 'expired', passenger_ref: 'psg-1',
+      { intent_id: 'i-exp', order_id: 'O-0008', offer: intentOffer(MU5463), offer_ref: 'of-mu5463', kind: 'waitlist', state: 'expired', passenger_ref: 'psg-1',
         expires_at: T('09:00', '2026-11-28'), paid_fen: 0, cancellation_loss_fen: 0, trip_version: 2, version: 2 },
     ],
   })
@@ -179,7 +179,7 @@ test.describe('出差 · 比较铁航（A14 / A03）', () => {
     })
     await expect(card.getByTestId('trip-disconnected')).toHaveText('出行服务未连接，不能查询班次、关注或购票。已付款的车票和回执仍可查看。')
     await expect(card.getByTestId('trip-tickets')).toContainText('数据截至 10:30')
-    await expect(card.getByTestId('trip-ticket')).toContainText('出票已出票')
+    await expect(card.getByTestId('trip-ticket')).toContainText('票号 G7311-5D0CE719AB24')
     await expect(card.getByRole('button', { name: '改条件' })).toHaveCount(0)
     await expect(card.getByTestId('trip-options')).toHaveCount(0)
   })
@@ -319,18 +319,17 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     expect(named(calls, 'D16')).toHaveLength(0)
   })
 
-  test('撤回预留：经弹层同意实名后 D16 withdraw，推 trip.withdraw（金额 0）；兑现的候补去购票进购票段', async ({ page }) => {
+  test('撤回预留：免实名 D16 withdraw，推 trip.withdraw（金额 0）；兑现的候补去购票进购票段', async ({ page }) => {
     const { card, calls } = await openTrip(page, (s) => { s.trip = intentsTrip(); s.options = INTENT_OPTIONS })
     await card.getByTestId('trip-intent').nth(3).getByRole('button', { name: '撤回预留' }).click()
     const sheet = page.getByTestId('trip-quote-sheet')
     await expect(sheet.getByTestId('trip-act')).toHaveText('撤回预留：G7311 二等座。不收费。')
     const go = sheet.locator('.sheet-foot').getByRole('button', { name: '撤回预留' })
-    await expect(go).toBeDisabled()
-    await agree(sheet)
+    await expect(sheet.getByTestId('trip-disclosure')).toHaveCount(0)
     await go.click()
     await waitCheckouts(page, 1)
-    expect(named(calls, 'D16')[0].body).toEqual({ offer_ref: 'of-g7311', class_ref: 'rail.standard', intent: 'withdraw', intent_id: 'i-hold',
-      passenger_ref: 'psg-1', grant_ref: 'G-1' })
+    expect(named(calls, 'D16')[0].body).toEqual({ offer_ref: 'of-g7311', class_ref: 'rail.standard', intent: 'withdraw', intent_id: 'i-hold' })
+    expect(named(calls, 'H14')).toHaveLength(0)
     const [co] = await checkouts(page)
     expect(co).toMatchObject({ operation: 'trip.withdraw', title: '撤回预留', ref: 'q-withdraw', ref_version: 1, amount_fen: 0, trip_id: 'T-0001' })
     expect(rowsOf(co)).toMatchObject({ '意向': 'G7311 二等座', '费用': '¥0.00' })
@@ -367,7 +366,7 @@ test.describe('出差 · 开售提醒、候补与预售（A15 / A16）', () => {
     expect(rowsOf(co)).toMatchObject({ '原预订单': 'O-0007', '票价': '¥320.00', '已付订金': '¥50.00', '本次应付': '¥270.00' })
 
     await row.getByRole('button', { name: '撤回预订' }).click()
-    await agree(sheet)
+    await expect(sheet.getByTestId('trip-disclosure')).toHaveCount(0)
     await sheet.locator('.sheet-foot').getByRole('button', { name: '撤回预订' }).click()
     await waitCheckouts(page, 2)
     expect(named(calls, 'D16')[1].body).toMatchObject({ intent: 'withdraw', intent_id: 'i-ps', offer_ref: 'of-mu5465' })
@@ -388,7 +387,7 @@ test.describe('出差 · 实名购票与出票（A17 / A05）', () => {
     await expect(sheet.locator('.ri').nth(0)).toContainText('二等座¥338')
     await expect(sheet).toContainText('李* · 演示乘客已核验')
     await expect(sheet).toContainText('购票需要向铁路票务（模拟）提供乘客姓名和证件号，只用于本次实名购票。')
-    await expect(sheet.getByRole('button', { name: '免费保留' })).toBeDisabled()
+    await expect(sheet.getByRole('button', { name: '免费保留' })).toBeEnabled()
     await expect(sheet.getByRole('button', { name: '购票 ¥338' })).toBeDisabled()
 
     await sheet.getByRole('button', { name: '不同意' }).click()
@@ -422,23 +421,25 @@ test.describe('出差 · 实名购票与出票（A17 / A05）', () => {
     expect(JSON.stringify(co)).not.toContain('350')
   })
 
-  test('免费保留：带乘客和许可报价，推 trip.hold（金额 0、写保留到）', async ({ page }) => {
-    const { card, calls } = await openTrip(page, (s) => { s.options = [G7311] })
+  test('免费保留：没有乘客资料也可报价，推 trip.hold（金额 0、写保留到）', async ({ page }) => {
+    const { card, calls } = await openTrip(page, (s) => { s.options = [G7311]; s.passengers.items = [] })
     await card.getByTestId('trip-option').click()
     const sheet = page.getByTestId('trip-quote-sheet')
-    await agree(sheet)
     await sheet.getByRole('button', { name: '免费保留' }).click()
     await waitCheckouts(page, 1)
-    expect(named(calls, 'D16')[0].body).toMatchObject({ intent: 'hold', passenger_ref: 'psg-1', grant_ref: 'G-1' })
+    expect(named(calls, 'D16')[0].body).toEqual({ intent: 'hold', offer_ref: G7311.offer_ref, class_ref: G7311.class_ref })
+    expect(named(calls, 'H14')).toHaveLength(0)
     const [co] = await checkouts(page)
-    expect(co).toMatchObject({ operation: 'trip.hold', amount_fen: 0, grant_ref: 'G-1' })
+    expect(co).toMatchObject({ operation: 'trip.hold', amount_fen: 0 })
+    expect(co).not.toHaveProperty('grant_ref')
+    expect(rowsOf(co)).not.toHaveProperty('乘客')
     expect(rowsOf(co)).toMatchObject({ '保留到': '11-28 11:00', '本次应付': '¥0.00' })
   })
 
   test('票号未回：出票中、查看原单打开 H12 小弹层，没有重新购买', async ({ page }) => {
     const { card, calls, state } = await openTrip(page, (s) => {
       s.trip = baseTrip({ version: 1,
-        intents: [{ intent_id: 'i-buy', order_id: 'O-0003', kind: 'buy', state: 'issuing', offer_ref: 'of-g7311', passenger_ref: 'psg-1',
+        intents: [{ intent_id: 'i-buy', order_id: 'O-0003', kind: 'buy', state: 'issuing', offer: intentOffer(G7311), offer_ref: 'of-g7311', passenger_ref: 'psg-1',
           paid_fen: 33800, trip_version: 1, expires_at: null, result_at: T('10:32', '2026-11-28'), version: 1 }],
         orders: [{ ...BUY_ORDER, provider_state: 'issuing', ticket_ref: undefined }] })
     })
@@ -468,7 +469,7 @@ test.describe('出差 · 实名购票与出票（A17 / A05）', () => {
       s.options = [G7311, MU5465]
       s.trip = ticketedTrip({
         alerts: [{ alert_ref: 'al-2', offer_ref: 'of-g7311', kind: 'availability', state: 'closed', expires_at: T('08:12'), trip_version: 1 }],
-        intents: [{ intent_id: 'i-ps', order_id: 'O-0007', offer_ref: 'of-mu5465', kind: 'presale', state: 'presale', passenger_ref: 'psg-1',
+        intents: [{ intent_id: 'i-ps', order_id: 'O-0007', offer: intentOffer(MU5465), offer_ref: 'of-mu5465', kind: 'presale', state: 'presale', passenger_ref: 'psg-1',
           expires_at: T('09:00', '2026-11-29'), paid_fen: 5000, cancellation_loss_fen: 2000, trip_version: 1, version: 1 }],
       })
     })
@@ -489,15 +490,15 @@ test.describe('出差 · 实名购票与出票（A17 / A05）', () => {
 })
 
 test.describe('出差 · 原票售后（A18）', () => {
-  const REFUND_Q = { quote_ref: 'q-rf', version: 1, ticket_ref: 'tk-1', op: 'refund', trip_id: 'T-0001', operation: 'trip.refund',
+  const REFUND_Q = { quote_ref: 'q-rf', version: 1, ticket_version: 1, ticket_ref: 'tk-1', op: 'refund', trip_id: 'T-0001', operation: 'trip.refund',
     old_fen: 33800, new_fen: 0, fee_fen: 1800, base_fen: 32000, fees_fen: 0, total_fen: 32000, additional_fen: 0, refund_fen: 32000,
     effective_until: T('10:42', '2026-11-28'), expires_at: T('10:42', '2026-11-28'), deadline: T('07:42'), required_grants: [], direction: 'in', expires_in_s: 600 }
   const CHANGE_Q = { ...REFUND_Q, quote_ref: 'q-ch', op: 'change', operation: 'trip.change', new_offer_ref: 'of-g7315', class_ref: 'rail.standard',
     new_fen: 35800, fee_fen: 1000, base_fen: 3000, total_fen: 3000, additional_fen: 3000, refund_fen: 0, direction: 'out' }
   const setup = (s) => {
-    s.trip = ticketedTrip()
-    s.options = [G7311, { ...G7315, sale_state: 'available', sale_at: undefined }, MU5461,
-      { ...G7315, offer_ref: 'of-g7399', service_no: 'G7399', sale_state: 'available', sale_at: undefined, depart_at: T('09:00', '2026-12-02'), arrive_at: T('13:46', '2026-12-02') }]
+    s.trip = ticketedTrip({ constraints: { ...baseTrip().constraints, date: '2026-12-02', destination: '南京' } })
+    s.options = [{ ...G7311, offer_ref: 'new-route', depart_at: T('08:12', '2026-12-02') }]
+    s.changeOptions['tk-1'] = [{ ...G7315, sale_state: 'available', sale_at: undefined }]
     s.handlers.D20 = (c) => (c.body.op === 'refund' ? REFUND_Q : CHANGE_Q)
   }
 
@@ -507,14 +508,14 @@ test.describe('出差 · 原票售后（A18）', () => {
     const sheet = page.getByTestId('trip-aftersale-sheet')
     await expect(sheet.locator('.sheet-sub')).toHaveText('G7311 12-01 08:12 → 12:58 · 二等座 · 原票 ¥338')
     await expect(sheet.getByTestId('as-refund')).toContainText('退票手续费 ¥18，预计原路退回 ¥320。')
-    expect(named(calls, 'D20')[0].body).toEqual({ ticket_ref: 'tk-1', op: 'refund' })
+    expect(named(calls, 'D20')[0].body).toEqual({ ticket_ref: 'tk-1', ticket_version: 1, op: 'refund' })
 
     await sheet.getByTestId('as-change').click()
     await expect(sheet.getByTestId('as-candidate')).toHaveCount(1) // 同为高铁、有票、不是原票这一班、和原票同日同起终点
-    expect(named(calls, 'D15').at(-1).path).toContain('mode=rail')
+    expect(named(calls, 'D15').at(-1).path).toContain('ticket_ref=tk-1')
     await sheet.getByTestId('as-candidate').click()
     await expect(sheet.getByTestId('as-change')).toContainText('需补（差价 ¥20 + 手续费 ¥10）¥30')
-    expect(named(calls, 'D20')[1].body).toEqual({ ticket_ref: 'tk-1', op: 'change', new_offer_ref: 'of-g7315', class_ref: 'rail.standard' })
+    expect(named(calls, 'D20')[1].body).toEqual({ ticket_ref: 'tk-1', ticket_version: 1, op: 'change', new_offer_ref: 'of-g7315', class_ref: 'rail.standard' })
     await expect(sheet).toContainText('报价 10:42 前有效，过期后重新查询。改签补差需要你确认并完成强验证。')
     await sheet.getByRole('button', { name: '按改签报价办理' }).click()
     await expect(sheet).toBeHidden()
@@ -666,6 +667,7 @@ test.describe('出差 · 纯函数（Node 侧）', () => {
       { options, people })
     expect(t.stage).toBe('ticketed')
     expect(t.as_of).toBe(AS_OF)
+    expect(adaptTrip(ticketedTrip({ as_of: T('11:42') })).as_of).toBe(T('11:42'))
     expect(t.tickets[0]).toMatchObject({ provider_state: 'issued', class_label: '二等座', from_label: '上海虹桥', to_label: '杭州东',
       passenger_label: '李*', bank_state: 'paid', amount_fen: 33800, door_arrival: TRANSFER.door_arrival, transfer_fen: 1200 })
     expect(t.intents[0]).toMatchObject({ intent_id: 'al-1', alert_ref: 'al-1', kind: 'on_sale_alert', label: 'G7315 二等座' })
@@ -752,7 +754,7 @@ test.describe('出差 · 审查修复 P1', () => {
 
   test('P1-3 售后报价按本次打开和票作用域：A 票的慢响应不覆盖 B 票，办理带 B 的报价', async ({ page }) => {
     const B = { ...TICKET, ticket_ref: 'tk-b', order_id: 'O-0004', service_no: 'G7319', depart_at: T('07:40'), arrive_at: T('12:31') }
-    const RQ = { quote_ref: 'q-rf-a', version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000,
+    const RQ = { quote_ref: 'q-rf-a', version: 1, ticket_version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000,
       effective_until: T('10:42', '2026-11-28'), expires_at: T('10:42', '2026-11-28'), expires_in_s: 600 }
     const { card, state } = await openTrip(page, (s) => {
       s.trip = ticketedTrip({ tickets: [TICKET, B], orders: [BUY_ORDER, { ...BUY_ORDER, order_id: 'O-0004', ticket_ref: 'tk-b' }] })
@@ -875,7 +877,7 @@ test.describe('出差 · 审查修复 P2', () => {
     const { card } = await openTrip(page, (s) => {
       const it = intentsTrip()
       s.trip = ticketedTrip({ alerts: it.alerts, intents: [...it.intents.slice(1, 3),
-        { intent_id: 'i-buy', order_id: 'O-0004', kind: 'buy', state: 'issuing', offer_ref: 'of-g7311', passenger_ref: 'psg-1', paid_fen: 33800 }],
+        { intent_id: 'i-buy', order_id: 'O-0004', kind: 'buy', state: 'issuing', offer: intentOffer(G7311), offer_ref: 'of-g7311', passenger_ref: 'psg-1', paid_fen: 33800 }],
       orders: [BUY_ORDER, { ...BUY_ORDER, order_id: 'O-0004', provider_state: 'issuing', ticket_ref: undefined }] })
       s.handlers.D15 = () => err('MODULE_DISCONNECTED', '需关联出行服务')
     })
@@ -887,11 +889,11 @@ test.describe('出差 · 审查修复 P2', () => {
     await expect(card.getByTestId('trip-tickets')).toContainText('数据截至 10:30')
   })
 
-  test('P2-9 意向的班次不在 D15 里时不提供去购票、撤回', async ({ page }) => {
+  test('P2-9 意向的班次不在 D15 里时可撤回，去购票仍按当前条件', async ({ page }) => {
     const { card } = await openTrip(page, (s) => { s.trip = intentsTrip(); s.options = [G7311, MU5461_SOLD, G7315] })
     const rows = card.getByTestId('trip-intent')
     await expect(rows.nth(2).getByRole('button', { name: '去购票' })).toBeDisabled()
-    await expect(rows.nth(2).getByRole('button', { name: '撤回候补' })).toBeDisabled()
+    await expect(rows.nth(2).getByRole('button', { name: '撤回候补' })).toBeEnabled()
     await expect(rows.nth(3).getByRole('button', { name: '去购票' })).toBeEnabled()
   })
 
@@ -914,7 +916,7 @@ test.describe('出差 · 审查修复 P2', () => {
   })
 
   test('P2-12 原单弹层只显示当前这一单：A 单慢响应不落到 B 单下', async ({ page }) => {
-    const issuing = (id) => ({ intent_id: `i-${id}`, order_id: id, kind: 'buy', state: 'issuing', offer_ref: 'of-g7311', passenger_ref: 'psg-1', paid_fen: 33800 })
+    const issuing = (id) => ({ intent_id: `i-${id}`, order_id: id, kind: 'buy', state: 'issuing', offer: intentOffer(G7311), offer_ref: 'of-g7311', passenger_ref: 'psg-1', paid_fen: 33800 })
     const { card, state } = await openTrip(page, (s) => {
       s.trip = baseTrip({ intents: [issuing('O-0003'), issuing('O-0004')],
         orders: [{ ...BUY_ORDER, provider_state: 'issuing' }, { ...BUY_ORDER, order_id: 'O-0004', provider_state: 'issuing', amount_fen: 35800 }] })
@@ -947,7 +949,7 @@ test.describe('出差 · 复审修复（第二轮）', () => {
     const PAID = { ...MU5461_SOLD, sale_state: 'available', variant: 'paid_standby', deposit_fen: 5000, cancellation_loss_fen: 1000 }
     const { card, calls, state } = await openTrip(page, (s) => {
       s.options = [PAID]
-      s.trip = baseTrip({ version: 1, intents: [{ intent_id: 'i-pw', order_id: 'O-0011', offer_ref: 'of-mu5461', kind: 'waitlist', state: 'ready',
+      s.trip = baseTrip({ version: 1, intents: [{ intent_id: 'i-pw', order_id: 'O-0011', offer: intentOffer(MU5461_SOLD), offer_ref: 'of-mu5461', kind: 'waitlist', state: 'ready',
         passenger_ref: 'psg-1', expires_at: T('09:00'), paid_fen: 5000, cancellation_loss_fen: 1000, version: 2 }] })
     })
     state.handlers.D16 = () => quote('balance', PAID, { total_fen: 27000, base_fen: 27000, deposit_fen: 5000, balance_due_fen: 0 })
@@ -992,7 +994,7 @@ test.describe('出差 · 复审修复（第二轮）', () => {
     await expect(hold.getByRole('button', { name: '撤回预留' })).toBeEnabled()
     await hold.getByRole('button', { name: '撤回预留' }).click()
     const sheet = page.getByTestId('trip-quote-sheet')
-    await agree(sheet)
+    await expect(sheet.getByTestId('trip-disclosure')).toHaveCount(0)
     await sheet.locator('.sheet-foot').getByRole('button', { name: '撤回预留' }).click()
     await waitCheckouts(page, 1)
     expect(named(calls, 'D16')[0].body).toMatchObject({ intent: 'withdraw', intent_id: 'i-hold', offer_ref: 'of-g7311', class_ref: 'rail.standard' })
@@ -1030,7 +1032,7 @@ test.describe('出差 · 复审修复（第二轮）', () => {
   test('R2-P2 D17 stale=true 即只读；已出票乘客的预售兑现后只能撤回、不能补尾款', async ({ page }) => {
     const { card } = await openTrip(page, (s) => {
       s.options = [G7311, { ...MU5465, sale_state: 'available', sale_at: undefined }]
-      s.trip = ticketedTrip({ intents: [{ intent_id: 'i-ps', order_id: 'O-0007', offer_ref: 'of-mu5465', kind: 'presale', state: 'ready',
+      s.trip = ticketedTrip({ intents: [{ intent_id: 'i-ps', order_id: 'O-0007', offer: intentOffer(MU5465), offer_ref: 'of-mu5465', kind: 'presale', state: 'ready',
         passenger_ref: 'psg-1', expires_at: T('09:00', '2026-11-29'), paid_fen: 5000, cancellation_loss_fen: 2000, version: 2 }] })
     })
     const row = card.getByTestId('trip-intent')
@@ -1073,7 +1075,7 @@ test.describe('出差 · 复审修复（第二轮）', () => {
 
   test('R2-P2 重开同一张原单：先发的慢响应不覆盖后读到的出票结果', async ({ page }) => {
     const { card, state } = await openTrip(page, (s) => {
-      s.trip = baseTrip({ intents: [{ intent_id: 'i-buy', order_id: 'O-0003', kind: 'buy', state: 'issuing', offer_ref: 'of-g7311', passenger_ref: 'psg-1', paid_fen: 33800 }],
+      s.trip = baseTrip({ intents: [{ intent_id: 'i-buy', order_id: 'O-0003', kind: 'buy', state: 'issuing', offer: intentOffer(G7311), offer_ref: 'of-g7311', passenger_ref: 'psg-1', paid_fen: 33800 }],
         orders: [{ ...BUY_ORDER, provider_state: 'issuing' }] })
     })
     const g = gate()
@@ -1157,7 +1159,7 @@ test.describe('出差 · 到期按剩余秒数（ttl）', () => {
   })
 
   test('售后报价剩余 0 秒：办理时提示已过期并重新查询，不推确认卡', async ({ page }) => {
-    const Q = { quote_ref: 'q-rf', version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000,
+    const Q = { quote_ref: 'q-rf', version: 1, ticket_version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000,
       effective_until: T('23:59', '2030-01-01'), expires_at: T('23:59', '2030-01-01') }
     const { card, calls, state } = await openTrip(page, (s) => { s.trip = ticketedTrip() })
     state.handlers.D20 = () => (named(calls, 'D20').length === 1 ? { ...Q, expires_in_s: 0 } : { ...Q, quote_ref: 'q-rf-2', expires_in_s: 600 })
@@ -1204,23 +1206,31 @@ test.describe('出差 · 复审修复（第三轮）', () => {
     expect(await checkouts(page)).toHaveLength(0)
   })
 
-  test('R3-P1 改过日期后重新打开：有款意向找不到原班次时给查看原单入口；撤回的退款单也读 H12 对账', async ({ page }) => {
+  test('R3-P1 改过日期后重新打开：有款意向按原班次补尾款和撤回；撤回的退款单也读 H12 对账', async ({ page }) => {
     const { card, calls } = await openTrip(page, (s) => {
       s.trip = intentsTrip()
+      s.trip.constraints.date = '2026-12-02'
+      s.trip.intents[2].state = 'ready'
       s.trip.orders = [{ order_id: 'O-0013', operation: 'trip.withdraw', bank_state: 'refund_pending', amount_fen: 3000, as_of: AS_OF }]
       s.options = [{ ...G7311, offer_ref: 'of-g7311-d2' }] // 新日期下的候选，原班次都不在了
     })
     const ps = card.getByTestId('trip-intent').nth(4)
-    await expect(ps).toContainText('开售后补尾款 出票') // 找不到原班次票价时不写尾款金额，不写成 ¥0
-    await expect(ps).not.toContainText('¥0')
-    await expect(ps.getByRole('button', { name: '撤回预订' })).toBeDisabled()
-    await ps.getByRole('button', { name: '查看原单 O-0007 ›' }).click()
-    await expect(page.getByTestId('trip-order-sheet').filter({ visible: true })).toContainText('原单 O-0007')
+    await expect(ps).toContainText('已开售，可以补尾款 ¥270 出票')
+    await expect(ps.getByRole('button', { name: '撤回预订' })).toBeEnabled()
+    await ps.getByRole('button', { name: '补尾款 ¥270' }).click()
+    const sheet = page.getByTestId('trip-quote-sheet')
+    await expect(sheet.locator('.sheet-title')).toContainText('MU5465 · 12-01')
+    await agree(sheet)
+    await sheet.locator('.sheet-foot button').click()
+    await waitCheckouts(page, 1)
+    expect(named(calls, 'D16')[0].body).toMatchObject({ intent: 'balance', presale_order_ref: 'O-0007',
+      offer_ref: MU5465.offer_ref, class_ref: MU5465.class_ref })
+    expect((await checkouts(page))[0].amount_fen).toBe(27000)
     await expect.poll(() => named(calls, 'H12').map((c) => c.path)).toContain('/api/scene/orders/O-0013')
   })
 
   test('R3-P2 售后报价后行程被改：办理时按新版本重新查询报价', async ({ page }) => {
-    const Q = { quote_ref: 'q-rf', version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000, expires_in_s: 600,
+    const Q = { quote_ref: 'q-rf', version: 1, ticket_version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000, expires_in_s: 600,
       effective_until: T('10:42', '2026-11-28'), expires_at: T('10:42', '2026-11-28') }
     const { card, calls, state } = await openTrip(page, (s) => { s.trip = ticketedTrip() })
     state.handlers.D20 = () => ({ ...Q, quote_ref: `q-rf-v${state.trip.version}`, trip_version: state.trip.version })
@@ -1243,7 +1253,7 @@ test.describe('出差 · 复审修复（第三轮）', () => {
 
 test.describe('出差 · 复审修复（第四轮）', () => {
   test('R4-P2 售后报价比卡上的行程新：先重读行程，再按原报价办理', async ({ page }) => {
-    const Q = { quote_ref: 'q-rf', version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000, expires_in_s: 600,
+    const Q = { quote_ref: 'q-rf', version: 1, ticket_version: 1, old_fen: 33800, new_fen: 0, fee_fen: 1800, additional_fen: 0, refund_fen: 32000, expires_in_s: 600,
       effective_until: T('10:42', '2026-11-28'), expires_at: T('10:42', '2026-11-28') }
     const { card, calls, state } = await openTrip(page, (s) => { s.trip = ticketedTrip() })
     state.trip = { ...state.trip, version: 2 } // 别处已改到第 2 版，这张卡还没重读
@@ -1265,6 +1275,22 @@ test.describe('出差 · 复审修复（第四轮）', () => {
 })
 
 test.describe('出差 · 复审修复（第五轮）', () => {
+  for (const stateAfter of ['refunded', 'exchanged']) {
+    test(`售后弹层打开后原票变为 ${stateAfter}：提交时重读原票，行程版本相同也停止办理`, async ({ page }) => {
+      const { card, state } = await openTrip(page, (s) => { s.trip = ticketedTrip() })
+      state.handlers.D20 = () => ({ quote_ref: 'q-original', version: 1, ticket_version: 1, trip_version: 1,
+        old_fen: 33800, fee_fen: 1800, refund_fen: 32000, expires_in_s: 600, expires_at: T('10:42') })
+      await card.getByRole('button', { name: '退票或改签' }).click()
+      const sheet = page.getByTestId('trip-aftersale-sheet')
+      await sheet.getByTestId('as-refund').click()
+      await expect(sheet.getByTestId('as-refund')).toContainText('预计退回¥320')
+      state.trip = ticketedTrip({ tickets: [{ ...TICKET, version: 2, state: stateAfter }] })
+      await sheet.getByRole('button', { name: '按退票报价办理' }).click()
+      await expect(sheet).toBeHidden()
+      expect(await checkouts(page)).toHaveLength(0)
+    })
+  }
+
   test('R5-P2 补尾款出的票：银行实扣 = 尾款 + 原预订单订金', () => {
     const options = [MU5465].map(adaptOption)
     const t = adaptTrip(baseTrip({

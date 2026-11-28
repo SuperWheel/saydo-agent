@@ -1,6 +1,6 @@
 """D13–D20 与出行供应方回调。网关集成另测，这里可独立复演每种供应方时序。"""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -133,6 +133,65 @@ def test_alerts_waitlists_and_clock(client_travel, mode):
     assert {i["state"] for i in detail(c, path)["intents"]} == {"expired"}
 
 
+@pytest.mark.parametrize(("variant", "intent"), [
+    ("standard", "buy"), ("standby", "waitlist"), ("paid_standby", "waitlist"), ("presale", "presale"),
+])
+def test_ticketing_intents_require_disclosure(client_travel, variant, intent):
+    c = client_travel
+    path = start(c)
+    opt = inventory(c, path, "rail")[variant]
+    response = c.post(path + "/quotes", json={"offer_ref": opt["offer_ref"], "class_ref": opt["class_ref"],
+                                              "intent": intent})
+    assert response.status_code == 403 and response.json()["detail"]["code"] == "DISCLOSURE_REQUIRED"
+
+
+def test_hold_and_withdraw_without_disclosure(client):
+    path, session = _bank_trip(client)
+    opt = inventory(client, path, "rail")["standard"]
+    refs = {"offer_ref": opt["offer_ref"], "class_ref": opt["class_ref"]}
+    for intent in ("hold", "withdraw"):
+        body = {**refs, "intent": intent}
+        if intent == "withdraw":
+            body["intent_id"] = detail(client, path)["intents"][0]["intent_id"]
+        q = client.post(path + "/quotes", json=body).json()
+        assert q["required_grants"] == [] and "grant_ref" not in q and "passenger_ref" not in q
+        assert all(row[0] != "乘客" for row in q["rows"])
+        _authorize(client, session, q, expected="YELLOW")
+    assert detail(client, path)["intents"][0]["state"] == "withdrawn"
+    assert _ledger_rows() == []
+
+
+def test_original_intents_after_edit_and_reopen(client_travel):
+    c = client_travel
+    path = start(c)
+    items = inventory(c, path, "air")
+    settle(quote(c, path, items["presale"], "presale").json())
+    settle(quote(c, path, items["standard"], "hold").json())
+    # 已保存的旧版意向只有 offer_ref 和原条件，重新读取时也应有完整快照。
+    with new_session() as db:
+        trip = db.get(travel.Trip, path.split("/")[-1])
+        trip.intents = {key: {k: v for k, v in row.items() if k != "offer"} for key, row in trip.intents.items()}
+        db.commit()
+    c.patch(path, json={"expected_version": 1, "date": str(clock.now().date() + timedelta(days=5)),
+                        "from_place": "南京", "destination": "北京"}).raise_for_status()
+    assert inventory(c, path, "air")["standard"]["offer_ref"] != items["standard"]["offer_ref"]
+    presale, hold = detail(c, path)["intents"]
+    for it, original in ((presale, items["presale"]), (hold, items["standard"])):
+        assert all(it["offer"][key] == original[key] for key in (
+            "class_ref", "mode", "service_no", "base_fen", "depart_at", "arrive_at", "station_refs"))
+    wd = c.post(path + "/quotes", json={"intent": "withdraw", "intent_id": hold["intent_id"],
+                                        "offer_ref": hold["offer_ref"], "class_ref": hold["offer"]["class_ref"]}).json()
+    assert settle(wd)["provider_state"] == "withdrawn"
+    advance(hours=1)
+    opt = presale["offer"]
+    missing = c.post(path + "/quotes", json={"intent": "balance", "presale_order_ref": presale["order_id"],
+                                             "offer_ref": opt["offer_ref"], "class_ref": opt["class_ref"]})
+    assert missing.status_code == 403 and missing.json()["detail"]["code"] == "DISCLOSURE_REQUIRED"
+    q = quote(c, path, opt, "balance", presale_order_ref=presale["order_id"]).json()
+    assert q["total_fen"] == opt["base_fen"] - presale["paid_fen"]
+    assert settle(q)["provider_state"] == "issued"
+
+
 @pytest.mark.parametrize("mode", ["rail","air"])
 def test_hold_deposit_balance_and_withdraw(client_travel, mode):
     c = client_travel
@@ -199,9 +258,27 @@ def test_original_ticket_aftersale(client_travel, mode, op):
     items = inventory(c, path, mode)
     original = settle(quote(c, path, items["standard"]).json())
     old = detail(c, path)
-    data = {"ticket_ref": original["ticket_ref"], "op": op}
+    ticket = old["tickets"][0]
+    assert ticket["ticket_no"].startswith(ticket["service_no"] + "-") and ticket["ticket_no"] != ticket["ticket_ref"]
+    assert datetime.fromisoformat(old["as_of"]) == clock.now().replace(tzinfo=clock.TZ)
+    with new_session() as db:
+        trip = db.get(travel.Trip, old["trip_id"])
+        trip.tickets = {ticket["ticket_ref"]: {k: v for k, v in trip.tickets[ticket["ticket_ref"]].items() if k != "ticket_no"}}
+        db.commit()
+    assert detail(c, path)["tickets"][0]["ticket_no"] == ticket["ticket_no"]
+    c.patch(path, json={"expected_version": 1, "from_place": "南京", "destination": "北京",
+                        "date": str(clock.now().date() + timedelta(days=5))}).raise_for_status()
+    candidates = c.get(path + "/options", params={"ticket_ref": original["ticket_ref"]}).json()["options"]
+    assert candidates and {o["mode"] for o in candidates} == {mode}
+    assert {o["offer_ref"] for o in candidates} == {
+        o["offer_ref"] for o in items.values() if o["sale_state"] == "available" and o != items["standard"]}
+    later = next(o for o in candidates if o["variant"] == "later")
+    assert later == items["later"]
+    other = start(c, "other")
+    assert c.get(other + "/options", params={"ticket_ref": original["ticket_ref"]}).status_code == 404
+    data = {"ticket_ref": original["ticket_ref"], "ticket_version": ticket["version"], "op": op}
     if op == "change":
-        data.update(new_offer_ref=items["later"]["offer_ref"], class_ref=items["later"]["class_ref"])
+        data.update(new_offer_ref=later["offer_ref"], class_ref=later["class_ref"])
     q = c.post(path+"/aftersale-quotes", json=data).json()
     assert q["parent_order_id"] == original["order_id"] and q["risk"] == "RED"
     out = settle(q)
@@ -218,7 +295,9 @@ def test_original_ticket_aftersale(client_travel, mode, op):
         refund = c.post(path+"/aftersale-quotes", json={"ticket_ref":out["ticket_ref"],"op":"refund"}).json()
         assert sum(p["amount_fen"] for p in refund["refund_parts"]) == refund["refund_fen"]
         assert {p["order_id"] for p in refund["refund_parts"]} == {original["order_id"],out["order_id"]}
-    assert c.post(path+"/aftersale-quotes", json=data).status_code == 409
+    assert view["tickets"][0]["version"] == ticket["version"] + 1
+    stale = c.post(path+"/aftersale-quotes", json=data)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "TICKET_VERSION_CHANGED"
 
 
 @pytest.mark.parametrize("mode", ["rail", "air"])
@@ -232,7 +311,10 @@ def test_used_closed_window_and_ownership(client_travel, mode):
     with new_session() as db:
         connection(db, 1, "travel").connected = False
         db.commit()
-    assert detail(c, path)["stale"] and detail(c, path)["orders"][0]["order_id"] == original["order_id"]
+    stale = detail(c, path)
+    clock.travel(timedelta(minutes=5))
+    assert stale["stale"] and stale["orders"][0]["order_id"] == original["order_id"]
+    assert detail(c, path)["as_of"] == stale["as_of"]
     assert c.post(path+"/aftersale-quotes", json=params).status_code == 409
     with new_session() as db:
         connection(db, 1, "travel").connected = True
@@ -400,7 +482,9 @@ def test_bank_expired_deposit_blocks_repurchase_until_refund(client, variant, in
     denied = quote(client, path, item, **grant)
     assert denied.status_code == 409 and denied.json()["detail"]["ref"] == parent["order_id"]
     assert quote(client, path, item, "balance", presale_order_ref=parent["order_id"], **grant).status_code == 409
-    withdraw = quote(client, path, item, "withdraw", intent_id=parent["intent_id"], **grant).json()
+    withdraw = client.post(path + "/quotes", json={"intent": "withdraw", "intent_id": parent["intent_id"],
+                                                   "offer_ref": item["offer_ref"], "class_ref": item["class_ref"]}).json()
+    assert withdraw["required_grants"] == [] and withdraw["risk"] == "RED"
     _authorize(client, session, withdraw)
     assert quote(client, path, item, **grant).status_code == 409
     assert _ledger_rows() == [("out", 5000)]

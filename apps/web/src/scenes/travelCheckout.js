@@ -91,7 +91,7 @@ export function buildCheckout(op, quote, ctx = {}) {
       break
     }
     case 'trip.hold':
-      rows = [['乘客', passenger], ['班次', service], ['席别', cls], ['保留到', mdhm(q.hold_until)], ['本次应付', yuan2(0)]]
+      rows = [['班次', service], ['席别', cls], ['保留到', mdhm(q.hold_until)], ['本次应付', yuan2(0)]]
       break
     case 'trip.withdraw': {
       const it = ctx.intent || {}

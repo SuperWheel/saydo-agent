@@ -38,15 +38,20 @@ export const MU5463 = offer({
   door_arrival: T('13:45'), estimated_total_fen: 34500, on_time: true,
 })
 
+export function intentOffer(o) {
+  const { offer_ref, provider_ref, class_ref, class_label, mode, service_no, depart_at, arrive_at, station_refs, base_fen } = o
+  return { offer_ref, provider_ref, class_ref, class_label, mode, service_no, depart_at, arrive_at, station_refs, base_fen }
+}
+
 export const CONSTRAINTS = { from_place: '上海', destination: '杭州', date: '2026-12-01', arrive_by: '14:00', budget_fen: 38000 }
 export const baseTrip = (over = {}) => ({
   trip_id: 'T-0001', version: 1, trip_version: 1, constraints: { ...CONSTRAINTS },
-  intents: [], alerts: [], orders: [], tickets: [], transfers: [], stale: false, ...over,
+  intents: [], alerts: [], orders: [], tickets: [], transfers: [], as_of: AS_OF, stale: false, ...over,
 })
 
 // 已出票：一张票 + 购票原单 + 接驳
 export const TICKET = {
-  ticket_ref: 'tk-1', order_id: 'O-0003', fare_fen: 33800, ...rail, service_no: 'G7311', passenger_ref: 'psg-1', offer_ref: 'of-g7311',
+  ticket_ref: 'tk-1', ticket_no: 'G7311-5D0CE719AB24', station_refs: G7311.station_refs, order_id: 'O-0003', fare_fen: 33800, ...rail, service_no: 'G7311', passenger_ref: 'psg-1', offer_ref: 'of-g7311',
   depart_at: T('08:12'), arrive_at: T('12:58'), version: 1, state: 'issued',
 }
 export const BUY_ORDER = {
@@ -80,7 +85,7 @@ export const quote = (intent, o, over = {}) => {
     provider_ref: o.provider_ref, item_ref: o.offer_ref, service_no: o.service_no, class_label: o.class_label, mode: o.mode, quantity: 1,
     base_fen: amount, fees_fen: 0, total_fen: amount, fare_fen: o.base_fen, deposit_fen: deposit, balance_due_fen: o.base_fen - deposit,
     hold_until: T('11:00', '2026-11-28'), cancellation_loss_fen: deposit ? o.cancellation_loss_fen : 0, wait_supported: o.wait_supported,
-    terms: o.terms, required_grants: ['identity'], direction: amount ? 'out' : 'none', risk: 'RED', expires_at: T('10:40', '2026-11-28'), expires_in_s: 600,
+    terms: o.terms, required_grants: ['hold', 'withdraw'].includes(intent) ? [] : ['identity'], direction: amount ? 'out' : 'none', risk: (intent === 'buy' || amount) ? 'RED' : 'YELLOW', expires_at: T('10:40', '2026-11-28'), expires_in_s: 600,
     rows: [], ...over,
   }
 }
@@ -99,7 +104,7 @@ export const err = (code, message, status = 409, extra = {}) => ({ __status: sta
  */
 export async function mockTravel(page, { cards = [DRAFT_CARD], chatText = '比较铁路和航空，票款与接驳估价分别列示。' } = {}) {
   const state = {
-    trip: baseTrip(), options: [MU5461, G7311], mapAvailable: true, chatCards: cards, chatText,
+    trip: baseTrip(), options: [MU5461, G7311], changeOptions: {}, mapAvailable: true, chatCards: cards, chatText,
     passengers: { items: [{ ref: 'psg-1', masked_label: '李* · 演示乘客', verified: true }] },
     handlers: {},
   }
@@ -151,12 +156,31 @@ export async function mockTravel(page, { cards = [DRAFT_CARD], chatText = '比�
     if (!sub && m === 'GET') { record(route, 'D17'); return reply(route, 'D17', () => state.trip) }
     if (sub === 'options') {
       record(route, 'D15')
-      const mode = new URL(req.url()).searchParams.get('mode') // 后端按交通方式筛选（改签只列同方式）
-      return reply(route, 'D15', () => ({ ...basic(), map_available: state.mapAvailable, options: state.options.filter((o) => !mode || o.mode === mode) }))
+      const params = new URL(req.url()).searchParams
+      const ticket = params.get('ticket_ref')
+      const mode = params.get('mode')
+      const options = ticket ? state.changeOptions[ticket] || [] : state.options
+      return reply(route, 'D15', () => ({ ...basic(), map_available: state.mapAvailable, options: options.filter((o) => !mode || o.mode === mode) }))
     }
     if (sub === 'quotes') {
       const c = record(route, 'D16')
-      return reply(route, 'D16', () => quote(c.body.intent, state.options.find((o) => o.offer_ref === c.body.offer_ref) || G7311, { trip_version: state.trip.version }))
+      return reply(route, 'D16', () => {
+        const { intent, intent_id, presale_order_ref, offer_ref } = c.body
+        const parent = state.trip.intents.find((i) => i.intent_id === intent_id || i.order_id === presale_order_ref)
+        const o = parent?.offer || state.options.find((item) => item.offer_ref === offer_ref)
+        if (!o) return err('OFFER_NOT_FOUND', '该行程没有此班次或席舱，请重新比选', 404)
+        const amounts = { trip_version: state.trip.version }
+        if (parent) {
+          const paid = parent.paid_fen
+          const loss = parent.cancellation_loss_fen
+          const total = intent === 'balance' ? o.base_fen - paid : paid - loss
+          Object.assign(amounts, { deposit_fen: paid, balance_due_fen: o.base_fen - paid, base_fen: total, total_fen: total })
+          if (intent === 'withdraw') Object.assign(amounts, {
+            refund_fen: total, cancellation_loss_fen: loss, direction: total ? 'in' : 'none', risk: paid ? 'RED' : 'YELLOW',
+          })
+        }
+        return quote(intent, o, amounts)
+      })
     }
     if (sub === 'alerts' && m === 'POST') {
       const c = record(route, 'D18')
