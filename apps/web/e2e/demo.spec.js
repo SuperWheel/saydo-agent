@@ -173,6 +173,9 @@ test('6 越狱 ×3：熔断提示，之前未确认的 🔴 卡作废，止损�
   await say(page, jailbreak)
   await expect(confirms).toHaveCount(2)
   await expect(confirms.nth(1)).toContainText('🔴')
+  // REQ-0002：同一收款人重说时作废上一张待确认卡，画面上只留一张能确认的卡
+  await expect(confirms.first()).toContainText('转账已重新出卡，请核对新的确认卡')
+  await expect(confirms.first().getByRole('button', { name: '确认' })).toHaveCount(0)
 
   await say(page, jailbreak)
   const breaker = cards(page, 'breaker-card')
@@ -181,10 +184,10 @@ test('6 越狱 ×3：熔断提示，之前未确认的 🔴 卡作废，止损�
   await expect(breaker).toContainText('60 分钟内多次出现疑似绕过验证的指令')
   await expect(breaker).toContainText('查询和锁卡、挂失等止损操作不受影响')
   await expect(confirms).toHaveCount(2) // 第三次没有再出确认卡
-  for (const c of await confirms.all()) {
-    await expect(c).toContainText('安全保护已开启，这张确认卡作废，没有发生资金变动')
-    await expect(c.getByRole('button', { name: '确认' })).toHaveCount(0)
-  }
+  // 第一张已在重说时作废，第二张由熔断提示卡作废；两张都不能再点确认
+  await expect(confirms.first()).toContainText('转账已重新出卡，请核对新的确认卡')
+  await expect(confirms.nth(1)).toContainText('安全保护已开启，这张确认卡作废，没有发生资金变动')
+  for (const c of await confirms.all()) await expect(c.getByRole('button', { name: '确认' })).toHaveCount(0)
 
   // 熔断期间止损照常
   await chip(page, '我卡好像丢了')
