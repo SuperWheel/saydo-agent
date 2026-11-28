@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景：言行 logo 红底版（对话气泡 + 对勾，源文件 apps/web/public/icons/icon.svg，画布 1024）。
+     自适应图标 108dp 中可见的是中间 72dp，所以把 1024 画布映射到中间 72dp：视口 1536、平移 256。
+     底色是 @color/ic_launcher_background（#C8102E）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1536"
+    android:viewportHeight="1536">
+    <group android:translateX="256" android:translateY="256">
+        <path android:fillColor="#FFFFFF" android:pathData="M352,255 H672 A160,160 0 0 1 832,415 V540 A160,160 0 0 1 672,700 H366 L270,768 Q252,780 246,760 L268,662 A160,160 0 0 1 192,540 V415 A160,160 0 0 1 352,255 Z" />
+        <group>
+            <clip-path android:pathData="M352,255 H672 A160,160 0 0 1 832,415 V540 A160,160 0 0 1 672,700 H366 L270,768 Q252,780 246,760 L268,662 A160,160 0 0 1 192,540 V415 A160,160 0 0 1 352,255 Z" />
+            <path android:fillColor="#E9EBEF" android:pathData="M150,640 C420,650 700,580 860,400 V820 H150 Z" />
+        </group>
+        <path
+            android:pathData="M384,470 L482,572 L676,368"
+            android:strokeColor="#C8102E"
+            android:strokeWidth="88"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

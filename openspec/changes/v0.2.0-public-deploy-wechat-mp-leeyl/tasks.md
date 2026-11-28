@@ -99,12 +99,22 @@
 - [x] 6.3 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
   - 证据：`apps/android-shell/`（Capacitor 8.6.3，`capacitor.config.json` 的 `server.url` 与 `allowNavigation` 只含 saydo.leeyl.de）；`npx cap add android`、`npx cap sync android` 成功；`MainActivity.java` 用 `OnBackPressedDispatcher` 处理返回键；站外链接由 Capacitor `BridgeWebViewClient` 交给系统浏览器
   - 证据：网页弹层打开时写一条浏览器历史，返回键先关弹层（`apps/web/src/backstack.js`、`backAware.js` 全局包装 Vant Popup / ActionSheet / Dialog）；`npx playwright test e2e/back.spec.js` → 4 passed
-  - 本机没有 JDK 与 Android SDK，`./gradlew assembleDebug` 未在本机执行，首次编译在 6.4 的 CI
+  - 证据（2026-11-28）：本机装 Temurin JDK 21.0.13.1（Adoptium 压缩包，校验和已核对）与 Android 命令行工具（platform-tools、platforms;android-36、build-tools;36.0.0），`npx cap sync android` 后 `./gradlew assembleDebug` → BUILD SUCCESSFUL；`aapt2 dump badging`：包名 de.leeyl.saydo、versionName 0.2.0、targetSdk 36、权限只有 INTERNET 与 ACCESS_NETWORK_STATE
+  - 证据：套壳补全。启动页按 design.md 第 8 节（`bg` 底、96dp logo 红底版、Android 12+ 底部徽标）；图标换成选定 logo 红底版（矢量自适应图标）；`server.errorPath` 指向内置离线页 `www/offline.html`；`MainActivity` 让启动页保持到首页加载完（最多 8 秒），离线页上返回键直接退出，重试成功后清掉离线页历史
+  - 证据（Android 16 模拟器，Pixel 7 配置，系统 WebView 134）：
+    - 启动页：底色取样 (242,244,247) 即 #f2f4f7；红色图标实测 95.2×95.2dp，居中；底部徽标「演示环境 · 模拟数据」可见
+    - 加载线上网页：打开后显示 saydo.leeyl.de 登录页；用 e2e 测试号 13800001234 获取模拟验证码、点「填入」、登录 → 人脸页 →「开始验证」→ 聊天页（顶栏「用户 1234」）；页面脚本 `/assets/index-Deqt_ihf.js` 与 `curl https://saydo.leeyl.de/` 一致
+    - 返回键：打开「设置」弹层（history.length 1→2），按返回键弹层关闭、App 仍在前台；首页再按返回键回到桌面
+    - 站外链接：在页面插入与知识卡片「官方原文」相同写法的链接（`target="_blank"`，https://example.com/），adb 真实点击 → 打开系统 Chrome；返回后 App 停在原页面，未重新加载
+    - 没网：飞行模式下冷启动显示离线页「网络未连接」，不白屏；断网时点「重新加载」仍停在离线页；离线页按返回键回到桌面；关闭飞行模式约 1 秒后自动回到线上首页，history.length 为 1，再按返回键回到桌面
+    - 安全区：WebView 134 低于 140，Capacitor 按原生方式给页面四周留出系统栏边距（WebView 起点 y=136px），状态栏白底深色图标，与网页白色顶栏一致
+  - 未验证：WebView 140 以上的贴边模式（`env(safe-area-inset-*)` 生效的路径）；Android 11 及以下的启动页（无底部徽标，图标尺寸未实测）
 - [x] 6.4 新增 GitHub Actions 工作流构建 debug APK
   - 证据：`.github/workflows/android-apk.yml`（手动触发与 `apps/android-shell/**` 变更触发，JDK 21、Android SDK、上传 `app-debug.apk`）；PyYAML 解析通过，各 Action 主版本经 `gh api` 核对为最新发行版
   - （未执行：工作流尚未在 GitHub 上运行，需推送后触发）
 - [ ] 6.5 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
-  - （未执行：需真机与 CI 构建）
+  - 模拟器上已通过的项见 6.3；APK 为本机构建的 debug 包（sha256 `991c6788…8a01`，4.1 MB）
+  - （未执行：真机安装与验收，需用户把 APK 装到安卓手机上走一遍）
 
 ## 7. 切换正式公众号、外网验收与文档 〔测试｜4h｜前置 3, 4, 5, 6〕
 - [ ] 7.1 回调切换到 saydo 公众号，复测关注、绑定与只读回复；核实自定义菜单接口权限并记录
