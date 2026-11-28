@@ -1,4 +1,5 @@
 """办理提议、银行网关和机构回执。资金只通过既有的双分录账本处理。"""
+from datetime import datetime
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -115,13 +116,21 @@ def refund_allocations(db, uid, d):
     return result
 
 
+def _reject_submitted(db, uid, business_key, operation=None):
+    query = select(SceneOrder.id).where(SceneOrder.user_id == uid, SceneOrder.business_key == business_key)
+    if operation:
+        query = query.where(SceneOrder.data["operation"].as_string() == operation)
+    order_id = db.scalar(query)
+    if order_id:
+        fail(409, "ALREADY_SUBMITTED", "该笔业务已受理，请查看原单。", ref=order_id)
+
+
 def checked(db, uid, a, exclude=None):
     d = resolve(db, uid, a["operation"], a["ref"], a["ref_version"])
     if (d["business_key"], d["total_fen"], d["direction"], d["module_version"]) != (
             a["business_key"], a["settlement_fen"], a["direction"], a["module_version"]):
         fail(409, "ACTION_STALE", "办理对象、金额或服务版本已变化")
-    if db.scalar(select(SceneOrder.id).where(SceneOrder.user_id == uid, SceneOrder.business_key == d["business_key"])):
-        fail(409, "ALREADY_SUBMITTED", "该笔业务已受理，请查询原单")
+    _reject_submitted(db, uid, d["business_key"])
     if d["direction"] == "out":
         source(db, uid, d, a["source_ref"], exclude)
     elif d["direction"] == "in":
@@ -149,6 +158,11 @@ def policy_context(db, a, env):
     return ctx
 
 
+def _display_rows(rows):
+    return [[key, datetime.fromisoformat(value).strftime("%m-%d %H:%M")
+             if key in {"最晚送达", "出发时间", "截止时间"} and value else value] for key, value in rows]
+
+
 def propose(db, uid, body):
     lock_user(db, uid)
     op = body["operation"]
@@ -161,6 +175,9 @@ def propose(db, uid, body):
     if session.channel != "app":
         fail(409, "BANK_APP_REQUIRED", "请回到银行 App 办理")
     actions.expire_stale(db, uid)
+    if op in {"food.buy", "shop.buy"}:
+        # 成交会改变库存版本。同一报价重提先返回原单，再考虑核价。
+        _reject_submitted(db, uid, body["ref"], op)
     d = resolve(db, uid, op, body["ref"], body["ref_version"])
     for field in ("trip_id", "grant_ref"):
         if body.get(field) and d.get(field) != body[field]:
@@ -198,12 +215,13 @@ def propose(db, uid, body):
             "direction": direction, "source_ref": key, "source_account_id": pay["account"].id if pay else None}
     checked(db, uid, args)
     trace = uuid4().hex[:16]
-    rows = [*d.get("rows", []), ["业务", d["title"]], ["本单金额", fmt_yuan(d["total_fen"]) + " 元"]]
+    rows = [*_display_rows(d.get("rows", [])), ["业务", d["title"]], ["本单金额", fmt_yuan(d["total_fen"]) + " 元"]]
     if pay:
         rows.append(["资金来源", pay["masked_label"]])
     if direction == "in":
         rows.append(["退款去向", "原支付账户"])
-    display = action_display(title=d["title"], verb=d["title"], summary=d["title"] + " " + fmt_yuan(d["total_fen"]) + "元",
+    verb = {"out": "付款", "in": "退款申请提交", "none": "业务办理"}[direction]
+    display = action_display(title=d["title"], verb=verb, summary=d["title"] + " " + fmt_yuan(d["total_fen"]) + "元",
                              rows=rows, amount_fen=d["total_fen"], fields={"operation": op, "ref": body["ref"], "source_ref": key})
     result = actions.propose_action(ToolContext(db, uid, session, trace, []), tool=tool, args=args, display=display)
     card = result.card or {}
@@ -246,6 +264,8 @@ def execute(db, args, *, idempotency_key, user_id):
                 "bank_state": {"in": "refund_pending", "out": "paid", "none": "unpaid"}[d["direction"]],
                 "refund_parts": parts, "refund_fen": 0, "receipt_ref": txn.txn_no if txn else None,
                 "provider_state": "pending", "created_at": iso(), "as_of": iso(), "stale": False}
+        if d["direction"] == "out":
+            data["source_label"] = pay["masked_label"]
         if parts:
             data["refund_sources"] = [{**p, "status": "pending", "receipt_ref": None} for p in parts]
             source_keys = {p["source_ref"] for p in parts}
@@ -260,9 +280,14 @@ def execute(db, args, *, idempotency_key, user_id):
         db.flush()
     except HTTPException as exc:
         raise LedgerError(exc.detail["message"]) from exc
+    provider_label = {"pending": "处理中", "accepted": "已接单" if d["domain"] == "food" else "已受理",
+                      "settled": "已销账", "credited": "已到账", "cancelled": "已取消", "return_accepted": "退货中",
+                      "withdrawn": "已撤回", "held": "已预留", "presale": "已预订", "waiting": "候补中",
+                      "issued": "已出票", "issuing": "出票中", "refund_accepted": "退票已受理",
+                      "changed": "已改签"}.get(order.data["provider_state"], "状态待确认")
     return {"status": "succeeded", "order_id": order_id, "txn_no": data["receipt_ref"],
             "receipt_rows": [["订单号", order_id], ["银行状态", {"paid":"已扣款","refund_pending":"退款处理中","unpaid":"未扣款"}[data["bank_state"]]],
-                             ["机构状态", order.data["provider_state"]], *receipt_rows]}
+                             ["机构状态", provider_label], *_display_rows(receipt_rows)]}
 
 
 def reconcile(db, uid, row):

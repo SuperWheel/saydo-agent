@@ -22,7 +22,7 @@ const authorizationRows = computed(() => {
 
 // 跨场景原单（REQ-0007 §6.5）：有 order_id 时可以打开订单详情；结果未定时可以按原单查一次 H12，不新建订单
 const scene = inject('scene', null)
-// 兜底：后端回执暂缺 order_id 字段，订单号只在 rows 里的「订单号」一行。只认场景回执（banking.execute 的 receipt_rows
+// 兼容旧回执缺少 order_id 的情况，订单号只在 rows 里的「订单号」一行。只认场景回执（banking.execute 的 receipt_rows
 // 带「机构状态」行）；旧的鲜花、蛋糕回执也有「订单号」，但那是 MerchantOrder，H12 查不到，不出原单入口
 const orderId = computed(() => {
   if (props.card.order_id) return props.card.order_id

@@ -87,11 +87,11 @@ const CARDS = {
 
 // REQ-0007 场景卡：后端对话出的是通用 clarify 卡，带 scene（food / shop / utility）和 scene_data（真实候选），
 // 这里按 scene 换成对应的场景卡，scene_data 摊平成场景卡的初始数据。scene_data 为空（还缺预算、截止或品类）时
-// 仍按普通澄清卡显示后端的追问。商城的 category 后端不回传，从候选的 attributes.category 取。
+// 仍按普通澄清卡显示后端的追问。旧商城卡从首个候选补品类。
 const SCENES = {
   food: (d) => ({ type: 'food_scene', ...d }),
   shop: (d) => {
-    const category = d.items?.[0]?.attributes?.category
+    const category = d.category ?? d.items?.[0]?.attributes?.category
     return { type: 'shop_scene', ...d, category, category_label: SHOP_CATEGORY_LABELS[category] || '商品' }
   },
   utility: (d) => ({ type: 'utility_home', ...d }),

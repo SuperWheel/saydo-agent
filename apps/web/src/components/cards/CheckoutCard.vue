@@ -108,6 +108,7 @@ async function generate() {
       netError.value = backendMsg || '这个付款来源现在不能用，请重新选择'
       picker.value?.reload()
     } else if (e.status === 409) {
+      if (e.code === 'ALREADY_SUBMITTED') st.orderId = e.ref
       st.closedRed = true
       st.closedText = backendMsg || '报价已变化，这一单没有提交。请回到候选重新选择。'
       st.phase = 'closed'
@@ -175,7 +176,10 @@ async function cancelOld() {
                    :keep="!!st.pending" @loaded="sources = $event" />
     <div class="callout plain">默认用借记卡付款。心愿罐只有你主动选择时才会用于这一单。</div>
 
-    <div v-if="st.phase === 'closed'" class="done-mask" :class="{ red: st.closedRed }" role="status">{{ st.closedText }}</div>
+    <div v-if="st.phase === 'closed'" class="done-mask" :class="{ red: st.closedRed }" role="status">
+      {{ st.closedText }}
+      <button v-if="st.orderId" type="button" class="link" @click="scene?.openOrder(st.orderId)">查看原单 ›</button>
+    </div>
     <template v-else-if="['generated', 'cancelling', 'cancel_failed', 'locked'].includes(st.phase)">
       <div class="state">
         <span>已按 {{ st.usedLabel || sourceName(st.usedSource) || '所选来源' }} 生成确认卡</span>

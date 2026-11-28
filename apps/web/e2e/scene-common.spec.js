@@ -216,7 +216,7 @@ test.describe('资料分享（5.3）', () => {
     await expect(card).toHaveClass(/closed/)
   })
 
-  test('拒绝分享 → H14 allow:false，仍带必需字段和档案引用，状态框说明不会提交', async ({ page }) => {
+  test('拒绝分享 → H14 allow:false，省略字段和档案引用，状态框说明不会提交', async ({ page }) => {
     const bodies = await mockChat(page, (b) => (b.selection ? [notice('只保留可浏览的候选')] : [DISCLOSURE]))
     const { h14 } = await mockDisclosure(page, [ADDR])
     await say(page, '中午 12:40 开会，帮我点份 40 元内的午饭')
@@ -225,14 +225,14 @@ test.describe('资料分享（5.3）', () => {
     await card.getByRole('button', { name: '不分享', exact: true }).click()
     await expect.poll(() => h14.length).toBe(1)
     const { request_id: requestId, ...rest } = h14[0]
-    expect(rest).toEqual({ ...GRANT_SCOPE, fields: ['address'], subject_ref: 'address-1', allow: false })
+    expect(rest).toEqual({ ...GRANT_SCOPE, allow: false })
     expect(typeof requestId).toBe('string')
     await expect(card.locator('.done-mask')).toHaveText('已拒绝分享，只保留可浏览的候选，这一单不会提交')
     await expect.poll(() => bodies.length).toBe(2)
     expect(bodies[1].selection).toEqual({ type: 'disclosure', context_ref: 'Q-lunch-1', withheld: true })
   })
 
-  test('多条地址未选时点「不分享」：subject_ref 用第一条已核验档案', async ({ page }) => {
+  test('多条地址未选时点「不分享」：只发送本单拒绝决定', async ({ page }) => {
     await mockChat(page, (b) => (b.selection ? [notice('只保留可浏览的候选')] : [DISCLOSURE]))
     const { h14 } = await mockDisclosure(page, ADDRS)
     await say(page, '中午 12:40 开会，帮我点份 40 元内的午饭')
@@ -240,11 +240,13 @@ test.describe('资料分享（5.3）', () => {
     await expect(card.getByRole('button', { name: '同意分享' })).toBeDisabled() // 两条时不默认选
     await card.getByRole('button', { name: '不分享', exact: true }).click()
     await expect.poll(() => h14.length).toBe(1)
-    expect(h14[0]).toMatchObject({ allow: false, fields: ['address'], subject_ref: 'address-1' })
+    expect(h14[0]).toMatchObject({ ...GRANT_SCOPE, allow: false })
+    expect(h14[0]).not.toHaveProperty('subject_ref')
+    expect(h14[0]).not.toHaveProperty('fields')
     await expect(card.locator('.done-mask')).toHaveText('已拒绝分享，只保留可浏览的候选，这一单不会提交')
   })
 
-  test('没有已核验地址：红色说明，只出「不分享，只浏览候选」，不调 H14、本地按不分享结束', async ({ page }) => {
+  test('没有已核验地址：红色说明，只出「不分享，只浏览候选」，由 H14 记录拒绝', async ({ page }) => {
     const bodies = await mockChat(page, (b) => (b.selection ? [notice('只浏览候选')] : [DISCLOSURE]))
     const { h14 } = await mockDisclosure(page, [])
     await say(page, '中午 12:40 开会，帮我点份 40 元内的午饭')
@@ -255,7 +257,7 @@ test.describe('资料分享（5.3）', () => {
     await expect(card.locator('.done-mask')).toHaveText('已拒绝分享，只保留可浏览的候选，这一单不会提交')
     await expect.poll(() => bodies.length).toBe(2)
     expect(bodies[1].selection).toEqual({ type: 'disclosure', context_ref: 'Q-lunch-1', withheld: true })
-    expect(h14).toHaveLength(0)
+    expect(h14).toHaveLength(1)
   })
 
   test('网络中断重试复用 request_id，换了地址换新的；响应挂起时连点「同意分享」只发一次', async ({ page }) => {
@@ -406,7 +408,9 @@ test.describe('资料分享（5.3）', () => {
     await expect(card.getByLabel('已核验的演示收货地址')).toBeChecked()
     await card.getByRole('button', { name: '不分享', exact: true }).click()
     await expect.poll(() => h14.length).toBe(1)
-    expect(h14[0]).toMatchObject({ allow: false, fields: ['address'], subject_ref: 'address-1' })
+    expect(h14[0]).toMatchObject({ ...GRANT_SCOPE, allow: false })
+    expect(h14[0]).not.toHaveProperty('subject_ref')
+    expect(h14[0]).not.toHaveProperty('fields')
     await expect(card.locator('.done-mask')).toHaveText('已拒绝分享，只保留可浏览的候选，这一单不会提交')
   })
 })
@@ -745,8 +749,9 @@ test.describe('办理准备（5.3/5.4）', () => {
     const calls = await mockPropose(page, (b, n) => {
       if (n === 1) return { status: 409, body: { detail: { code: 'QUOTE_STALE', message: '原报价已失效，请重新核价', recoverable: true,
         ref: 'Q-lunch-1', current_version: 1 } } }
-      if (n === 2) return { status: 409, body: { detail: { code: 'MODULE_DISCONNECTED', message: '需关联外卖', recoverable: true,
+      if (n === 2) return { status: 409, body: { detail: { code: 'MODULE_DISCONNECTED', message: '外卖服务未连接，请到 设置 › MCP 连接 查看。', recoverable: true,
         ref: 'food', current_version: 2 } } }
+      if (n === 4) return { status: 409, body: { detail: { code: 'ALREADY_SUBMITTED', ref: 'O-1', message: '该笔业务已受理，请查看原单。' } } }
       return { status: 409, body: { detail: { code: 'STOCK_CHANGED', ref: 'I-beef-rice', recoverable: true } } }
     })
 
@@ -761,7 +766,7 @@ test.describe('办理准备（5.3/5.4）', () => {
     await card.getByRole('button', { name: '生成确认卡' }).click()
     const gap = cards(page, 'mcp-gap-card')
     await expect(gap).toContainText('外卖服务未连接')
-    await expect(gap).toContainText('需关联外卖')
+    await expect(gap).toContainText('外卖服务未连接，请到 设置 › MCP 连接 查看。')
     await expect(card.locator('.done-mask')).toHaveText('外卖服务未连接，这一单没有提交')
     await expect(card).toHaveClass(/closed/)
 
@@ -769,7 +774,10 @@ test.describe('办理准备（5.3/5.4）', () => {
     card = await openCheckout(page)
     await card.getByRole('button', { name: '生成确认卡' }).click()
     await expect(card.locator('.done-mask')).toHaveText('报价已变化，这一单没有提交。请回到候选重新选择。')
-    expect(calls).toHaveLength(3)
+    card = await openCheckout(page)
+    await card.getByRole('button', { name: '生成确认卡' }).click()
+    await expect(card.getByRole('button', { name: '查看原单' })).toBeVisible()
+    expect(calls).toHaveLength(4)
     await expect(cards(page, 'confirm-card')).toHaveCount(0)
   })
 
@@ -859,11 +867,10 @@ test.describe('确认、核身、回执（5.4）', () => {
     const verifies = []
     await page.route('**/api/auth/challenges/CH-1/verify', (route) => {
       verifies.push(route.request().postDataJSON())
-      // 后端 cards.receipt_card 不带 order_id，订单号只在 rows 的「订单号」一行
       return json(route, { status: 'succeeded', card: {
-        type: 'receipt', status: 'succeeded', status_label: '午餐 · 招牌牛肉饭成功', title: '午餐 · 招牌牛肉饭', amount: '36.00',
-        txn_no: 'TXN-1', action_id: 'A-1',
-        rows: [['商户', '和府捞面'], ['资金来源', '本人借记卡 · 1234'], ['订单号', 'O-1'], ['银行状态', '已扣款'], ['机构状态', 'pending']],
+        type: 'receipt', status: 'succeeded', status_label: '付款成功', title: '午餐 · 招牌牛肉饭', amount: '36.00',
+        txn_no: 'TXN-1', action_id: 'A-1', order_id: 'O-1',
+        rows: [['商户', '和府捞面'], ['资金来源', '本人借记卡 · 1234'], ['订单号', 'O-1'], ['银行状态', '已扣款'], ['机构状态', '处理中']],
         source: '核心系统（模拟）', watermark: '模拟回执 · 非真实交易',
         authorization: { source: 'bank_app', factors: ['face'], result: 'passed', confirmed_at: '2026-11-28T12:10:00', verified_at: '2026-11-28T12:10:03' },
       } })
@@ -890,7 +897,7 @@ test.describe('确认、核身、回执（5.4）', () => {
     expect(verifies[0]).toEqual({ factor: 'face', value: expect.stringMatching(/^face-ok:/) })
 
     const receipt = cards(page, 'receipt-card')
-    await expect(receipt).toContainText('午餐 · 招牌牛肉饭成功')
+    await expect(receipt).toContainText('付款成功')
     await expect(receipt.getByTestId('receipt-authorization')).toBeVisible() // 原有授权凭据行保留
     await expect(receipt.getByRole('button', { name: '查询原单' })).toHaveCount(0)
     await receipt.getByRole('button', { name: '查看原单 ›' }).click()
@@ -927,7 +934,7 @@ test.describe('确认、核身、回执（5.4）', () => {
   test('回执结果未定：「查询原单」只调 H12（订单号取自 rows），把银行与机构状态写进黄色说明', async ({ page }) => {
     await mockChat(page, () => [{
       type: 'receipt', status: 'unknown', status_label: '结果待确认', title: '午餐 · 招牌牛肉饭', amount: '36.00', action_id: 'A-77',
-      rows: [['商户', '和府捞面'], ['订单号', 'O-2'], ['银行状态', '已扣款'], ['机构状态', 'pending']],
+      rows: [['商户', '和府捞面'], ['订单号', 'O-2'], ['银行状态', '已扣款'], ['机构状态', '处理中']],
       source: '核心系统（模拟）', watermark: '模拟回执 · 非真实交易',
     }])
     let h12 = 0

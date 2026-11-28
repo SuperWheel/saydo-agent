@@ -47,7 +47,7 @@ const NOODLE = late(meal('f3', 's-c', '门店 C', '面套餐', 2800, 400, win('1
 const menu = (eligible, excluded, deliver_before = T('12:30')) => ({ eligible, excluded, area_ref: 'area-1', budget_fen: 4000, deliver_before })
 // 对话回的 clarify 卡：scene=food，scene_data 是后端按预算和截止查好的首屏候选
 const sceneCard = (scene, question, scene_data, options = []) => ({ type: 'clarify', question, options, scene, scene_data })
-const FOOD_CARD = sceneCard('food', '按含配送费总价和送达时间选餐。', menu([CHICKEN, VEG], [NOODLE]),
+const FOOD_CARD = sceneCard('food', '按含配送费总价和送达时间选餐。', { ...menu([CHICKEN, VEG], [NOODLE]), deadline_source: 'calendar' },
   [CHICKEN, VEG].map((m) => ({ label: m.name, selection: { type: 'scene_pick', ref: m.item_ref } })))
 // 前端预留：卡片不带截止时由场景卡自己读日历或请用户手填。真实后端对话总会带截止（缺了就只回追问），这两条只验前端分支
 const FOOD_CARD_NO_DEADLINE = { type: 'food_scene', area_ref: 'area-1', budget_fen: 4000 }
@@ -103,6 +103,7 @@ test.describe('午休点外卖', () => {
     await expect(card.getByTestId('food-badge')).toHaveText('可选 2 份')
     await expect(card.getByTestId('food-constraints')).toContainText('¥40 以内（含配送费）')
     await expect(card.getByTestId('food-deadline')).toHaveText('12:30')
+    await expect(card).toContainText('收餐截止来自日历。')
     await expect(card).toContainText('可以在 12:30 前送到')
     expect(calls('GET', '/api/scene/calendar/events')).toHaveLength(0) // 卡片已带截止，不读日历
     expect(calls('POST', '/api/scene/food/options')).toHaveLength(0) // 首屏候选直接用对话卡的 scene_data
@@ -305,8 +306,8 @@ const S303 = { sku: 'S303', merchant_ref: 'm-a', merchant_name: '商户 A', name
 const S301 = { sku: 'S301', merchant_ref: 'm-b', merchant_name: '商户 B', name: 'S301 轻跑运动鞋', price_fen: 32900,
   attributes: { category: 'shoes', description: '网面 · 缓震中底' }, sizes: sizes(), lead_days: 2,
   delivery: '11-30 18:00 前送达 · 京东物流', reason: '适合轻量跑步，也能日常穿' }
-// 对话回的 clarify 卡：scene=shop，scene_data 只有候选 items（后端不回传预算和用途）
-const SHOP_CARD = sceneCard('shop', '选择商品后可以核对尺码、库存和运费。', { items: [S303, S301] },
+// 商城对话卡回传候选和本次筛选条件。
+const SHOP_CARD = sceneCard('shop', '选择商品后可以核对尺码、库存和运费。', { items: [S303, S301], category: 'shoes', max_fen: 35000, preference: '日常步行' },
   [S303, S301].map((i) => ({ label: i.name, selection: { type: 'scene_pick', ref: i.sku } })))
 
 async function mockShop(page, { d05 } = {}) {
@@ -344,7 +345,8 @@ test.describe('普通网购', () => {
     await say(page, '帮我网购一双 350 元以内、适合平时走路的运动鞋')
     const card = cards(page, 'shop-scene-card')
     await expect(card).toContainText('鞋服候选 · 2 款')
-    await expect(card.getByTestId('shop-badge')).toHaveText('') // scene_data 不带预算，不显示预算标签
+    await expect(card.getByTestId('shop-badge')).toHaveText('¥350 以内')
+    await expect(card).toContainText('日常步行')
     expect(calls('GET', '/api/scene/shop/items')).toHaveLength(0) // 候选直接用对话卡的 scene_data
     const opts = card.getByTestId('shop-option')
     await expect(opts.nth(0)).toContainText('S303 透气健步鞋')
@@ -471,7 +473,7 @@ const SHOP_ORDER = order({ order_id: 'o-shop-1', domain: 'shop', operation: 'sho
 // D21 的售后报价：original_source 是付款来源引用，退款按原单可退余额，没有手续费
 const cancelQuote = (orderObj, extra) => ({ provider_ref: 's-a', item_ref: orderObj.item.item_ref, item_name: orderObj.item.item_name,
   quantity: 1, terms: '', base_fen: orderObj.amount_fen, fees_fen: 0, total_fen: orderObj.amount_fen, fee_fen: 0,
-  refund_fen: orderObj.amount_fen, cancellable: true, reason: null, original_source: 'debit', original_provider_state: orderObj.provider_state,
+  refund_fen: orderObj.amount_fen, cancellable: true, reason: null, original_source: 'debit', original_source_label: '本人借记卡 · 6411', original_provider_state: orderObj.provider_state,
   parent_order_id: orderObj.order_id, required_grants: [], requested_reason: null, module: orderObj.domain, module_version: 1,
   operation: orderObj.domain === 'food' ? 'food.cancel' : 'shop.return', expires_at: soon(), ...extra })
 
@@ -506,7 +508,7 @@ test.describe('生活订单', () => {
     const est = card.getByTestId('order-estimate')
     await expect(est).toContainText('餐厅还没开始制作，可以取消。')
     await expect(est).toContainText('¥36')
-    await expect(est).toContainText('原付款账户') // original_source 是来源引用，不当作展示文字
+    await expect(est).toContainText('本人借记卡 · 6411')
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0) // 估算阶段不生成提议
     await card.getByRole('button', { name: '提交取消' }).click()
     // 退款类不推付款卡（scene_checkout 只用于扣款），订单卡直接调 H06 出确认卡
@@ -573,14 +575,14 @@ test.describe('生活订单', () => {
     await card.getByRole('button', { name: '刷新状态' }).click()
     await expect(card.getByTestId('bank-lane')).toContainText('已退款 ¥329')
     await expect(card.getByTestId('bank-lane')).not.toContainText('处理中')
-    await expect(card.getByTestId('after-sale')).toHaveText('¥329 已退回原付款账户。')
+    await expect(card.getByTestId('after-sale')).toHaveText('¥329 已退回本人借记卡 · 6411。')
     await expect(card.getByRole('button', { name: '申请退货' })).toHaveCount(0)
 
     // 后端没给 refund_fen：只写「已退款」，不拿购买金额 ¥329 顶替
     view = { ...SHOP_ORDER, bank_state: 'refunded', provider_state: 'returned', refund_fen: undefined }
     await card.getByRole('button', { name: '刷新状态' }).click()
     await expect(card.getByTestId('bank-lane').locator('.st')).toHaveText('已退款')
-    await expect(card.getByTestId('after-sale')).toHaveText('款项已退回原付款账户。')
+    await expect(card.getByTestId('after-sale')).toHaveText('款项已退回本人借记卡 · 6411。')
     await expect(card.getByTestId('bank-lane')).not.toContainText('¥')
   })
 
