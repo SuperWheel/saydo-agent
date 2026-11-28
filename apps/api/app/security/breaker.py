@@ -145,6 +145,17 @@ def check(db: Session, *, user_id: int, tool: str, session_id: str | None, args:
     return circuit_block(db, spec)
 
 
+def password_block(db: Session, action: PendingAction) -> Block | None:
+    """止损仍可扫脸办理，但不能借止损卡继续尝试已暂停的支付密码。"""
+    spec = REGISTRY[action.tool]
+    if not spec.is_stop_loss(action.args):
+        return None  # 普通业务已在动作复核与 on_auth_failed 中检查全部处置
+    for trip in active_trips(db, action.user_id, action.session_id):
+        if trip.trigger in ("auth_fail_same_tool", "auth_fail_user") and _blocks(trip, spec):
+            return _trip_block(trip)
+    return None
+
+
 def check_propose(ctx: ToolContext, tool: str, args: dict, data: dict | None = None) -> ToolResult | None:
     """提议写操作前的熔断检查。返回 None 表示放行，否则是带熔断提示卡的拦截结果。
     出确认卡不计频率：资金转出在用户点确认时才算一笔（on_money_confirmed）。"""

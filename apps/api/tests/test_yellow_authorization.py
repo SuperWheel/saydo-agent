@@ -140,6 +140,25 @@ def test_red_factor_count_revalidated_before_settlement(client):
     assert verify(client, auth, "sms", sms_code(auth["challenge_id"]))["status"] == "succeeded"
 
 
+def test_stop_loss_face_remains_available_while_password_locked(llm_client, monkeypatch, fake):
+    value = f"{secrets.randbelow(10**6):06d}"
+    monkeypatch.setenv("DEMO_PAY_PASSWORD_HASH", pay_password.make_verifier(1, value))
+    get_settings.cache_clear()
+    install_demo_tools(monkeypatch)
+    def request_lock():
+        card = propose_via_llm(llm_client, fake, "demo.card_lock")["cards"][0]
+        return confirm_only(llm_client, card).json()["card"]
+
+    auth = request_lock()
+    for _ in range(3):
+        out = verify(llm_client, auth, "pay_password", "wrong")
+    assert out["card"]["breaker"]["level"] == "freeze"
+    new = request_lock()
+    blocked = verify(llm_client, new, "pay_password", value)
+    assert blocked["status"] == "awaiting_auth" and "可改用人脸" in blocked["message"]
+    assert pass_face(llm_client, new)["status"] == "succeeded"
+
+
 def test_reservation_across_midnight(client):
     clock.travel(timedelta(hours=11, minutes=59))
     prior = clock.now().date()

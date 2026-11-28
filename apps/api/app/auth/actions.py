@@ -74,7 +74,7 @@ def _settle(db: Session, a: PendingAction) -> None:
 def expire_stale(db: Session, user_id: int) -> None:
     for a in db.scalars(select(PendingAction).where(
         PendingAction.user_id == user_id, PendingAction.status.in_(ACTIVE), PendingAction.expires_at <= now()
-    )):
+    ).order_by(PendingAction.id).with_for_update()):
         _release(db, a)
         a.status = "expired"
         audit.record(db, a.trace_id, "action_expired", {"action_id": a.id}, a.session_id)
@@ -318,6 +318,8 @@ def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, us
             raise ActionError(400, "本次操作不支持支付密码")
         if not pay_password.available(user_id):
             return _auth_outcome(a, ch, pay_password.UNAVAILABLE)
+        if block := breaker.password_block(db, a):
+            return _auth_outcome(a, ch, f"{block.text}止损操作可改用人脸识别。")
         ok = pay_password.verify(user_id, value)
     elif factor == "sms":
         fresh = now() - ch.otp_issued_at <= timedelta(seconds=get_settings().otp_window_s)
@@ -328,7 +330,10 @@ def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, us
         ch.attempts += 1
         audit.record(db, a.trace_id, "auth_failed", {"challenge_id": ch.id, "factor": factor,
                                                      "attempts": ch.attempts}, a.session_id)
-        if (block := breaker.on_auth_failed(db, a)) is not None:  # 触发熔断：本次直接取消
+        block = breaker.on_auth_failed(db, a)
+        if not block and factor == "pay_password":
+            block = breaker.password_block(db, a)
+        if block is not None:  # 触发熔断：本次直接取消
             ch.status = "failed"
             _release(db, a)
             a.status = "cancelled"
