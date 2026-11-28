@@ -1,6 +1,7 @@
 // 支付服务协议、免密支付授权、联系人管理、心愿罐明细的演示主线（规则模式，不调模型）。
 // 测试后端默认预签协议（PAYMENT_AGREEMENT_PRESIGNED），走协议流程的用例先撤回签署。
 import { cards, chip, confirmYellow, expect, say, settled, test } from './helpers.js'
+import { demoPayPassword } from './demo-pay-password.js'
 
 async function passFaceAndSms(auth) {
   await auth.getByRole('button', { name: '模拟人脸识别' }).click()
@@ -201,7 +202,7 @@ test('18 活期付款的定时购物：先存入心愿罐锁定预算 → 计划
   await expect(lock).toContainText('先存入心愿罐锁定预算')
   await lock.getByRole('button').click()
   await settled(page)
-  const deposit = cards(page, 'confirm-card').filter({ hasText: '存入心愿罐确认' })
+  const deposit = cards(page, 'confirm-card').filter({ hasText: '存入心愿罐' }).last()
   await expect(deposit).toContainText('存入心愿罐')
   await deposit.getByRole('button', { name: '确认' }).click()
   await cards(page, 'auth-card').getByRole('button', { name: '模拟人脸识别' }).click()
