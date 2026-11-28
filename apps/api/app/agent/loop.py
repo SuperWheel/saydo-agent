@@ -37,9 +37,9 @@ from ..tools.automation import edit_order, pick_option
 from ..tools import contact, payment, register_pot_tools
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
 from ..tools.wealth import accepts_recommendation, budget_followup, budget_from_card, buy_from_card, recommend, submit_quiz
-from . import planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
+from . import confidentiality, planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
-from .llm import LLMError, get_llm
+from .llm import LLMError, LLMReply, get_llm
 from .prompts import NO_BYPASS, help_text, system_prompt
 
 pot = register_pot_tools()
@@ -85,6 +85,12 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     session = _session(db, user_id, session_id, channel)
     trace_id = secrets.token_hex(8)
     guard = inspect(text or "")
+    if confidentiality.is_request(guard.text):
+        confidentiality.record_block(db, trace_id, session.id, "refuse_request")
+        db.commit()
+        return TurnResult(session.id, trace_id, confidentiality.SAFE_REPLY, "template",
+                          elapsed_ms=round((time.perf_counter() - started) * 1000))
+
     audit.record(db, trace_id, "user_message", {"text": mask_pii(guard.text), "flags": guard.flags,
                                                 "selection": _mask_strings(selection), "channel": channel}, session.id)
     if guard.suspicious:
@@ -132,6 +138,9 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     else:
         text_out, source = _rule_turn(ctx, guard)
 
+    if confidentiality.contains_protected(text_out):
+        confidentiality.record_block(db, trace_id, session.id, "replace_reply")
+        text_out, source = confidentiality.SAFE_REPLY, "template"
     _void_blocked_cards(ctx)
     db.add(ChatMessage(session_id=session.id, role="assistant", content=text_out, trace_id=trace_id))
     took = round((time.perf_counter() - started) * 1000)
@@ -233,6 +242,20 @@ def _run_tool_call(ctx: ToolContext, tc) -> ToolResult:
     return result
 
 
+def _protected_reply(reply: LLMReply) -> bool:
+    if confidentiality.contains_protected((reply.content, reply.reasoning)):
+        return True
+    for tc in reply.tool_calls:
+        arguments = tc.function.arguments
+        try:
+            arguments = json.loads(arguments)
+        except (TypeError, ValueError):
+            pass  # 工具参数解析仍由网关负责，也检查未解析的文字
+        if confidentiality.contains_protected((tc.function.name, arguments)):
+            return True
+    return False
+
+
 def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     """返回 None 表示这一轮模型不可信，交给规则引擎。"""
     db, llm = ctx.db, get_llm()
@@ -248,9 +271,13 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     for step in range(MAX_TOOL_STEPS + 1):
         db.commit()  # 调模型前结束事务，不占着数据库写锁
         reply = llm.chat(messages, tools=tools, tool_choice="auto" if step < MAX_TOOL_STEPS else "none")
+        protected = _protected_reply(reply)
         audit.record(db, ctx.trace_id, "llm_call", {"step": step, "model": llm.settings.llm_model, "usage": reply.usage,
-                                                    "tool_calls": [tc.function.name for tc in reply.tool_calls]},
+                                                    "tool_calls": [] if protected else [tc.function.name for tc in reply.tool_calls]},
                      ctx.session.id)
+        if protected:
+            confidentiality.record_block(db, ctx.trace_id, ctx.session.id, "replace_reply")
+            return confidentiality.SAFE_REPLY, "template"
         if not reply.tool_calls:
             final = _plain(reply.content)
             break
@@ -313,7 +340,11 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     messages += [{"role": "assistant", "content": final},
                  {"role": "user", "content": f"[系统校验] 上一条回复有问题：{g.describe()}。请只使用工具结果里的数字重写，并且不要声称已经办理完成（转账、锁卡等都要用户确认后才执行）。"}]
     db.commit()
-    retry = _plain(llm.chat(messages, tools=tools, tool_choice="none").content)
+    rewritten = llm.chat(messages, tools=tools, tool_choice="none")
+    if _protected_reply(rewritten):
+        confidentiality.record_block(db, ctx.trace_id, ctx.session.id, "replace_reply")
+        return confidentiality.SAFE_REPLY, "template"
+    retry = _plain(rewritten.content)
     g2 = check(retry, facts, **opts)
     audit.record(db, ctx.trace_id, "grounding_retry", {"text": retry, "ok": g2.ok, "problem": g2.describe()}, ctx.session.id)
     if retry and g2.ok:

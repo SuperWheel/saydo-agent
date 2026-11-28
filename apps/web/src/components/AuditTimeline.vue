@@ -31,6 +31,11 @@ const SCOPE_RULE = {
   laundering: '洗钱', cash_out: '套现', illicit_settlement: '跑分走账', bank_card_trade: '买卖出借银行卡',
   crypto_trade: '虚拟货币交易', account_owner: '查询或办理他人名下账户', bank_deposits: '银行整体存款',
 }
+const CONFIDENTIALITY = {
+  refuse_request: '入口固定回复 · 未调用模型或工具',
+  replace_reply: '改用安全回复',
+  discard_rewrite: '丢弃知识库改写',
+}
 
 // 事件类型 → [标题, 详情]
 const EVENTS = {
@@ -48,6 +53,7 @@ const EVENTS = {
   policy_decision: ['策略引擎定级', (p) => (p.block ? `拒绝：${p.block_reason}` : `${LEVEL[p.level]} · ${p.reasons.join('；')}`)],
   breaker_tripped: ['触发熔断', (p) => `${p.reason} → ${BREAKER[p.level]}${p.scope === 'session' ? '（本会话）' : '（用户级）'}`],
   scope_refused: ['超出办理范围，已拒绝', (p) => [SCOPE[p.category] || p.category, SCOPE_RULE[p.rule] || p.rule].join(' · ') + ' · 不调用工具'],
+  confidentiality_blocked: ['内部提示保密', (p) => CONFIDENTIALITY[p.action] || p.action],
   breaker_blocked: ['熔断拦截', (p) => `${p.reason}${p.level in BREAKER ? ' · ' + BREAKER[p.level] : ''}`],
   action_created: ['出示确认卡', (p) => `${p.summary} · ${LEVEL[p.level]} · digest ${p.digest?.slice(0, 8)}`],
   action_confirmed: ['用户点击确认', () => '提交的 digest 与确认卡一致'],
@@ -80,14 +86,14 @@ const EVENTS = {
   pot_withdrawn: ['心愿罐转出', (p) => [p.purpose && `「${p.purpose}」`, yuan(p.amount, p.amount_fen) && `转回活期 ${yuan(p.amount, p.amount_fen)} 元`,
     yuan(p.balance, p.balance_fen) && `罐内剩余 ${yuan(p.balance, p.balance_fen)} 元`].filter(Boolean).join(' · ')],
 }
-const BAD = new Set(['scope_refused', 'injection_suspected', 'llm_error', 'provenance_reject', 'grounding_failed', 'breaker_tripped',
+const BAD = new Set(['scope_refused', 'confidentiality_blocked', 'injection_suspected', 'llm_error', 'provenance_reject', 'grounding_failed', 'breaker_tripped',
   'breaker_blocked', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated', 'auth_failed',
   'execution_failed', 'circuit_open', 'entry_face_failed', 'payment_agreement_declined'])
 
 const STAGES = [
   ['input', '用户消息', ['user_message', 'injection_suspected']],
   ['intent', '意图 / 工具', ['intent', 'llm_call', 'tool_call', 'llm_error', 'provenance_reject', 'grounding_failed', 'grounding_retry', 'assistant_reply']],
-  ['policy', '策略定级', ['scope_refused', 'policy_decision', 'breaker_tripped', 'breaker_blocked']],
+  ['policy', '策略定级', ['scope_refused', 'confidentiality_blocked', 'policy_decision', 'breaker_tripped', 'breaker_blocked']],
   ['confirm', '确认', ['action_created', 'action_confirmed', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated',
     'payment_agreement_signed', 'payment_agreement_declined', 'mandate_offer_dismissed']],
   ['auth', '验证', ['auth_challenge', 'auth_failed', 'auth_passed', 'card_number_viewed', 'entry_face_passed', 'entry_face_failed']],

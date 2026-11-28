@@ -408,6 +408,7 @@ _ENTRY_EVENTS = {"entry_face_passed", "entry_face_failed"}
 
 def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
     first = next((e for e in events if e.event_type == "user_message"), None)
+    first_event = events[0].event_type
     level, outcome, flags = None, "replied", []
     for e in events:
         p = e.payload
@@ -419,7 +420,14 @@ def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
             outcome = _OUTCOME_EVENTS[e.event_type] or p.get("status", "succeeded")
         if e.event_type == "injection_suspected":
             flags = p.get("flags", [])
-    text = first.payload.get("text") if first else ("进入前人脸核身" if events[0].event_type in _ENTRY_EVENTS else None)
+    if first is not None:
+        text = first.payload.get("text")
+    elif first_event in _ENTRY_EVENTS:
+        text = "进入前人脸核身"
+    elif first_event == "confidentiality_blocked":
+        text, outcome = "内部提示索取已拒绝", "blocked"
+    else:
+        text = None
     return {"trace_id": trace_id, "session_id": events[0].session_id, "text": text,
             "started_at": events[0].created_at.isoformat(), "ended_at": events[-1].created_at.isoformat(),
             "events": len(events), "level": level, "outcome": outcome, "flags": flags,
