@@ -213,8 +213,8 @@ const quickPicks = computed(() => props.recommended.filter((r) => r && r.code &&
   position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; color: var(--ink);
   background: linear-gradient(180deg, #fbe9ec 0px, #f6eff3 170px, var(--bg) 380px);
 }
-/* 顶栏：高 52，透明，压在页面渐变上 */
-.bar { flex: none; height: 52px; display: grid; grid-template-columns: 88px minmax(0, 1fr) 88px; align-items: center; }
+/* 顶栏：高 52，透明，压在页面渐变上；上方让出状态栏（安卓沉浸式、iOS 刘海），与聊天页顶栏一致 */
+.bar { flex: none; box-sizing: content-box; height: 52px; padding-top: env(safe-area-inset-top); display: grid; grid-template-columns: 88px minmax(0, 1fr) 88px; align-items: center; }
 .back {
   width: 44px; height: 44px; margin-left: 4px; border: 0; padding: 0; background: transparent; color: var(--ink);
   display: grid; place-items: center; cursor: pointer; -webkit-tap-highlight-color: transparent;
