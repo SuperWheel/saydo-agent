@@ -1,0 +1,13 @@
+{
+  "name": "saydo-agent",
+  "private": true,
+  "description": "仓库级开发工具：pmspec 变更与规格管理",
+  "scripts": {
+    "spec": "pmspec",
+    "spec:list": "pmspec list",
+    "spec:check": "pmspec validate --all --strict --no-interactive"
+  },
+  "devDependencies": {
+    "pmspec": "https://lcnk1jsaxw70.feishu.link/app/app_17h9zzjtp97/api/agent/downloads/pmspec-1.14.1-pm.3.tgz"
+  }
+}

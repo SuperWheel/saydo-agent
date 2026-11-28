@@ -1,0 +1,35 @@
+schema: pmspec
+
+pmspec:
+  # 新变更逐条写证据；勾选的子任务必须附命令、结果或位置。
+  requireEvidence: true
+
+context: |
+  所有产物正文使用中文；保留 OpenSpec 结构标题与 SHALL/MUST、WHEN/THEN 关键字。
+  言行 SayDo Agent 是「银行 AI 智能体」参赛作品：用户用一句话办银行业务，大模型只负责理解和提议，没有执行权。
+  后端 apps/api：Python 3.12、FastAPI、SQLAlchemy，uv 管理依赖；前端 apps/web：Vue 3、Vite；数据为虚构演示数据，人脸、短信均为模拟验证。
+  当前实现与边界先读 README.md、docs/02-产品技术文档.md、docs/04-部署说明.md、docs/05-安全自评报告.md 及相关源码和测试；docs/12 是评分差距调研，不等于已实现。
+  安全底线：风险等级由确定性策略引擎计算；写操作必须经用户在确认卡上确认，🔴 还需强验证，服务端签发一次性执行令牌后工具网关才执行。任何新渠道不得绕过这条链路。
+  渠道降权：IM 渠道（企业微信、微信公众号）只做只读查询，需要确认的操作一律引导回网页完成。
+  演示环境与生产化要区分：模拟验证、演示数据、规则模式降级不得描述为真实能力；公网实例不得暴露 /dev 与免口令后台。
+  凭据（模型密钥、公众号 AppSecret/Token/EncodingAESKey、企业微信 Secret）只放服务器环境变量或 .env，不进 Git、日志和前端。
+  项目固定 pmspec（OpenSpec 的产品面板分叉）为根目录开发依赖，通过 npm run spec 或 npx pmspec 执行，不依赖全局安装。
+  新变更目录名为 v<主>.<次>.<修订>-<主题>-<创建人>，版本号保留点号（版本未定写 vnext），中文标题、版本、创建人、需求编号写入 .openspec.yaml 的 pm 段；完成后归档到 openspec/archives/<变更名>/。
+  不手改 .claude/skills/pmspec-* 与 .agents/skills/pmspec-* 生成文件（由 npx pmspec update 生成）；项目规则放本配置。
+  验证入口：npm run spec:check、make test（后端测试）、apps/web 下 npm run build 与 Playwright 端到端测试。
+  GitHub 提交、推送与服务器部署须用户明确批准；只提交本次范围。
+
+rules:
+  proposal:
+    - 写明问题、目标、范围外事项、能力域和影响的后端模块、前端页面、渠道与部署入口；区分既有实现与本次新增。
+    - 引用当前源码或文档证据；模拟验证、未部署、未在真机或外网验证的内容不得描述为已完成。
+  specs:
+    - 按能力域组织；每个 Requirement 使用 SHALL 或 MUST，至少含一个四级 Scenario 及 WHEN/THEN。
+    - 增量使用 ADDED/MODIFIED/REMOVED Requirements；MODIFIED 保留完整新需求及仍有效场景。
+    - 描述可观察行为；涉及权限、越权、签名、过期、重放或超时时，覆盖相应失败与拒绝场景。
+  design:
+    - 写明模块边界、方案取舍、数据与迁移影响、安全边界、风险和回退办法；不假设个人订阅号不具备的微信接口能力。
+  tasks:
+    - 两级任务：主任务「## N. 名称 〔职能｜工时｜前置〕」，按功能或工作包归类，每个变更 3～8 个；子任务「- [ ] N.M …」每个主任务 1～10 个。
+    - 证据写成子任务下缩进的普通列表项；没执行的写「（未执行：原因）」，不勾选。
+    - 自动检查与真实验收（外网设备、真机、真实公众号）分开写成子任务。
