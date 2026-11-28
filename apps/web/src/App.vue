@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { adminPassword, api, entryPass, onLoginLost } from './api'
 import { icon } from './icons'
@@ -36,6 +36,7 @@ const settingsTab = ref('account')
 const pwOpen = ref(false)
 const pwInput = ref('')
 const waited = ref(0) // 本轮已等待秒数：模型慢的时候让用户知道还在处理
+const handoffFrom = ref('') // 原话带入提示：公众号 / 企业微信；点关闭或发送后清空
 let pwResolve = null
 let waitTimer
 let seq = 1
@@ -107,7 +108,7 @@ onLoginLost(() => {
   loggedIn.value = false
   me.value = null
   authMode.value = 'session'
-  if (booted) loginNotice.value = '登录状态已失效，请重新登录。'
+  if (booted) loginNotice.value = '登录已过期，请重新登录。'
 })
 
 async function loadMe() {
@@ -143,6 +144,7 @@ function onLogout() {
   me.value = null
   authMode.value = 'session'
   convUserId = null
+  handoffFrom.value = ''
   resetConversation()
 }
 
@@ -160,9 +162,9 @@ function linkToken() {
 }
 const leaveLinkUrl = () => history.replaceState(null, '', '/')
 
-function linkInvalid() {
+function linkInvalid(reason) { // reason：GET 给出的 expired / used / invalid，落地页据此换标题；POST 410 不区分
   leaveLinkUrl()
-  linkView.value = { state: 'invalid' }
+  linkView.value = { state: 'invalid', reason }
 }
 
 async function openLink(token) {
@@ -176,7 +178,7 @@ async function openLink(token) {
     return
   }
   if (info.status === 'pending') { linkView.value = { state: 'pending', token }; return }
-  if (info.status !== 'ok' || !['bind', 'handoff', 'result'].includes(info.purpose)) return linkInvalid()
+  if (info.status !== 'ok' || !['bind', 'handoff', 'result'].includes(info.purpose)) return linkInvalid(info.status)
   if (info.purpose === 'bind') {
     // 只看本页是否已登录：已登录就直接绑定，会话其实已失效时 bind 返回 401 + X-Login-Required，下面的 bindLink 会转去登录
     if (authMode.value !== 'demo' && !loggedIn.value) {
@@ -277,7 +279,7 @@ async function takeHandoff() {
   if (pendingHandoff.value !== null) {
     input.value = pendingHandoff.value
     pendingHandoff.value = null
-    showToast('已带入你在公众号或企业微信里的请求，核对后点发送')
+    handoffFrom.value = '公众号'
     inputRef.value?.focus()
     return
   }
@@ -286,7 +288,7 @@ async function takeHandoff() {
   history.replaceState(null, '', location.pathname)  // 刷新页面不重复带入
   try {
     input.value = (await api.handoff(code)).text
-    showToast('已带入你在企业微信里的请求，核对后点发送')
+    handoffFrom.value = '企业微信'
     inputRef.value?.focus()
   } catch (e) {
     showToast(e.message)
@@ -321,6 +323,7 @@ async function send(text, selection) {
   if ((!t && !selection) || sending.value) return
   if (t) push({ role: 'user', text: t })
   input.value = ''
+  handoffFrom.value = ''
   sending.value = true
   waited.value = 0
   waitTimer = setInterval(() => { waited.value += 1 }, 1000)
@@ -366,6 +369,9 @@ function onModify() {
   showToast('原确认卡已作废，请重新说一遍要办的事，比如改成多少钱、给谁')
   nextTick(() => inputRef.value?.focus())
 }
+
+// 口令框被返回键关掉（不经过 before-close）时按取消处理；已确认的那次 resolve 过，再调一次无影响
+watch(pwOpen, (v) => { if (!v) { pwResolve?.(false); pwResolve = null } })
 
 // 运营后台和模型设置都走 /admin：设了口令（ADMIN_PASSWORD）时先输口令，本标签页内记住
 async function unlockAdmin() {
@@ -459,6 +465,13 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
       <div v-if="sending" class="msg assistant"><div class="bubble typing"><van-loading size="16" /> {{ waitText }}</div></div>
     </main>
 
+    <div v-if="handoffFrom" class="handoff-tip" role="status" data-testid="handoff-tip">
+      <span class="handoff-text">已带入你在{{ handoffFrom }}里说的话，核对后点发送。</span>
+      <button type="button" class="handoff-close" aria-label="关闭提示" @click="handoffFrom = ''">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+      </button>
+    </div>
+
     <footer class="bottom">
       <div class="quick">
         <span v-for="q in QUICK" :key="q" class="chip" @click="send(q)">{{ q }}</span>
@@ -548,6 +561,17 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
 .tag.det .dot { background: var(--green); }
 .tag.ai .dot { background: var(--info); }
 .replay { color: var(--brand); cursor: pointer; white-space: pre; }
+/* 原话带入提示：sd-callout（info-soft 底、info 字），放在白色输入区外面、聊天区底部的灰底上 */
+.handoff-tip {
+  flex: none; display: flex; align-items: center; gap: var(--space-2); margin: 0 var(--space-4) var(--space-3);
+  padding: var(--space-2) 6px var(--space-2) var(--space-3); border-radius: var(--radius-sm);
+  background: var(--info-soft); color: var(--info); font-size: var(--fs-sm); line-height: 20px;
+}
+.handoff-text { flex: 1; min-width: 0; }
+.handoff-close {
+  flex: none; width: 28px; height: 28px; padding: 0; border: 0; background: none; color: inherit;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
 .bottom {
   background: var(--surface); box-shadow: 0 -1px 0 var(--line);
   padding: 10px 0 calc(10px + env(safe-area-inset-bottom));

@@ -51,24 +51,33 @@ async function logout() {
 
 <template>
   <div class="account" data-testid="account-settings">
-    <van-cell-group inset>
-      <van-cell title="当前账号" :value="props.me?.display_name || '本机演示账号'" />
-      <van-cell v-if="props.me?.phone_tail" title="手机尾号" :value="props.me.phone_tail" />
-      <van-cell title="登录方式" :value="props.authMode === 'demo' ? '本机演示模式，无需登录' : '手机号 + 验证码'" />
-    </van-cell-group>
+    <div class="list">
+      <div class="row"><span>当前账号</span><span class="v">{{ props.me?.display_name || '本机演示账号' }}</span></div>
+      <div v-if="props.me?.phone_tail" class="row"><span>手机尾号</span><span class="v">{{ props.me.phone_tail }}</span></div>
+      <div class="row"><span>登录方式</span><span class="v">{{ props.authMode === 'demo' ? '本机演示模式，无需登录' : '手机号 + 验证码' }}</span></div>
+    </div>
 
-    <p class="tip">重置只影响你本人的演示数据，登录状态和公众号绑定会保留。</p>
+    <p class="meta">重置只影响你本人的演示数据，登录状态和公众号绑定会保留。</p>
     <div class="actions">
-      <van-button block round plain type="danger" :loading="resetting" @click="reset">重置我的演示数据</van-button>
-      <van-button v-if="props.authMode !== 'demo'" block round class="leave" :loading="leaving" @click="logout">退出登录</van-button>
+      <van-button block class="act reset" :loading="resetting" @click="reset">重置我的演示数据</van-button>
+      <van-button v-if="props.authMode !== 'demo'" block class="act leave" :loading="leaving" @click="logout">退出登录</van-button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.account { padding: var(--space-1) 0 var(--space-2); }
-.tip { margin: var(--space-4) var(--space-4) 0; font-size: var(--fs-xs); line-height: 1.6; color: var(--muted); }
-.actions { display: flex; flex-direction: column; gap: 10px; margin: var(--space-3) var(--space-4) 0; }
-.actions .van-button { height: 44px; }
-.leave { background: var(--surface); border-color: var(--line); color: var(--ink-2); }
+/* 按设计稿 AccountSheet：白色分组列表 + sd-meta 说明 + 两个整宽按钮。页签内容区已有 8px 上边距，这里再补 4px，与页签间距 12 */
+.account { display: flex; flex-direction: column; gap: var(--space-3); margin: var(--space-1) var(--space-4) 0; }
+.list { background: var(--surface); border-radius: var(--radius-md); overflow: hidden; }
+.row {
+  height: 48px; padding: 0 var(--space-4); display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  font-size: var(--fs-body); color: var(--ink); box-shadow: inset 0 -1px 0 var(--line-soft);
+}
+.row:last-child { box-shadow: none; }
+.row .v { min-width: 0; color: var(--muted); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { margin: 0 var(--space-1); font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.actions { display: flex; flex-direction: column; gap: 10px; }
+.act { height: 44px; border-radius: var(--radius-sm); background: var(--surface); font-size: var(--fs-body); font-weight: 400; }
+.act.reset { border-color: var(--brand); color: var(--brand); }
+.act.leave { border-color: var(--line); color: var(--ink); }
 </style>

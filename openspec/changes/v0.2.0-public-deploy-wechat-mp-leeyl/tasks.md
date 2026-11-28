@@ -20,7 +20,8 @@
 - [x] 3.3 设置里新增「重置我的演示数据」与退出登录
   - 证据：`apps/web/src/components/AccountSettings.vue`，设置弹层新增「账号」页签，切到模型等后台页签才要运营口令；`npx playwright test e2e/account.spec.js` → 用例 b、b2、b3 通过（模拟接口）
 - [x] 3.4 Playwright 覆盖登录、重置、链接失效三条路径，`npm run build` 通过
-  - 证据：`cd apps/web && npx playwright test` → 32 passed（原有 24 个加新增 8 个）；`npm run build` → built，`dist/` 含 manifest 与图标
+  - 证据：`cd apps/web && npx playwright test` → 36 passed（原有 24 个、账号与链接 8 个、返回键 4 个）；`npm run build` → built，`dist/` 含 manifest 与图标
+  - 证据：按 `apps/web/design.md` 与 Claude Design 画布重做登录页、链接落地页、账号页与原话带入提示，390×844 截图逐页对照画板
 - [ ] 3.5 接上任务 2、4 的真实后端，在 `AUTH_MODE=session` 下走一遍登录、重置与公众号链接（真实验收）
   - （未执行：后端账号与链接接口在并行分支，待集成后验证）
 
@@ -45,6 +46,7 @@
   - （未执行：需真机与公网部署）
 - [x] 6.3 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
   - 证据：`apps/android-shell/`（Capacitor 8.6.3，`capacitor.config.json` 的 `server.url` 与 `allowNavigation` 只含 saydo.leeyl.de）；`npx cap add android`、`npx cap sync android` 成功；`MainActivity.java` 用 `OnBackPressedDispatcher` 处理返回键；站外链接由 Capacitor `BridgeWebViewClient` 交给系统浏览器
+  - 证据：网页弹层打开时写一条浏览器历史，返回键先关弹层（`apps/web/src/backstack.js`、`backAware.js` 全局包装 Vant Popup / ActionSheet / Dialog）；`npx playwright test e2e/back.spec.js` → 4 passed
   - 本机没有 JDK 与 Android SDK，`./gradlew assembleDebug` 未在本机执行，首次编译在 6.4 的 CI
 - [x] 6.4 新增 GitHub Actions 工作流构建 debug APK
   - 证据：`.github/workflows/android-apk.yml`（手动触发与 `apps/android-shell/**` 变更触发，JDK 21、Android SDK、上传 `app-debug.apk`）；PyYAML 解析通过，各 Action 主版本经 `gh api` 核对为最新发行版

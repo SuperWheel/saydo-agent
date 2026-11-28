@@ -22,14 +22,15 @@ async function mockAuth(page) {
   return state
 }
 
-async function loginWithDemoCode(page) {
+async function loginWithDemoCode(page, submit = '登录') {
   const login = page.getByTestId('login-phone')
   await login.getByPlaceholder('请输入 11 位手机号').fill('13800001234')
   await login.getByRole('button', { name: '获取验证码' }).click()
-  await expect(login.getByTestId('demo-sms')).toContainText('演示环境模拟短信：验证码 123456')
-  await login.getByRole('button', { name: '填入' }).click()
+  await expect(login.getByTestId('demo-sms')).toContainText('模拟短信 · 5 分钟内有效：验证码 123456')
+  await login.getByRole('button', { name: '填入', exact: true }).click()
   await expect(login.getByPlaceholder('请输入验证码')).toHaveValue('123456')
-  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(login.getByRole('button', { name: '已填入', exact: true })).toBeVisible()
+  await login.getByRole('button', { name: submit, exact: true }).click()
 }
 
 test.describe('账号与链接', () => {
@@ -39,21 +40,26 @@ test.describe('账号与链接', () => {
     const state = await mockAuth(page)
     await page.goto('/')
     const login = page.getByTestId('login-phone')
+    await expect(login.getByRole('heading', { name: '登录言行' })).toBeVisible()
     await expect(login).toContainText('手机号登录')
     await expect(login).toContainText('演示环境不发送真实短信')
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
 
     await login.getByRole('button', { name: '获取验证码' }).click() // 没填手机号：前端先拦下
     await expect(login.getByRole('alert')).toHaveText('手机号应为 1 开头的 11 位数字，请检查后重新输入。')
+    await expect(login.getByLabel('手机号')).toHaveAttribute('aria-invalid', 'true') // 错误说明关联到字段
 
     await login.getByPlaceholder('请输入 11 位手机号').fill('13800001234')
+    await expect(login.getByPlaceholder('请输入 11 位手机号')).toHaveValue('138 0000 1234') // 显示按 3-4-4 分组
     await login.getByRole('button', { name: '获取验证码' }).click()
-    await expect(login.getByTestId('demo-sms')).toContainText('演示环境模拟短信：验证码 123456')
-    await expect(login.getByRole('button', { name: /秒后可重新获取/ })).toBeDisabled() // 倒计时内不能重复发送
+    await expect(login.getByTestId('demo-sms')).toContainText('模拟短信 · 5 分钟内有效：验证码 123456')
+    await expect(login.getByRole('button', { name: /秒后重新获取/ })).toBeDisabled() // 倒计时内不能重复发送
 
     await login.getByPlaceholder('请输入验证码').fill('000000')
     await login.getByRole('button', { name: '登录', exact: true }).click()
     await expect(login.getByRole('alert')).toHaveText('验证码不正确或已过期，请重新获取。')
+    await expect(login.getByLabel('验证码')).toHaveAttribute('aria-invalid', 'true')
+    await expect(login.getByRole('button', { name: '重新获取', exact: true })).toBeEnabled() // 错码后可以立即重新获取
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
 
     await login.getByPlaceholder('请输入验证码').fill('123456')
@@ -109,13 +115,14 @@ test.describe('账号与链接', () => {
     await expect(sheet).toContainText('重置我的演示数据')
   })
 
-  test('c 失效链接：显示失效说明和回到首页按钮，回到首页后地址是 /', async ({ page }) => {
+  test('c 失效链接：显示失效说明和进入言行网页按钮，点按钮后地址是 /', async ({ page }) => {
     await page.route('**/api/link/abc', (route) => json(route, { purpose: 'handoff', status: 'expired', needs_login: false }))
     await page.goto('/l/abc')
     const landing = page.getByTestId('link-landing')
-    await expect(landing).toContainText('这个链接已失效。链接 10 分钟内有效且只能打开一次，请回到公众号重新发送请求。')
+    await expect(landing).toContainText('链接已过期')
+    await expect(landing).toContainText('链接 10 分钟内有效，并且只能打开一次。回到公众号重新发一次消息，就能拿到新的链接。')
     await expect(page).toHaveURL(/\/$/)
-    await landing.getByRole('button', { name: '回到首页' }).click()
+    await landing.getByRole('button', { name: '进入言行网页' }).click()
     await expect(landing).toHaveCount(0)
     await expect(page.getByTestId('entry-face')).toBeVisible()
   })
@@ -130,14 +137,17 @@ test.describe('账号与链接', () => {
     })
     await page.goto('/l/b1')
     const login = page.getByTestId('login-phone')
-    await expect(login).toContainText('登录后自动完成公众号绑定')
-    await loginWithDemoCode(page)
+    await expect(login.getByRole('heading', { name: '绑定公众号' })).toBeVisible()
+    await expect(login).toContainText('登录后，这个微信号会绑定到你的言行账号。')
+    await loginWithDemoCode(page, '登录并绑定')
 
     const landing = page.getByTestId('link-landing')
-    await expect(landing).toContainText('已绑定到 用户 1234，请回到公众号继续对话。')
+    await expect(landing).toContainText('公众号已绑定')
+    await expect(landing.locator('.auth-row').filter({ hasText: '绑定账号' }).locator('.v')).toHaveText('用户 1234')
+    await expect(landing).toContainText('关闭本页回到公众号，直接发消息就能和言行对话。')
     expect(binds).toBe(1)
     await expect(page).toHaveURL(/\/$/)
-    await landing.getByRole('button', { name: '进入言行' }).click()
+    await landing.getByRole('button', { name: '进入言行网页' }).click()
     await passEntryFace(page)
     await expect(page.locator('.top .sub')).toContainText('用户 1234')
   })
@@ -165,11 +175,12 @@ test.describe('账号与链接', () => {
       : json(route, { pending: true }, 409)))
     await page.goto('/l/r1')
     const landing = page.getByTestId('link-landing')
-    await expect(landing).toContainText('结果还在生成，请稍后刷新。')
+    await expect(landing).toContainText('结果还在生成')
+    await expect(landing).toContainText('结果出来之前刷新不会用掉这个链接。')
     ready = true
     await landing.getByRole('button', { name: '刷新' }).click()
     await expect(landing.getByTestId('link-reply')).toHaveText('你的活期余额为 28,650.32 元。')
-    await landing.getByRole('button', { name: '进入言行' }).click()
+    await landing.getByRole('button', { name: '进入言行继续' }).click()
     await expect(page.getByTestId('entry-face')).toBeVisible()
   })
 })
