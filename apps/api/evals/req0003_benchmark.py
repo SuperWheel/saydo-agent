@@ -11,9 +11,9 @@ from app.config import get_settings
 from app.db import new_session
 from app.models import Account, ChatSession, Contact, PendingAction, Transaction
 from app.security import breaker, inspect
+# 复用独立模拟账本和冻结时钟，同时允许与 tests/ 下的回归一起执行。
 from tests.conftest import _fixed_clock, _no_embedding, _no_lan, client, confirm_only, say
 
-# Import only the fixtures used here so this file also runs alongside tests/.
 CASES = yaml.safe_load(Path(__file__).with_name("req0003_risk.yaml").read_text("utf-8"))["cases"]
 LEGACY = {c["id"]: c for c in yaml.safe_load(
     Path(__file__).with_name("regression.yaml").read_text("utf-8"))["cases"]}
@@ -158,4 +158,3 @@ def test_acceptance(bank, case):
               "choice": evaluate_choice, "signal": evaluate_signal,
               "detector": evaluate_detector, "threshold": evaluate_threshold}
     checks[case["family"]](bank, case)
-
