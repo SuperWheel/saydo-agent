@@ -140,7 +140,7 @@ const editOpen = ref(false)
 const quoteOpen = ref(false)
 // 弹层里的班次按 offer_ref 实时取 store 里的最新候选：别的卡刷新了 D15（如地图恢复后变成不符合条件），弹层跟着变
 const quoteRef = ref('')
-const quoteOption = computed(() => (quoteAct.value ? known.value : options.value).find((o) => o.offer_ref === quoteRef.value) || null)
+const quoteOption = computed(() => quoteAct.value?.intent.offer || options.value.find((o) => o.offer_ref === quoteRef.value) || null)
 const quoteClass = ref('')
 const quoteForce = ref(false)
 const quoteAct = ref(null) // 从意向撤回或补尾款：{ kind: 'withdraw' | 'balance', intent }
@@ -171,10 +171,9 @@ function buyFromIntent(it) {
   quoteAct.value = null
   quoteOpen.value = true
 }
-// 撤回机构意向、补尾款：后端要求带乘客和实名许可重新报价，所以也走选票弹层
-// 后端按原意向下单时的条件核对班次，所以改过日期或起终点后也能撤回、补尾款：班次从读到过的候选里找
+// 原意向的撤回、补尾款始终使用 D17 原班次快照。
 function actOnIntent({ kind, intent }) {
-  const o = known.value.find((x) => x.offer_ref === intent.offer_ref)
+  const o = intent.offer
   if (!o || disconnected.value) return
   quoteRef.value = o.offer_ref
   quoteClass.value = o.class_ref || ''

@@ -1,5 +1,5 @@
 // 把真实后端（apps/api/app/scenes/travel.py）的 D15 / D17 响应整理成行程卡要显示的样子。纯函数，Playwright 可以在 Node 里直接 import。
-// 后端 D17 没有行程阶段、数据时间、车票展示字段，这里按 tickets / intents / alerts / orders / transfers 推出来；
+// 行程阶段和票证展示行按 tickets / intents / alerts / orders / transfers 整理；
 // 金额、状态一律取后端字段，不在前端另算。
 
 // D15 option：station_refs 是 [出发站, 到达站]；有押金且支持候补是收费候补，有订金且不支持候补是预售
@@ -18,8 +18,6 @@ export function adaptOption(o) {
   }
   return out
 }
-
-const latest = (list) => list.map((x) => x?.as_of).filter(Boolean).sort().at(-1) || ''
 
 /**
  * @param {object} t D17 原样响应
@@ -43,10 +41,10 @@ export function adaptTrip(t, { options = [], people = [] } = {}) {
     ...a, intent_id: a.alert_ref, kind: a.kind === 'on_sale' ? 'on_sale_alert' : 'availability_alert', label: label(a.offer_ref),
   }))
   const intents = rawIntents.filter((i) => ['waitlist', 'hold', 'presale'].includes(i.kind)).map((i) => {
-    const o = optionOf(i.offer_ref)
+    const o = adaptOption(i.offer)
     return {
-      ...i, label: label(i.offer_ref), class_ref: o?.class_ref, deposit_fen: i.paid_fen || 0,
-      balance_due_fen: o ? o.base_fen - (i.paid_fen || 0) : null, presale_order_ref: i.order_id,
+      ...i, offer: o, label: `${o.service_no} ${o.class_label}`, class_ref: o.class_ref, deposit_fen: i.paid_fen || 0,
+      balance_due_fen: o.base_fen - (i.paid_fen || 0), presale_order_ref: i.order_id,
     }
   })
 
@@ -56,8 +54,9 @@ export function adaptTrip(t, { options = [], people = [] } = {}) {
     const order = orders[k.order_id] || {}
     const row = {
       ticket_ref: k.ticket_ref, order_id: k.order_id, offer_ref: k.offer_ref, mode: k.mode, service_no: k.service_no,
-      class_ref: k.class_ref, class_label: o?.class_label || '', depart_at: k.depart_at, arrive_at: k.arrive_at,
-      from_label: o?.from_label || '', to_label: o?.to_label || '', passenger_ref: k.passenger_ref, passenger_label: passengerLabel(k.passenger_ref),
+      ticket_no: k.ticket_no, version: k.version, class_ref: k.class_ref, class_label: k.class_label || o?.class_label || '',
+      depart_at: k.depart_at, arrive_at: k.arrive_at, from_label: k.station_refs?.[0] || o?.from_label || '',
+      to_label: k.station_refs?.[1] || o?.to_label || '', passenger_ref: k.passenger_ref, passenger_label: passengerLabel(k.passenger_ref),
       fare_fen: k.fare_fen, bank_state: order.bank_state || 'paid', amount_fen: order.amount_fen ?? k.fare_fen,
     }
     // 补尾款出的票：出票单只是尾款，银行实扣要加上原预订单的订金（或候补押金）
@@ -91,7 +90,7 @@ export function adaptTrip(t, { options = [], people = [] } = {}) {
     return row
   })
   rawIntents.filter((i) => i.state === 'issuing').forEach((i) => {
-    const o = optionOf(i.offer_ref)
+    const o = adaptOption(i.offer)
     const order = orders[i.order_id] || {}
     tickets.unshift({
       ticket_ref: null, order_id: i.order_id, offer_ref: i.offer_ref, mode: o?.mode, service_no: o?.service_no || '',
@@ -114,6 +113,6 @@ export function adaptTrip(t, { options = [], people = [] } = {}) {
 
   return {
     trip_id: t.trip_id, version: t.version, constraints: t.constraints || {}, stale: !!t.stale,
-    as_of: latest(t.orders || []), stage, intents: [...alerts, ...intents], tickets,
+    as_of: t.as_of, stage, intents: [...alerts, ...intents], tickets,
   }
 }

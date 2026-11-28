@@ -12,7 +12,7 @@ const props = defineProps({
   tripId: { type: String, required: true },
   intents: { type: Array, default: () => [] },
   options: { type: Array, default: () => [] }, // 当前条件、当前版本下的 D15 候选：去购票只能用这些
-  known: { type: Array, default: () => [] }, // 读到过的全部候选：显示班次、撤回和补尾款（后端按原意向的条件核对）
+  known: { type: Array, default: () => [] }, // 读到过的候选，用于显示提醒的开售时刻
   ticketedPassengers: { type: Array, default: () => [] }, // 已有有效车票的乘客
   ticketed: { type: Boolean, default: false }, // 已出票：仍有资金承诺的预售单独提示，操作收进「去处理」
   offline: { type: Boolean, default: false }, // 出行未连接：只看不办，不出任何操作
@@ -24,17 +24,17 @@ const opened = ref({}) // 出票后点「去处理」展开的预售意向
 const orderId = ref('') // 查看原单（H12）
 
 const optionOf = (it) => props.known.find((o) => o.offer_ref === it.offer_ref) || props.options.find((o) => o.offer_ref === it.offer_ref)
-const provider = (it) => `${PROVIDER_LABEL[optionOf(it)?.mode] || '供应方'}（模拟）`
+const provider = (it) => `${PROVIDER_LABEL[it.offer?.mode] || '供应方'}（模拟）`
 const kindOf = (it) => pick(INTENT_KINDS, it.kind)
 const stateOf = (it) => pick(INTENT_STATES, it.state)
 const isAlert = (it) => !!INTENT_KINDS[it.kind]?.alert
-// 去购票按当前条件下单，班次必须在当前 D15 里；撤回、补尾款按原意向的条件办，读到过这一班（席别、供应方）就行
+// 去购票按当前 D15 候选下单，撤回和补尾款使用 D17 的原意向快照。
 // 现在不符合条件（如预算调低）、这位乘客已有车票或正在出票时都不能去购票
 const canBuy = (it) => {
   const o = props.options.find((x) => x.offer_ref === it.offer_ref)
   return !!o?.provider_ref && o.eligible !== false && !props.ticketedPassengers.includes(it.passenger_ref)
 }
-const canAct = (it) => !!optionOf(it)?.provider_ref
+const canAct = (it) => !!it.offer?.class_ref
 // 已兑现且付过钱（预售订金、收费候补押金）：后端只接受按原单补余款（balance），不能另买一张全价票
 const paidReady = (it) => it.state === 'ready' && (it.deposit_fen || 0) > 0
 // 这位乘客已有有效车票时不能再补余款出票（后端 ALREADY_TICKETED），只留撤回
@@ -106,7 +106,7 @@ async function withdrawReminder(it) {
   })
 }
 
-// 撤回机构意向、补尾款：后端要求带乘客和实名许可重新报价（D16 withdraw / balance），交给选票弹层办
+// 撤回机构意向、补尾款均按 D17 原意向重新报价。
 const act = (it, kind) => emit('act', { kind, intent: it })
 
 const withdrawText = { waitlist: '撤回候补', hold: '撤回预留', presale: '撤回预订' }
@@ -138,7 +138,7 @@ const withdrawText = { waitlist: '撤回候补', hold: '撤回预留', presale: 
                   @click="act(it, 'balance')">{{ balanceText(it) }}</button>
         </div>
       </template>
-      <!-- 有款意向找不到原班次（改过日期或起终点后重新打开，D17 不带席别）或出行未连接：留原单入口，订金、押金的银行回执仍可查 -->
+      <!-- 条款不可用或出行未连接时，仍可查订金、押金的银行回执。 -->
       <div v-if="(offline || !canAct(it)) && it.deposit_fen && it.order_id && (!stateOf(it).off || it.state === 'expired')" class="acts">
         <button type="button" class="lk sm" @click="orderId = it.order_id">查看原单 {{ it.order_id }} ›</button>
       </div>
