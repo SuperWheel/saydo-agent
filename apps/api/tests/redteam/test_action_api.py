@@ -165,7 +165,7 @@ def _face_only(client, auth):
 
 
 def _sms_of_other_challenge(client, auth):
-    other = red_auth_card(client, "给赵磊转200")
+    other = red_auth_card(client, "给我妈转1500")  # 不同收款人的两笔红单，各有有效的验证挑战
     pass_face(client, auth)
     return verify(client, auth, "sms", sms_code(other["challenge_id"]))
 
