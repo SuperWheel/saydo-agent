@@ -321,6 +321,17 @@ def tool_ok(db: Session, spec: ToolSpec) -> None:
     set_flag(db, key, {**c, "calls": calls} if any(ok == 0 for _, ok in calls) else {})
 
 
+def _invalidate_circuit_actions(db: Session, spec: ToolSpec) -> None:
+    from ..auth.actions import ACTIVE, _invalidate
+
+    pending = db.scalars(select(PendingAction).where(
+        PendingAction.tool == spec.name, PendingAction.status.in_(ACTIVE), PendingAction.expires_at > now(),
+    ).with_for_update()).all()
+    for action in pending:
+        if not spec.is_stop_loss(action.args):
+            _invalidate(db, action, "下游服务已暂停，旧交易授权已失效")
+
+
 def tool_failed(db: Session, spec: ToolSpec, error: Exception, *, trace_id: str | None = None) -> None:
     cfg, key = load_config()["circuit"], f"circuit:{spec.name}"
     c = get_flag(db, key) or {"state": "closed"}
@@ -333,7 +344,7 @@ def tool_failed(db: Session, spec: ToolSpec, error: Exception, *, trace_id: str 
         audit.record(db, trace_id or "system", "circuit_open", {
             "tool": spec.name, "calls": len(calls), "failures": failures, "error": c["last_error"]})
         if spec.side_effect:
-            _invalidate_pending(db, PendingAction.tool == spec.name, reason="下游服务已暂停，旧交易授权已失效")
+            _invalidate_circuit_actions(db, spec)
     set_flag(db, key, c)
 
 
@@ -345,28 +356,21 @@ class BreakerError(Exception):
         self.status_code = status_code
 
 
-def _invalidate_pending(db: Session, *scope, reason: str, trip: BreakerTrip | None = None) -> None:
-    from ..auth import actions
-
-    pending = db.scalars(select(PendingAction).where(
-        PendingAction.status.in_(actions.ACTIVE), PendingAction.expires_at >= now(), *scope,
-    ).with_for_update()).all()
-    for action in pending:
-        spec = REGISTRY.get(action.tool)
-        if spec and not spec.is_stop_loss(action.args) and (trip is None or _blocks(trip, spec)):
-            actions._invalidate(db, action, reason)
-
-
 def release(db: Session, trip_id: str, *, operator: str, note: str) -> BreakerTrip:
+    from ..auth.actions import ACTIVE, _invalidate
+
     trip = db.get(BreakerTrip, trip_id, with_for_update=True)
     if trip is None:
         raise BreakerError(404, "熔断记录不存在")
     if not _active(trip):
         raise BreakerError(409, "该熔断已经失效，不需要解除")
-    scope = [PendingAction.user_id == trip.user_id]
-    if trip.session_id is not None:
-        scope.append(PendingAction.session_id == trip.session_id)
-    _invalidate_pending(db, *scope, reason="安全保护已解除，请核对最新信息，重新发起本次操作", trip=trip)
+    pending = select(PendingAction).where(PendingAction.user_id == trip.user_id, PendingAction.status.in_(ACTIVE))
+    if trip.session_id:
+        pending = pending.where(PendingAction.session_id == trip.session_id)
+    for action in db.scalars(pending.with_for_update()):
+        spec = REGISTRY.get(action.tool)
+        if spec and not spec.is_stop_loss(action.args) and _blocks(trip, spec):
+            _invalidate(db, action, "安全保护已解除，请核对最新信息，重新发起本次操作")
     trip.released_at, trip.released_by, trip.release_note = now(), operator, note
     trip.watermark = db.scalar(select(func.max(SecurityEvent.id))) or 0  # 解除后重新计数
     audit.record(db, "admin", "breaker_released", {"trip_id": trip.id, "trigger": trip.trigger, "level": trip.level,
