@@ -110,7 +110,7 @@ def connection(db, uid, module):
 def require_module(db, uid, module):
     item = connection(db, uid, module)
     if not item.connected:
-        fail(409, "MODULE_DISCONNECTED", "需关联" + MODULES[module][1], ref=module, current_version=item.version)
+        fail(409, "MODULE_DISCONNECTED", f"{MODULES[module][1]}服务未连接，请到 设置 › MCP 连接 查看。", ref=module, current_version=item.version)
     return item.version
 
 

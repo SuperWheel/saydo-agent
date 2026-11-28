@@ -58,6 +58,6 @@ export const profileRefs = (kind) => http.get(`/api/scene/profile-refs${qs({ kin
   .then(check((r) => Array.isArray(r.items)))
 
 // H14 资料分享：同意 { status:'allowed', grant_ref, expires_at, ... }，拒绝 { status:'withheld', ... }。
-// body 后端校验严格：fields 至少一个、subject_ref / context_ref 必须是字符串，拒绝时也一样
+// body 后端校验严格：同意时需要本人档案与字段，拒绝可只提供接收方、用途和本单引用
 export const disclose = (body) => http.post('/api/scene/disclosures', body)
   .then(check((r) => (body.allow ? r.status === 'allowed' && !!r.grant_ref : r.status === 'withheld')))

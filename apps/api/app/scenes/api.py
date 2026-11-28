@@ -110,8 +110,8 @@ def profile_refs(kind: Literal["address", "passenger"], db: DB, uid: UID):
 class Permission(Body):
     recipient: Literal["food", "shop", "travel"]
     purpose: TextRef
-    fields: list[TextRef] = Field(min_length=1, max_length=8)
-    subject_ref: TextRef
+    fields: list[TextRef] = Field(default_factory=list, max_length=8)
+    subject_ref: TextRef | None = None
     context_ref: TextRef
     allow: bool
     request_id: TextRef
@@ -126,9 +126,11 @@ def disclose(body: Permission, db: DB, uid: UID):
         return with_ttl(previous)
     module_version = require_module(db, uid, body.recipient)
     kind, purpose, field = ("passenger", "ticketing", "identity") if body.recipient == "travel" else ("address", "delivery", "address")
-    if body.subject_ref not in {r["ref"] for r in profiles(db, uid, kind)}:
+    if body.allow and not body.subject_ref:
+        fail(422, "INVALID_SCOPE", "同意分享时请选择本人的档案")
+    if body.subject_ref and body.subject_ref not in {r["ref"] for r in profiles(db, uid, kind)}:
         fail(404, "SUBJECT_NOT_FOUND", "本人档案不存在")
-    if body.purpose != purpose or set(body.fields) != {field}:
+    if body.purpose != purpose or ((body.allow or body.fields) and set(body.fields) != {field}):
         fail(422, "INVALID_SCOPE", "本场景只可申请办理所需字段")
     if body.recipient == "travel":
         from .travel import _trip
@@ -136,7 +138,7 @@ def disclose(body: Permission, db: DB, uid: UID):
     scope = {k: payload[k] for k in ("recipient", "purpose", "subject_ref", "context_ref")}
     previous_grants = db.scalars(select(Disclosure).where(Disclosure.user_id == uid, Disclosure.revoked.is_(False)))
     for grant in previous_grants:
-        if all(grant.data[k] == v for k, v in scope.items()):
+        if all(grant.data[k] == v for k, v in scope.items() if v is not None):
             grant.revoked = True
     result = {"status": "withheld", **scope}
     if body.allow:

@@ -331,7 +331,18 @@ def cancel_quote(db: Session, uid: int, order_id: str, reason: str | None = None
     module = order.data["domain"]
     require_module(db, uid, module)
     operation = "food.cancel" if module == "food" else "shop.return"
-    return issue_quote(db, uid, module, operation, _aftersale_facts(order) | {"requested_reason": reason})
+    label = order.data.get("source_label")
+    if not label:  # 旧原单没有付款时的标签，按原账户补脱敏展示名。
+        from ..models import Account, WishPot
+        account = db.get(Account, order.data["account_ref"])
+        if account and account.user_id == uid:
+            if order.data["source_ref"] == "debit":
+                label = f"本人借记卡 · {account.card_tail}"
+            else:
+                pot = db.scalar(select(WishPot).where(WishPot.user_id == uid, WishPot.account_id == account.id))
+                label = "心愿罐 · " + pot.purpose if pot else "原心愿罐"
+    return issue_quote(db, uid, module, operation, _aftersale_facts(order) |
+                       {"requested_reason": reason, "original_source_label": label or "原付款账户"})
 
 
 def resolve(db: Session, uid: int, operation: str, ref: str, version: int | None = None) -> dict:
@@ -348,7 +359,8 @@ def resolve(db: Session, uid: int, operation: str, ref: str, version: int | None
                 current["delivery_window"] = details["delivery_window"]
         if any(details.get(key) != value for key, value in current.items()):
             fail(409, "QUOTE_CHANGED", "价格、库存、条款或送达承诺已变化，请重新报价", ref=ref)
-        descriptor = details["spec"] if module == "food" else f"{details['sku']} · {details['size']}"
+        descriptor = ({"standard": "常规", "less_rice": "少饭"}[details["spec"]] if module == "food"
+                      else f"{details['sku']} · {details['size']}")
         rows = [["餐品" if module == "food" else "商品", details["item_name"]], ["规格", descriptor],
                 ["数量", str(details["quantity"])], ["最晚送达", details["delivery_window"]["end_at"]],
                 ["售后条款", details["terms"]]]

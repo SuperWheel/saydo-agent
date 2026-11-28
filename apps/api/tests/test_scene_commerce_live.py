@@ -72,18 +72,21 @@ def _set_module(client, module, connected):
 
 def _order_url(receipt):
     assert receipt["status"] == "succeeded", receipt
-    return "/api/scene/orders/" + dict(receipt["card"]["rows"])["订单号"]
+    assert receipt["card"]["order_id"] == dict(receipt["card"]["rows"])["订单号"]
+    return "/api/scene/orders/" + receipt["card"]["order_id"]
 
 
 def test_lunch_chat_selection_and_paid_order_survive_food_disconnect(client):
     """A06–A07：手填最晚时间，点选准时餐，支付后断联再查原单。"""
     before = balance(client)
     _set_module(client, "calendar", False)
-    first = say(client, "帮我点午餐外卖，预算40元")
-    assert first["cards"][0]["scene"] == "food" and not first["cards"][0]["scene_data"]
-    turn = say(client, "最晚12:30送达", first["session_id"])
+    first = say(client, "帮我点午餐外卖，预算40元，想提前10分钟收到")
+    gap, = first["cards"]
+    assert (gap["type"], gap["module"], gap["scene"], gap["manual"]["input"]) == ("mcp_gap", "calendar", "food", "time")
+    turn = say(client, "", first["session_id"], selection={"type": "manual_time", "module": "calendar", "value": "12:30"})
     card, = turn["cards"]
     menu = card["scene_data"]
+    assert menu["deadline_source"] == "manual" and menu["deliver_before"][11:16] == "12:30"
     assert turn["session_id"] == first["session_id"]
     assert {option["selection"]["ref"] for option in card["options"]} == {"F11", "F12"}
     assert [(item["total_fen"], item["eta_window"]["end_at"][11:16]) for item in menu["eligible"]] == [
@@ -103,10 +106,24 @@ def test_lunch_chat_selection_and_paid_order_survive_food_disconnect(client):
     address = _address_permission(client, "food", "F11")
     quote = _ok(client.post("/api/scene/food/quotes", json=body | address))
     proposal = _ok(_propose(client, turn, quote, "lunch-pay", source_ref="debit"))
+    rows = dict(proposal["card"]["rows"])
+    assert rows["规格"] == "少饭" and rows["最晚送达"] == "10-30 12:26"
     assert proposal["card"]["amount"] == "36.00"
     auth = _confirm(client, proposal)
     assert balance(client) == before
-    url = _order_url(_ok(_verify(client, auth)))
+    receipt = _ok(_verify(client, auth))
+    url = _order_url(receipt)
+    assert receipt["card"]["status_label"] == "付款成功"
+    assert dict(receipt["card"]["rows"])["机构状态"] == "已接单"
+    for key, value in receipt["card"]["rows"]:
+        if key in {"规格", "最晚送达"}:
+            assert value == rows[key]
+    duplicate = _propose(client, turn, quote, "lunch-again", source_ref="debit")
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["code"] == "ALREADY_SUBMITTED"
+    assert duplicate.json()["detail"]["ref"] == receipt["card"]["order_id"]
+    estimate = _ok(client.post(f"{url}/cancel-quote", json={}))
+    assert estimate["original_source_label"] == dict(proposal["card"]["rows"])["资金来源"]
     assert _verify(client, auth).status_code == 409
     paid = _ok(client.get(url))
     assert (paid["bank_state"], paid["provider_state"], paid["amount_fen"]) == ("paid", "accepted", 3600)
@@ -137,6 +154,8 @@ def test_shop_chat_switch_expired_selection_then_return_to_original_pot(client, 
     turn = say(client, "帮我网购步行鞋，预算350元")
     card, = turn["cards"]
     assert card["scene"] == "shop"
+    data = card["scene_data"]
+    assert (data["category"], data["preference"], data["max_fen"]) == ("shoes", "日常步行", 35000)
     assert [(item["sku"], item["price_fen"]) for item in card["scene_data"]["items"]] == [
         ("S303", 26900), ("S301", 32900),
     ]
@@ -182,6 +201,7 @@ def test_shop_chat_switch_expired_selection_then_return_to_original_pot(client, 
     assert _ok(client.get(url))["provider_state"] == "delivered"
     before_return = balance(client)
     aftersale = _ok(client.post(f"{url}/cancel-quote", json={"reason": "尺码不合"}))
+    assert aftersale["original_source_label"] == "心愿罐 · 网购步行鞋"
     assert aftersale["cancellable"] and aftersale["original_source"] == pot_source
     assert (aftersale["refund_fen"], aftersale["fee_fen"]) == (32900, 0)
     action = _ok(_propose(client, turn, aftersale, "shoe-return"))
@@ -200,3 +220,39 @@ def test_shop_chat_switch_expired_selection_then_return_to_original_pot(client, 
         ("refund", 32900), ("pay", -32900), ("deposit", 50000),
     ]
     assert balance(client) == before_return and ledger_ok(client)
+
+def test_lunch_deadline_from_calendar_or_explicit_time(client):
+    data = say(client, "午餐预算40元，提前10分钟收餐")["cards"][0]["scene_data"]
+    assert (data["deadline_source"], data["deliver_before"][11:16]) == ("calendar", "12:30")
+    data = say(client, "午餐预算40元，12:25送到")["cards"][0]["scene_data"]
+    assert (data["deadline_source"], data["deliver_before"][11:16]) == ("manual", "12:25")
+
+
+def test_manual_deadline_survives_missing_lunch_budget(client):
+    _set_module(client, "calendar", False)
+    turn = say(client, "帮我点午餐外卖")
+    sid = turn["session_id"]
+    answer = say(client, "", sid, selection={"type": "manual_time", "module": "calendar", "value": "12:29"})
+    assert "预算" in answer["reply"]["text"]
+    data = say(client, "午餐预算40元", sid)["cards"][0]["scene_data"]
+    assert data["deadline_source"] == "manual" and data["deliver_before"][11:16] == "12:29"
+
+
+def test_trip_manual_date_and_followup_keep_original_trip(client):
+    _set_module(client, "calendar", False)
+    turn = say(client, "去杭州出差，14:00到会场，预算380元")
+    sid = turn["session_id"]
+    gap, = turn["cards"]
+    assert (gap["type"], gap["required"], gap["module"], gap["manual"]["input"]) == ("mcp_gap", False, "calendar", "date")
+    select_date = {"type": "manual_time", "module": "calendar", "value": "2026-11-02"}
+    assert not say(client, "", sid, selection=select_date | {"value": "2026-02-31"})["cards"]
+    first = say(client, "", sid, selection=select_date)["cards"][0]["scene_data"]
+    assert first["constraints"]["date"] == "2026-11-02"
+    again = say(client, "2026-11-02去杭州出差，14:00到会场，预算380元", sid)["cards"][0]["scene_data"]
+    assert (again["trip_id"], again["version"]) == (first["trip_id"], first["version"])
+    _ok(client.patch(f"/api/scene/trips/{first['trip_id']}", json={"expected_version": again["version"], "budget_fen": 42000}))
+    updated = say(client, "截止改成14:30", sid)["cards"][0]["scene_data"]
+    assert updated["trip_id"] == first["trip_id"] and updated["constraints"]["arrive_by"] == "14:30"
+    assert updated["constraints"]["budget_fen"] == 42000
+    other = say(client, "2026-11-03去北京出差，15:00到会场，预算480元", sid)["cards"][0]["scene_data"]
+    assert other["trip_id"] != first["trip_id"]

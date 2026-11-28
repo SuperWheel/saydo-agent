@@ -771,6 +771,8 @@ def _apply(ctx: ToolContext, result: ToolResult) -> str:
 
 
 def _selection_turn(ctx: ToolContext, selection: dict) -> str:
+    if selection.get("type") == "manual_time":
+        return scene_chat.manual_time(ctx, selection)
     if selection.get("type") == "scene_pick":
         return scene_chat.selection(ctx, selection)
     if selection.get("type") in {"contact_" + op for op in contact.VERBS}:

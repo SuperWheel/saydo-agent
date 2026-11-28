@@ -40,7 +40,6 @@ const focus = computed(() => !!opened.value && (!!quote.value || withheld.value)
 const expired = computed(() => !!quote.value && left.value <= 0)
 const merchantOf = (it) => it?.merchant_name || quote.value?.merchant_name || it?.merchant_ref || '商户'
 const isSoldOut = (it, s) => !s.available || soldOut.has(`${it.sku}:${s.size}`)
-// 后端 scene_data 不回传预算（max_fen），没有时不显示预算标签
 const badge = computed(() => (phase.value === 'checkout' ? `已选 ${checkout.value?.name || ''}` : (c.max_fen != null ? `${yuan(c.max_fen)} 以内` : '')))
 const title = computed(() => `${c.category_label}候选${phase.value === 'list' || phase.value === 'checkout' ? ` · ${items.value.length} 款` : ''}`)
 
@@ -184,7 +183,7 @@ function swap() {
     <template v-else>
       <div v-if="!focus" class="box">
         <div class="row"><span class="k">品类 <b class="v-in">{{ c.category_label }}</b></span>
-          <span v-if="c.preference_label" class="v"><span class="k">用途</span> {{ c.preference_label }}</span></div>
+          <span v-if="(c.preference || c.preference_label)" class="v"><span class="k">用途</span> {{ (c.preference || c.preference_label) }}</span></div>
       </div>
       <div v-if="changeNote && !focus" class="note yellow" role="status" data-testid="change-note"><span>{{ changeNote }}</span></div>
 
@@ -198,7 +197,7 @@ function swap() {
         <button v-if="scene?.openMcp" type="button" class="lnk" @click="openMcp">去设置查看</button>
       </div>
       <div v-else-if="phase === 'empty'" class="state" data-testid="shop-empty">
-        {{ c.max_fen != null ? `${c.max_fen / 100} 元以内` : '' }}没有找到适合{{ c.preference_label }}的{{ c.category_label }}。</div>
+        {{ c.max_fen != null ? `${c.max_fen / 100} 元以内` : '' }}没有找到适合{{ (c.preference || c.preference_label) }}的{{ c.category_label }}。</div>
 
       <template v-else>
         <div class="gap" />

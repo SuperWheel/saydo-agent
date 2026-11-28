@@ -73,18 +73,11 @@ async function submit(allow) {
   // H13 没成功返回时不知道本人有没有档案，「不分享」也不能按本地 withheld 结束（同一 scope 已有的授权要靠 H14 撤销）
   if (state.value !== 'ready') return
   if (allow && !canAgree.value) return
-  // 拒绝也要发合法载荷（后端 fields 至少一个、subject_ref 必填且须是本人档案）：发必需字段和已选或第一条已核验档案。
-  // H13 成功返回、一条已核验档案都没有时后端只会 404/422，不调 H14，本地直接按不分享结束
-  const subjectRef = allow ? subject.value : (canAgree.value ? subject.value : verified.value[0]?.ref)
-  if (!allow && !subjectRef) {
-    props.card._disclosure_undelivered = { withheld: true }
-    return
-  }
   const body = {
     recipient: props.card.recipient,
     purpose: props.card.purpose,
-    fields: fields.value.filter((f) => f.required || (allow && on[f.key])).map((f) => f.key),
-    subject_ref: subjectRef,
+    ...(allow ? { fields: fields.value.filter((f) => f.required || on[f.key]).map((f) => f.key),
+      subject_ref: subject.value } : {}),
     context_ref: props.card.context_ref,
     allow,
   }

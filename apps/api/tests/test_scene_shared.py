@@ -170,7 +170,9 @@ def test_a02_switch_versions_new_session_and_new_quote(browser):
     assert ok(switch(browser, "shop", False, initial))["item"] == off["item"]
     conflict = switch(browser, "shop", True, initial)
     assert conflict.status_code == 409 and conflict.json()["detail"]["current_version"] == off["item"]["version"]
-    assert say(browser, "网购步行鞋")["cards"][0]["type"] == "notice"
+    gap, = say(browser, "网购步行鞋")["cards"]
+    assert (gap["type"], gap["module"], gap["scene"], gap["required"]) == ("mcp_gap", "shop", "shop", True)
+    assert gap["text"] == "网购服务未连接，请到 设置 › MCP 连接 查看。"
     assert say(browser, "午餐40元，12:30送到")["cards"][0]["options"]
     assert connections(browser)["connected_count"] == 5
     other = TestClient(browser.app)
@@ -280,7 +282,10 @@ def test_a05_refusing_revokes_permission_and_grants_are_scoped(client):
     shop = ok(disclosure(client, "shop", "S303"))
     quote = ok(shop_quote(client, shop))
     _, auth = challenged(client, proposal(quote, say(client, "你好")["session_id"]))
-    denied = ok(disclosure(client, "shop", "S303", allow=False))
+    minimal = {"recipient": "shop", "purpose": "delivery", "context_ref": "S303", "allow": False, "request_id": "deny"}
+    denied = ok(client.post("/api/scene/disclosures", json=minimal))
+    assert ok(client.post("/api/scene/disclosures", json=minimal)) == denied
+    assert client.post("/api/scene/disclosures", json=minimal | {"allow": True, "request_id": "allow"}).status_code == 422
     assert denied["status"] == "withheld" and not denied.get("grant_ref")
     assert shop_quote(client, shop).status_code == 409
     stale = face_request(client, auth)
@@ -297,7 +302,7 @@ def test_a03_a05_manual_lunch_after_refusing_address(client):
     checkpoint = last_transaction()
     turn = say(client, "午餐预算40元")
     question = turn["cards"][0]
-    assert question["scene"] == "food" and question["type"] == "clarify" and not question["options"]
+    assert question["scene"] == "food" and question["type"] == "mcp_gap" and not question["required"]
     options = say(client, "12:30前送到", turn["session_id"])["cards"][0]["scene_data"]["eligible"]
     assert [o["total_fen"] for o in options] == [3600, 3200]
     item = options[0]["item_ref"]

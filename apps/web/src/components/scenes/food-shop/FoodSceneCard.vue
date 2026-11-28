@@ -19,7 +19,7 @@ const budget = ref(c.budget_fen)
 const lead = ref(c.lead_min ?? 10)
 const meeting = ref(c.meeting_at || '')
 const deadline = ref(c.deliver_before || (c.meeting_at ? addMin(c.meeting_at, -(c.lead_min ?? 10)) : ''))
-const source = ref(c.deadline_source || (c.meeting_at && !c.deliver_before ? 'calendar' : 'user'))
+const source = ref(c.deadline_source || (c.meeting_at && !c.deliver_before ? 'calendar' : 'manual'))
 
 // init / need_deadline / loading / list / empty / error / disconnected / checkout
 const phase = ref('init')
@@ -49,7 +49,7 @@ const deadlineHm = computed(() => hm(deadline.value))
 const sourceNote = computed(() => {
   if (!deadline.value) return '日历服务暂不可用，请填写收餐截止时间。'
   if (meeting.value) return `${hm(meeting.value)} 的会议提前 ${lead.value} 分钟收餐，${source.value === 'calendar' ? '会议时间来自日历' : '是你填写的时间'}。`
-  return '收餐截止是你填写的时间。'
+  return source.value === 'calendar' ? '收餐截止来自日历。' : '收餐截止是你填写的时间。'
 })
 const totalOf = (it) => (it.food_fen || 0) + (it.delivery_fen || 0)
 const latestOf = (it) => it.eta_window?.end_at
@@ -136,13 +136,13 @@ const consMode = computed(() => (meeting.value ? 'meeting' : 'deadline'))
 function onConstraint(v) {
   budget.value = v.budget_fen
   if (v.meeting) {
-    if (v.meeting !== hm(meeting.value) || v.lead !== lead.value) source.value = 'user'
+    if (v.meeting !== hm(meeting.value) || v.lead !== lead.value) source.value = 'manual'
     meeting.value = isoAt(dateOf(meeting.value), v.meeting)
     lead.value = v.lead
     deadline.value = addMin(meeting.value, -v.lead)
   } else {
     deadline.value = isoAt(dateOf(deadline.value) || todayCn(), v.deadline)
-    source.value = 'user'
+    source.value = 'manual'
   }
   collapse()
   changeNote.value = ''

@@ -56,11 +56,7 @@ const bankText = computed(() => {
 })
 const track = computed(() => TRACKS[props.card.domain] || TRACKS.food)
 const curIdx = computed(() => track.value.indexOf(o.value?.provider_state))
-// 后端 D21 的 original_source 是付款来源引用（如 debit、pot:…），不是展示文字；只有带 label 时才写出来
-const refundTo = computed(() => {
-  const s = o.value?.original_source ?? est.value?.original_source ?? lastSource.value
-  return (typeof s === 'object' && (s?.label || s?.masked_label)) || '原付款账户'
-})
+const refundTo = computed(() => o.value?.original_source_label || est.value?.original_source_label || lastSource.value || '原付款账户')
 // 售后按钮：已送达的外卖、已取消／已退货、已在退款或已退款的订单不显示
 const canAfterSale = computed(() => {
   const x = o.value
@@ -79,7 +75,7 @@ async function askEstimate() {
   busy.value = 'estimate'
   try {
     est.value = stampTtl(await foodShopApi.cancelQuote(props.card.order_id))
-    lastSource.value = est.value.original_source ?? lastSource.value
+    lastSource.value = est.value.original_source_label ?? lastSource.value
     now.value = Date.now()
     clearInterval(estTimer)
     estTimer = setInterval(() => { now.value = Date.now() }, 1000)
