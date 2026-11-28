@@ -12,11 +12,11 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app import channels
+from app import channels, clock
 from app.channels import MORE, NOT_BOUND, READ_CARDS, TEXT_ONLY, im_turn, render, wants_write, wecom
 from app.config import Settings, get_settings
 from app.db import new_session
-from app.models import AuditLog, ChatSession, ImBinding, LimitCounter, PendingAction
+from app.models import AuditLog, ChatSession, ImBinding, ImHandoff, LimitCounter, PendingAction
 
 H5 = "http://127.0.0.1:5173"
 CLOSE = object()
@@ -286,8 +286,9 @@ def test_other_read_only_queries_are_answered(client, text):
 def test_write_requests_are_downgraded_before_agent(client, text):
     r = turn(text)
     assert r.downgraded
-    assert re.fullmatch(rf"这项操作需要在言行 App 内确认。点开链接，这句话会自动带进言行 App，核对后点发送：{H5}/\?r=[\w-]{{8}}", r.text)
-    assert text not in r.text  # 原话不进链接
+    assert re.fullmatch(rf"{re.escape(H5)}/l/[\w-]{{20,}}", r.link)
+    assert r.text == f"这项操作需要在言行 App 内确认。点开链接（10 分钟内有效，只能打开一次），这句话会自动带进言行 App，核对后点发送：{r.link}"
+    assert text not in r.text
     with new_session() as db:
         assert db.scalars(select(PendingAction)).all() == []
         ev = db.scalars(select(AuditLog).where(AuditLog.trace_id == r.trace_id)).one()
@@ -299,7 +300,7 @@ def test_write_that_slips_past_intent_check_is_cancelled_after_agent(client, mon
     """规则没认出来、模型提议了写操作：确认卡不展示，待确认动作撤销，预占额度释放。"""
     monkeypatch.setattr(channels, "wants_write", lambda text: False)
     r = turn("给赵磊转100")
-    assert r.downgraded and H5 in r.text and "确认卡" not in r.text
+    assert r.downgraded and r.link.startswith(f"{H5}/l/") and r.text.endswith(r.link) and "确认卡" not in r.text
     with new_session() as db:
         a = db.scalars(select(PendingAction).where(PendingAction.trace_id == r.trace_id)).one()
         assert a.status == "cancelled"
@@ -325,13 +326,13 @@ def test_follow_up_question_of_write_is_not_kept(client, monkeypatch):
 def test_h5_link_is_configurable(client, monkeypatch):
     monkeypatch.setenv("APP_H5_URL", "http://192.168.1.8:5173")
     get_settings.cache_clear()
-    assert "http://192.168.1.8:5173/?r=" in turn("给赵磊转100").text
+    assert "http://192.168.1.8:5173/l/" in turn("给赵磊转100").text
 
 
 def test_loopback_link_follows_current_lan_ip(client, monkeypatch):
     from app import netinfo
     monkeypatch.setattr(netinfo, "lan_ips", lambda: ["172.20.10.2"])
-    assert "http://172.20.10.2:5173/?r=" in turn("给赵磊转100").text  # 127.0.0.1 手机打不开，换成电脑当前的局域网地址
+    assert "http://172.20.10.2:5173/l/" in turn("给赵磊转100").text  # 127.0.0.1 手机打不开，换成电脑当前的局域网地址
 
 
 def test_binding_allowlist_and_empty_text(client):
@@ -374,33 +375,32 @@ def test_connects_directly_unless_proxy_configured(monkeypatch):
     assert server.kwargs["proxy"] == "http://127.0.0.1:7890"
 
 
-def _code(reply_text: str) -> str:
-    return reply_text.rsplit("?r=", 1)[1]
-
-
 def test_handoff_link_brings_request_into_app(client):
-    """企业微信里被降权的「给赵磊转100」：App 凭链接里的转交码取回原话，填进输入框（不自动发送、不生成确认卡）。"""
-    code = _code(turn("给赵磊转100").text)
-    r = client.get(f"/api/handoff/{code}")
-    assert r.status_code == 200 and r.json() == {"text": "给赵磊转100"}
-    assert client.get(f"/api/handoff/{code}").status_code == 200  # 有效期内可以再次打开
+    """降权办理链接只能取回一次原话，用户核对发送之前没有待确认动作。"""
+    token = turn("给赵磊转100").link.rsplit("/", 1)[1]
+    path = f"/api/link/{token}/open"
+    assert client.post(path).json() == {"purpose": "handoff", "text": "给赵磊转100"}
+    assert client.post(path).status_code == 410
     with new_session() as db:
         assert db.scalars(select(PendingAction)).all() == []
 
 
-def test_handoff_rejects_unknown_other_user_and_expired(client, monkeypatch):
-    from app import clock
-    from app.models import ImHandoff, User
-    assert client.get("/api/handoff/nope").status_code == 404
-    code = _code(turn("给赵磊转100").text)
+def test_handoff_expires_after_ten_minutes(client):
+    token = turn("给赵磊转200").link.rsplit("/", 1)[1]
+    clock.travel(timedelta(minutes=10))
+    assert client.get(f"/api/link/{token}").json()["status"] == "expired"
+    assert client.post(f"/api/link/{token}/open").status_code == 410
+
+
+def test_legacy_handoff_still_opens_for_original_user(client):
     with new_session() as db:
-        other = User(name="别人", phone_masked="139****0000")
-        db.add(other)
-        db.flush()
-        db.get(ImHandoff, code).user_id = other.id
+        db.add(ImHandoff(code="old-code", user_id=1, text="给赵磊转100"))
         db.commit()
-    assert client.get(f"/api/handoff/{code}").status_code == 404  # 不是当前用户的
-    code = _code(turn("给赵磊转200").text)
+    path = "/api/handoff/old-code"
+    for _ in range(2):
+        assert client.get(path).json() == {"text": "给赵磊转100"}
+    assert client.get("/api/handoff/nope").status_code == 404
+    with new_session() as db:
+        assert channels.take_handoff(db, "old-code", 2) is None
     clock.travel(timedelta(minutes=31))
-    r = client.get(f"/api/handoff/{code}")
-    assert r.status_code == 404 and "过期" in r.json()["detail"]
+    assert client.get(path).status_code == 404

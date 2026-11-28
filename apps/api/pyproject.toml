@@ -12,6 +12,8 @@ dependencies = [
     "openai>=1.40",
     "pyyaml>=6.0",
     "websockets>=14",
+    "cryptography>=50.0.2",
+    "defusedxml>=0.7.1",
 ]
 
 [dependency-groups]

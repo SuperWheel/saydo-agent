@@ -41,12 +41,21 @@
 - [ ] 3.4 Playwright 覆盖登录、重置、链接失效三条路径，`npm run build` 通过
 
 ## 4. 公众号通道与签名链接 〔后端｜8h｜前置 2〕
-- [ ] 4.1 新增 `/wx/callback`：GET 校验签名返回 echostr，POST 解析 XML，支持明文与安全模式；伪造签名与过期时间戳被拒绝；pytest 覆盖
-- [ ] 4.2 关注事件回复欢迎语与绑定卡片；未绑定用户的任何消息只回绑定卡片；`bind()` 对公众号改为显式绑定，不自动绑定演示用户；pytest 覆盖
-- [ ] 4.3 已绑定用户的文字消息走 `im_turn()`，只读直接回复、写操作回办理卡片，非文字消息提示只支持文字；pytest 覆盖查余额与「给我妈转500」
-- [ ] 4.4 一次性签名链接：令牌哈希入库、10 分钟、单次使用，用于绑定、办理和查看结果；企业微信引导链接改用同一机制；pytest 覆盖过期、重复使用、改绑
-- [ ] 4.5 MsgId 去重与重试窗口等待，约 13 秒未完成回「查看结果」卡片；pytest 模拟慢回复与三次重试，只处理一次
+- [x] 4.1 新增 `/wx/callback`：GET 校验签名返回 echostr，POST 解析 XML，支持明文与安全模式；伪造签名与过期时间戳被拒绝；pytest 覆盖
+  - 证据：`cd apps/api && uv run pytest -q tests/test_wxcrypto.py` → 45 passed（签名、±300 秒时间戳、DOCTYPE 与外部实体被拒、AES 往返与 32 字节补位、msg_signature、CDATA 注入）
+  - 证据：`uv run pytest -q tests/test_wechat_mp.py -k "disabled or configuration or validates or doctype or security"` → 8 passed，覆盖未启用 404、echostr、伪造签名与过期 403 且不写库、XXE 400、安全模式加密回复；实现见 `apps/api/app/channels/wxcrypto.py`、`channels/wechat_mp.py`
+- [x] 4.2 关注事件回复欢迎语与绑定卡片；未绑定用户的任何消息只回绑定卡片；`bind()` 对公众号改为显式绑定，不自动绑定演示用户；pytest 覆盖
+  - 证据：`uv run pytest -q tests/test_wechat_mp.py -k "subscribe or unbound"` → 3 passed，覆盖关注回绑定卡片、openid+CreateTime 去重只签发一个链接、未绑定提问只回绑定卡片且无账户信息；`tests/test_links.py` 覆盖 `im_turn(auto_bind=False)` 不新建绑定、企业微信仍自动绑定
+- [x] 4.3 已绑定用户的文字消息走 `im_turn()`，只读直接回复、写操作回办理卡片，非文字消息提示只支持文字；pytest 覆盖查余额与「给我妈转500」
+  - 证据：`uv run pytest -q tests/test_wechat_mp.py -k "balance or downgraded or non_text"` → 8 passed，覆盖绑定后查余额回文字（≤2048 字节）、「给我妈转500」回办理卡片且无可确认待办、审计有 `channel_downgraded`、图片 / 语音 / 视频等回只支持文字
+- [x] 4.4 一次性签名链接：令牌哈希入库、10 分钟、单次使用，用于绑定、办理和查看结果；企业微信引导链接改用同一机制；pytest 覆盖过期、重复使用、改绑
+  - 证据：`uv run pytest -q tests/test_links.py` → 12 passed（只存哈希、GET 不消耗、过期、重复使用 410、改绑清空 IM 会话、handoff 写会话 cookie、result 未生成 409、并发消耗只成功一次）
+  - 证据：`uv run pytest -q tests/test_wecom.py tests/test_entry_face.py` → 34 passed、9 passed（企业微信降权回复改为 `/l/<token>`，旧 `/api/handoff/{code}` 兼容）；实现见 `apps/api/app/auth/links.py`、`routes/link.py`、`models.py` 的 `OneTimeLink`
+- [x] 4.5 MsgId 去重与重试窗口等待，约 13 秒未完成回「查看结果」卡片；pytest 模拟慢回复与三次重试，只处理一次
+  - 证据：`uv run pytest -q tests/test_reply_window.py` → 9 passed；`tests/test_wechat_mp.py -k "slow or third_attempt or fast_reply"` → 5 passed，覆盖第 1、2 次挂起不回复、第 3 次回「查看结果」卡片、对话只执行一次、结果生成后链接可打开、模型占用 SQLite 写锁时仍能回卡片；实现见 `apps/api/app/channels/reply_window.py`（进程内存去重，部署必须单 worker）
+  - 证据：全量 `cd apps/api && uv run pytest -q` → 2004 passed in 235.76s（默认配置，含现有全部后端测试）
 - [ ] 4.6 用微信公众平台测试号联调回调、关注、绑定、只读回复、降权与超时卡片（真实验收）
+  - （未执行：等待公网部署）
 
 ## 5. 部署到 saydo.leeyl.de 〔后端｜5h｜前置 1, 2〕
 - [ ] 5.1 仓库新增 Caddyfile、systemd 服务文件与环境变量样例（单 worker、`DEV_ROUTES=false`、`AUTH_MODE=session`），真实环境文件不进仓库
