@@ -4,10 +4,7 @@
 //
 // 时钟：playwright.config 给后端设了 DEMO_DATE=2026-10-30（日期挪到这天，时分秒照真实时间走），浏览器用真实日期。
 // 报价和资料许可带剩余秒数 expires_in_s，前端按它倒计时，所以外卖、网购不对齐浏览器时钟也能走到付款卡。
-// 水电入口账期按浏览器日期算上个月（后端出账按演示日期），这条仍先把浏览器时钟对齐到演示日期。
 import { cards, expect, passEntryFace, say, test } from './helpers.js'
-
-const DEMO_DATE = '2026-10-30' // 和 playwright.config 的 webServer DEMO_DATE 一致
 
 // 北京时间当前的「时:分」（分钟数）
 const nowMinCn = () => {
@@ -15,13 +12,9 @@ const nowMinCn = () => {
   return d.getUTCHours() * 60 + d.getUTCMinutes()
 }
 const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
-// 后端演示时钟的「现在」：日期换成 DEMO_DATE，北京时间的时分秒不变
-const demoNow = () => new Date(`${DEMO_DATE}T${new Date(Date.now() + 8 * 3600_000).toISOString().slice(11, 23)}+08:00`)
+test.use({ enter: false }) // 由 open 统一完成进入核身
 
-test.use({ enter: false }) // 水电用例要先对齐时钟再过人脸页
-
-async function open(page, { alignClock = false } = {}) {
-  if (alignClock) await page.clock.install({ time: demoNow() })
+async function open(page) {
   await page.reload()
   await passEntryFace(page)
 }
@@ -130,13 +123,13 @@ test.describe('REQ-0007 联调（真实后端）', () => {
   })
 
   test('水电：一句话出家庭水电卡 → 真实账单、电表和规则 → 缴一笔推付款卡 → 电表 ¥30 报价推付款卡，两张都生成确认卡', async ({ page }) => {
-    await open(page, { alignClock: true })
+    await open(page)
     await say(page, '帮我处理家里的水电')
 
     const card = cards(page, 'utility-card').last()
     await expect(card).toBeVisible()
     await expect(card.getByTestId('utility-rules')).toContainText('规则只查账和提醒，不会自动扣款。')
-    // 入口账期是上个月（2026-09）：夹具里水费已销账、电费由机构代扣受理中，都不能勾
+    // D06 的入口账期是演示日期的上个月（2026-09）：水费已销账、电费由机构代扣受理中
     const rows = card.getByTestId('bill-row')
     await expect(card).toContainText('本期账单 · 2026-09')
     await expect(rows).toHaveCount(2)

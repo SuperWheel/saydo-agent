@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -100,14 +100,17 @@ def test_meter_late_reply_is_applied_once(client):
     assert call(client, "GET", "/meters/M06")["balance_fen"] == 1600
     blocked = client.post(BASE + "/topup-quotes", json={"meter_ref": "M06", "version": 1, "denom_fen": 3000})
     assert blocked.status_code == 409 and blocked.json()["detail"]["ref"] == "meter-order"
-    scan("2026-11-01T10:00")
+    clock.travel(timedelta(minutes=1))
+    credited = call(client, "GET", "/meters/M06")
+    assert (credited["status"], credited["balance_fen"], credited["version"]) == ("active", 6600, 2)
+    assert "pending_topup" not in credited
     with new_session() as db:
         result = utility.reconcile(db, uid, SimpleNamespace(id="meter-order"))
         assert result["provider_state"] == "credited" and result["actual_balance_fen"] == 6600
         assert utility.reconcile(db, uid, SimpleNamespace(id="meter-order")) == result
         assert db.scalar(select(func.count()).select_from(provider.UtilitySubmission)) == 1
         db.commit()
-    assert call(client, "GET", "/meters/M06")["version"] == 2
+    assert call(client, "GET", "/meters/M06") == credited
 
 
 def test_topup_revalidates_binding_limit_and_owner(client):
@@ -263,6 +266,7 @@ def test_clock_and_connection_http_emit_each_current_bill_once(client):
     assert not forward("2027-01-06T09:00:00+08:00")
     restored = client.put(url, json={"expected_version": 2, "connected": True})
     assert restored.is_success, restored.text
+    assert call(client, "GET", "/accounts")["current_period"] == "2026-12"
     reminders = call(client, "GET", "/rules")["reminders"]
     assert sorted(e["period"] for e in reminders) == ["2026-11", "2026-11", "2027-01", "2027-01"]
     assert not forward("2027-01-06T09:00:00+08:00")

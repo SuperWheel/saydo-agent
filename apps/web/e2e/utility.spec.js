@@ -1,14 +1,14 @@
 // 家庭水电卡（REQ-0007 7.1–7.3，验收 A10–A13）。聊天回复和 /api/scene/utility/** 全部用 route mock，
 // 字段、状态码、错误码和户号文字按真实后端（apps/api/app/scenes/utility*.py、chat.py）写：对话回的是带 scene=utility 的 clarify 卡，
 // 金额取 PRD 示例（水费 ¥42、电费 ¥85 → v2 ¥92、M06 余额 ¥16、阈值 ¥20、面额 ¥30/¥50、预计 ¥66）。
-// 入口卡不带账期，卡片按本机当前月的上一个月查（P），和真实对话一致。连真实后端的主路径见 req07-live.spec.js。
+// 入口卡不带账期，卡片使用 D06 返回的 current_period（P）。连真实后端的主路径见 req07-live.spec.js。
 // 公共付款卡 scene_checkout 由 5 号包的 CheckoutCard 显示（data-testid=checkout-card），核对标题和金额；
 // 推出的卡片字段从开发模式下 App 的 messages 里直接读出来断言（不改共享文件）。
 // 水电卡自己不调 H06；付款卡挂上后会读 H05 付款来源（这里 mock 成一张借记卡）。查原单、已办记录打开订单弹层（H11 mock 空列表）。
 import { expect, say, test } from './helpers'
-import { addMonth, defaultPeriod } from '../src/scenes/utilityFormat.js'
+import { addMonth } from '../src/scenes/utilityFormat.js'
 
-const P = defaultPeriod() // 入口账期
+const P = '2026-11' // D06 返回的入口账期
 const P1 = addMonth(P, 1)
 const P2 = addMonth(P, 2)
 
@@ -34,6 +34,8 @@ const METER = {
   meter_ref: 'M06', household_ref: 'HH-P', balance_fen: 1600, read_at: '2026-11-28T08:00:00+08:00', denoms_fen: [3000, 5000],
   max_balance_fen: 50000, version: 3, status: 'active',
 }
+const PENDING_METER = { ...METER, status: 'topup_pending',
+  pending_topup: { amount_fen: 5000, accepted_at: '2026-11-28T10:29:00+08:00' } }
 const MONTHLY = { rule_id: 'r1', scope_refs: ['HH-W', 'HH-E'], trigger: { type: 'monthly', day: 5 }, state: 'active',
   next_due_at: '2026-12-05T09:00:00+08:00', version: 1 }
 const LOW = { rule_id: 'r2', scope_refs: ['M06'], trigger: { type: 'low_balance', threshold_fen: 2000, scan_time: '08:00' },
@@ -73,7 +75,7 @@ async function setup(page, handle = () => undefined) {
     calls.push(call)
     let out = await handle(call, calls)
     if (!out) {
-      if (path === '/accounts') out = [200, { accounts: ACCOUNTS }]
+      if (path === '/accounts') out = [200, { accounts: ACCOUNTS, current_period: P }]
       else if (path === '/accounts/HH-W/bills') out = [200, { bills: call.period === P ? [bill('b-w11', 1, 4200)] : [] }]
       else if (path === '/accounts/HH-E/bills') out = [200, { bills: call.period === P ? [bill('b-e11', 1, 8500)] : [] }]
       else if (path === '/meters/M06') out = [200, METER]
@@ -226,13 +228,14 @@ test.describe('家庭水电卡', () => {
     expect(forbidden).toEqual([])
   })
 
-  test('c 账单更正：重读 D07 发现 E11 v2 ¥92 → 更正说明、旧金额删除线、可重新勾选；销账后不再提示（A11）', async ({ page }) => {
+  test('c 账单更正：E11 v2 ¥92 可重新勾选，机构处理中不可勾，销账后不再提示（A11）', async ({ page }) => {
     let e11 = 0
     const { forbidden, card } = await setup(page, ({ path, period }) => {
       if (path === '/accounts/HH-E/bills' && period === P) {
         e11 += 1
         if (e11 === 1) return [200, { bills: [bill('b-e11', 1, 8500)] }]
-        return [200, { bills: [bill('b-e11', 2, 9200, e11 >= 3 ? { status: 'settled' } : {})] }]
+        const status = ['unpaid', 'processing', 'settled'][Math.min(e11 - 2, 2)]
+        return [200, { bills: [bill('b-e11', 2, 9200, { status })] }]
       }
       return undefined
     })
@@ -259,13 +262,23 @@ test.describe('家庭水电卡', () => {
     await expectCheckout(page, 1, '缴纳家庭电费', '¥92.00')
     expect((await pushedCards(page))[1]).toEqual(payCard('b-e11', 2, 9200, '家庭电费 · 尾号11', '家庭电费'))
 
+    await card.getByRole('button', { name: '下一期' }).click()
+    await card.getByRole('button', { name: '上一期' }).click()
+    const electricity = row(card, 'b-e11')
+    await expect(electricity).toContainText('截止 12-20 · 机构处理中')
+    await expect(electricity).not.toContainText('待缴')
+    await expect(electricity.getByRole('checkbox')).toHaveAttribute('aria-label', `家庭电费 尾号11 ${P} 92 元 机构处理中`)
+    await expect(electricity.getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
+    await electricity.click()
+    await expect(card.getByTestId('bill-pay')).toBeDisabled()
+
     // 机构已销账：更正说明和删除线不再出现
     await card.getByRole('button', { name: '下一期' }).click()
     await card.getByRole('button', { name: '上一期' }).click()
     await expect(row(card, 'b-e11')).toContainText('已销账')
     await expect(card.getByTestId('bill-corrected')).toHaveCount(0)
     await expect(row(card, 'b-e11').locator('s.old')).toHaveCount(0)
-    expect(e11).toBe(3)
+    expect(e11).toBe(4)
     expect(forbidden).toEqual([])
   })
 
@@ -393,8 +406,7 @@ test.describe('家庭水电卡', () => {
     expect(calls.filter((c) => c.path === '/topup-quotes').length).toBe(quotes + 1)
 
     // 重读 D08 发现上一笔充值还在处理：停止，不调 D09，面额不能再选
-    // （topup_pending / topup_unknown 是前端预留的表计状态，当前后端表计只有 active，待到账靠 D09 的 TOPUP_PENDING 识别）
-    meterOverride = { ...METER, status: 'topup_pending', version: 5 }
+    meterOverride = { ...PENDING_METER, version: 4 }
     mode = 'changed'
     quotes = calls.filter((c) => c.path === '/topup-quotes').length
     await sheet.getByRole('radio', { name: '¥30.00' }).click()
@@ -434,8 +446,7 @@ test.describe('家庭水电卡', () => {
   })
 
   test('e 电表受理中：机构受理中、待到账、无充值；刷新到账 → ¥66.00 已到账、实际读数（A12）', async ({ page }) => {
-    // 前端预留状态：当前后端 D08 的 status 只有 active，这条只验前端分支
-    let meter = { ...METER, status: 'topup_pending' }
+    let meter = PENDING_METER
     const { forbidden, card, h11 } = await setup(page, ({ path }) => (path === '/meters/M06' ? [200, meter] : undefined))
     const m = card.getByTestId('meter-row')
     await expect(m).toContainText('¥16.00')
@@ -452,7 +463,7 @@ test.describe('家庭水电卡', () => {
     await expect(m).toContainText('请按原单查询，查询期间不要重复充值。')
     await expect(m.getByRole('button', { name: '充值', exact: true })).toHaveCount(0)
 
-    meter = { ...METER, status: 'active', balance_fen: 6600, read_at: '2026-11-28T10:30:00+08:00', version: 4 }
+    meter = { ...METER, balance_fen: 6600, read_at: '2026-11-28T10:30:00+08:00', version: 4 }
     await m.getByRole('button', { name: '刷新' }).click()
     await expect(m).toContainText('¥66.00')
     await expect(m).toContainText('实际读数 · 采集于 11-28 10:30')

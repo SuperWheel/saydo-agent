@@ -22,11 +22,6 @@ export function addMonth(period, n) {
   const t = y * 12 + (m - 1) + n
   return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`
 }
-// 没有入口账期时用本机当前月的上一个月（账单按月出、次月缴）
-export function defaultPeriod(now = new Date()) {
-  return addMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`, -1)
-}
-
 // masked_label 形如「电费 · 户号 E11」：前半段是账单名，后半段是户号。契约没有单独的名称字段，只拆展示文字。
 export function splitLabel(label = '') {
   const i = label.indexOf(' · ')
