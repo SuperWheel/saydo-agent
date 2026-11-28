@@ -1,5 +1,7 @@
 // REQ-0007 午休点外卖、普通网购、生活订单卡（前端任务 6.1–6.3）。
-// 后端 D01–D05、D21、H06、H12–H14 还没实现，聊天回卡和这些接口都用 page.route 模拟；人脸页、重置数据走真实测试后端。
+// 聊天回卡和场景接口都用 page.route 模拟，字段、状态码和错误码按真实后端（apps/api/app/scenes/chat.py、commerce.py、
+// banking.py、api.py）写：对话回的是带 scene / scene_data 的 clarify 卡。人脸页、重置数据走真实测试后端；
+// 连真实后端的主路径见 req07-live.spec.js。
 import { cards, expect, say, test } from './helpers.js'
 
 const json = (route, body, status = 200) =>
@@ -34,16 +36,29 @@ const confirmCard = (n, extra = {}) => ({
 })
 
 // ---------- 外卖 ----------
-const FOOD_CARD = { type: 'food_scene', area_ref: 'area-1', area_label: '科技园 A 座 ***', budget_fen: 4000, lead_min: 10,
-  deliver_before: T('12:30'), deadline_source: 'user' }
-const CHICKEN = { item_ref: 'f1', store_ref: 's-a', name: '鸡肉饭', store_label: '门店 A', food_fen: 3100, delivery_fen: 500,
-  eta_window: { earliest: T('12:18'), latest: T('12:26') },
-  specs: [{ spec_ref: 'sp-reg', label: '常规', extra_fen: 0 }, { spec_ref: 'sp-big', label: '大份', extra_fen: 300 }, { spec_ref: 'sp-less', label: '少饭', extra_fen: 0 }] }
-const VEG = { item_ref: 'f2', store_ref: 's-b', name: '蔬菜饭', store_label: '门店 B', food_fen: 2800, delivery_fen: 400,
-  eta_window: { earliest: T('12:20'), latest: T('12:29') }, specs: [{ spec_ref: 'sp-reg', label: '常规', extra_fen: 0 }] }
-const NOODLE = { item_ref: 'f3', store_ref: 's-c', name: '面套餐', store_label: '门店 C', food_fen: 2800, delivery_fen: 400,
-  eta_window: { earliest: T('12:28'), latest: T('12:35') }, specs: [] }
+const win = (a, b) => ({ start_at: T(a), end_at: T(b) })
+const meal = (item_ref, store_ref, store_name, name, food_fen, delivery_fen, eta, specs, extra = {}) => ({
+  item_ref, store_ref, store_name, name, specs, food_fen, delivery_fen, total_fen: food_fen + delivery_fen, eta_window: eta,
+  reason: '在预算内且可按时送达', ...extra })
+const CHICKEN = meal('f1', 's-a', '门店 A', '鸡肉饭', 3100, 500, win('12:18', '12:26'), ['standard', 'less_rice'])
+const VEG = meal('f2', 's-b', '门店 B', '蔬菜饭', 2800, 400, win('12:20', '12:29'), ['standard'])
+const late = (m) => ({ ...m, reason: '最晚送达时间超过截止', reasons: [{ code: 'DELIVERY_TOO_LATE', message: '最晚送达时间超过截止' }] })
+const NOODLE = late(meal('f3', 's-c', '门店 C', '面套餐', 2800, 400, win('12:28', '12:35'), ['standard']))
+const menu = (eligible, excluded, deliver_before = T('12:30')) => ({ eligible, excluded, area_ref: 'area-1', budget_fen: 4000, deliver_before })
+// 对话回的 clarify 卡：scene=food，scene_data 是后端按预算和截止查好的首屏候选
+const sceneCard = (scene, question, scene_data, options = []) => ({ type: 'clarify', question, options, scene, scene_data })
+const FOOD_CARD = sceneCard('food', '按含配送费总价和送达时间选餐。', menu([CHICKEN, VEG], [NOODLE]),
+  [CHICKEN, VEG].map((m) => ({ label: m.name, selection: { type: 'scene_pick', ref: m.item_ref } })))
+// 前端预留：卡片不带截止时由场景卡自己读日历或请用户手填。真实后端对话总会带截止（缺了就只回追问），这两条只验前端分支
+const FOOD_CARD_NO_DEADLINE = { type: 'food_scene', area_ref: 'area-1', budget_fen: 4000 }
 const ADDRS = { items: [{ ref: 'addr-1', masked_label: '科技园 A 座 ***', verified: true }, { ref: 'addr-2', masked_label: '滨江花园 *** 栋', verified: true }] }
+// H14：后端按 recipient（food / shop）+ context_ref（餐品或 sku）发许可
+const disclosure = (b) => (b.allow
+  ? { status: 'allowed', grant_ref: `grant-${b.context_ref}`, expires_at: soon(900), recipient: b.recipient, purpose: b.purpose,
+    subject_ref: b.subject_ref, context_ref: b.context_ref, fields: b.fields, module_version: 1 }
+  : { status: 'withheld', recipient: b.recipient, purpose: b.purpose, subject_ref: b.subject_ref, context_ref: b.context_ref })
+const FUNDING = { default_ref: 'debit', sources: [{ source_ref: 'debit', type: 'debit', masked_label: '本人借记卡 · 6411',
+  available_fen: 1000000, eligible: true, reason: '' }] }
 
 // 按 deliver_before 返回不同候选：12:30 → 两份可选、一份超时；更早 → 全部超时
 async function mockFood(page, { d03, hold = {} } = {}) {
@@ -51,21 +66,27 @@ async function mockFood(page, { d03, hold = {} } = {}) {
   await page.route('**/api/scene/food/options', (route) => {
     d02 += 1
     const body = route.request().postDataJSON()
-    if (body.deliver_before < T('12:30')) return json(route, { eligible: [], excluded: [CHICKEN, VEG, NOODLE] })
-    if (d02 > 1 && d03 === 'stock') return json(route, { eligible: [VEG], excluded: [NOODLE] })
-    return json(route, { eligible: [CHICKEN, VEG], excluded: [NOODLE] })
+    if (body.deliver_before < T('12:30')) return json(route, menu([], [late(CHICKEN), late(VEG), NOODLE], body.deliver_before))
+    if (d02 >= 1 && d03 === 'stock') return json(route, menu([VEG], [NOODLE], body.deliver_before))
+    return json(route, menu([CHICKEN, VEG], [NOODLE], body.deliver_before))
   })
   await page.route(/\/api\/scene\/profile-refs\?/, (route) => json(route, ADDRS))
   await page.route('**/api/scene/disclosures', async (route) => {
     await hold.h14
-    const b = route.request().postDataJSON()
-    return json(route, b.allow ? { grant_ref: `grant-${b.recipient}`, expires_at: soon(900) } : { withheld: true })
+    return json(route, disclosure(route.request().postDataJSON()))
   })
-  await page.route('**/api/scene/food/quotes', async (route) => (await hold.d03, d03 === 'stock'
-    ? fail(route, 409, { code: 'stock_changed', recoverable: true })
-    : json(route, { quote_ref: 'q-food-1', version: 1, base_fen: 3100, fees_fen: 500, total_fen: 3600, expires_at: soon(),
-      terms: '', store_ref: 's-a', delivery_window: { earliest: T('12:18'), latest: T('12:26') } })))
-  await page.route('**/api/scene/funding-sources?*', (route) => json(route, { sources: [{ source_ref: 'src-debit', type: 'debit', masked_label: '借记卡 尾号 6411', available_fen: 1000000, eligible: true }], default_ref: 'src-debit' }))
+  await page.route('**/api/scene/food/quotes', async (route) => {
+    await hold.d03
+    const b = route.request().postDataJSON()
+    if (d03 === 'stock') return fail(route, 409, { code: 'OUT_OF_STOCK', message: '所选餐品规格库存不足，请重新选择', recoverable: true, ref: b.item_ref, current_version: 2 })
+    return json(route, { provider_ref: 's-a', store_ref: 's-a', store_name: '门店 A', item_ref: b.item_ref, item_name: '鸡肉饭',
+      spec: b.spec, quantity: b.quantity, base_fen: 3100, fees_fen: 500, total_fen: 3600, delivery_window: win('12:18', '12:26'),
+      stock_version: 1, terms: '开始制作前可取消，退款退回原付款来源。', address_ref: b.address_ref, grant_ref: b.grant_ref,
+      required_grants: [{ recipient: 'food', purpose: 'delivery', subject_ref: b.address_ref, context_ref: b.item_ref, fields: ['address'] }],
+      deliver_before: b.deliver_before, budget_fen: null, quote_ref: 'q-food-1', module: 'food', module_version: 1,
+      operation: 'food.buy', version: 1, expires_at: soon() })
+  })
+  await page.route('**/api/scene/funding-sources?*', (route) => json(route, FUNDING))
   await page.route('**/api/scene/proposals', (route) => json(route, {
     action_id: 'act-1', digest: 'digest1abcdef1234', trace_id: 't-1',
     card: confirmCard(1, { title: '外卖下单', amount: '36.00', amount_capital: '人民币叁拾陆元整', rows: [['收款方', '门店 A']] }),
@@ -84,7 +105,7 @@ test.describe('午休点外卖', () => {
     await expect(card.getByTestId('food-deadline')).toHaveText('12:30')
     await expect(card).toContainText('可以在 12:30 前送到')
     expect(calls('GET', '/api/scene/calendar/events')).toHaveLength(0) // 卡片已带截止，不读日历
-    expect(calls('POST', '/api/scene/food/options')[0]).toEqual({ area_ref: 'area-1', budget_fen: 4000, deliver_before: T('12:30') })
+    expect(calls('POST', '/api/scene/food/options')).toHaveLength(0) // 首屏候选直接用对话卡的 scene_data
 
     const ok = card.getByTestId('food-option')
     await expect(ok).toHaveCount(2)
@@ -110,7 +131,7 @@ test.describe('午休点外卖', () => {
 
     // 展开再看规格，仍然不请求地址和提议
     await ok.nth(0).getByRole('button', { name: /^鸡肉饭/ }).click()
-    await expect(card.getByTestId('food-pick')).toContainText('大份 +¥3')
+    await expect(card.getByTestId('food-pick').getByRole('radio')).toHaveText(['常规', '少饭'])
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
     expect(calls('GET', '/api/scene/profile-refs')).toHaveLength(0)
   })
@@ -120,7 +141,7 @@ test.describe('午休点外卖', () => {
     await mockFood(page)
     await page.route(/\/api\/scene\/calendar\/events\?/, (route) => json(route, {
       items: [{ event_ref: 'ev-1', start_at: T('12:40'), end_at: T('13:30'), version: 1 }] }))
-    await mockChat(page, [{ ...FOOD_CARD, deliver_before: undefined, deadline_source: null }])
+    await mockChat(page, [FOOD_CARD_NO_DEADLINE])
     await say(page, '我中午开会，帮我点个午饭，40 元以内')
     const card = cards(page, 'food-scene-card')
     await expect(card.getByTestId('food-deadline')).toHaveText('12:30')
@@ -149,8 +170,8 @@ test.describe('午休点外卖', () => {
   test('日历未连接：先显示「未填写」，填写 12:30 后才查外卖', async ({ page }) => {
     const calls = recorder(page)
     await mockFood(page)
-    await page.route(/\/api\/scene\/calendar\/events\?/, (route) => fail(route, 409, { code: 'module_disconnected', message: '日历未连接', recoverable: true }))
-    await mockChat(page, [{ ...FOOD_CARD, deliver_before: undefined, deadline_source: null }])
+    await page.route(/\/api\/scene\/calendar\/events\?/, (route) => fail(route, 409, { code: 'MODULE_DISCONNECTED', message: '需关联日历', recoverable: true, ref: 'calendar', current_version: 2 }))
+    await mockChat(page, [FOOD_CARD_NO_DEADLINE])
     await say(page, '帮我点个午饭，40 元以内')
     const card = cards(page, 'food-scene-card')
     await expect(card.getByTestId('food-deadline')).toHaveText('未填写')
@@ -202,7 +223,7 @@ test.describe('午休点外卖', () => {
     h14.open()
     // D03 还没返回：规格、份数不可改
     await expect.poll(() => calls('POST', '/api/scene/food/quotes').length).toBe(1)
-    await expect(pick.getByRole('radio', { name: '大份 +¥3' })).toBeDisabled()
+    await expect(pick.getByRole('radio', { name: '少饭' })).toBeDisabled()
     await expect(pick.getByRole('button', { name: '增加一份' })).toBeDisabled()
     d03.open()
 
@@ -212,9 +233,10 @@ test.describe('午休点外卖', () => {
     await expect(quote).toContainText('¥31')
     await expect(quote).toContainText('¥36')
     await expect(card).toContainText(/报价在 [45]:\d\d 内有效/)
-    expect(calls('POST', '/api/scene/disclosures')[0]).toMatchObject({ recipient: 's-a', subject_ref: 'addr-1', allow: true })
-    expect(calls('POST', '/api/scene/food/quotes')[0]).toEqual({ item_ref: 'f1', spec: 'sp-reg', quantity: 1, address_ref: 'addr-1',
-      grant_ref: 'grant-s-a', deliver_before: T('12:30') })
+    expect(calls('POST', '/api/scene/disclosures')[0]).toEqual({ recipient: 'food', purpose: 'delivery', fields: ['address'],
+      context_ref: 'f1', allow: true, subject_ref: 'addr-1', request_id: expect.any(String) })
+    expect(calls('POST', '/api/scene/food/quotes')[0]).toEqual({ item_ref: 'f1', spec: 'standard', quantity: 1, address_ref: 'addr-1',
+      grant_ref: 'grant-f1', deliver_before: T('12:30') })
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥36 的付款卡，请在下方确认并核身。')
@@ -227,7 +249,7 @@ test.describe('午休点外卖', () => {
     await expect(cards(page, 'confirm-card')).toContainText('¥36.00')
     const p = calls('POST', '/api/scene/proposals')
     expect(p).toHaveLength(1)
-    expect(p[0]).toMatchObject({ operation: 'food.buy', ref: 'q-food-1', ref_version: 1, session_id: null, grant_ref: 'grant-s-a', source_ref: 'src-debit' })
+    expect(p[0]).toMatchObject({ operation: 'food.buy', ref: 'q-food-1', ref_version: 1, session_id: null, grant_ref: 'grant-f1', source_ref: 'debit' })
     expect(p[0].request_id).toBeTruthy()
   })
 
@@ -241,12 +263,12 @@ test.describe('午休点外卖', () => {
     await card.getByRole('button', { name: '核对价格' }).click()
     await page.getByTestId('address-sheet').getByRole('button', { name: '允许分享并核价' }).click()
 
-    await expect(card.getByTestId('change-note')).toHaveText('鸡肉饭刚刚售罄，旧报价已作废，没有扣款。已重新查询，请重新选择。')
+    await expect(card.getByTestId('change-note')).toHaveText('所选餐品规格库存不足，请重新选择') // 后端给了文案就用后端的
     await expect(card.getByTestId('food-pick')).toHaveCount(0)
     await expect(card.getByTestId('food-option')).toHaveCount(1)
     await expect(card.getByTestId('food-option')).toContainText('蔬菜饭')
     await expect(card.getByTestId('food-badge')).toHaveText('可选 1 份')
-    expect(calls('POST', '/api/scene/food/options')).toHaveLength(2)
+    expect(calls('POST', '/api/scene/food/options')).toHaveLength(1) // 首屏用 scene_data，售罄后重新查一次
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
     await expect(cards(page, 'scene-checkout-card')).toHaveCount(0)
   })
@@ -264,7 +286,7 @@ test.describe('午休点外卖', () => {
     await expect(card.getByTestId('withheld-note')).toContainText('你没有同意向 门店 A 分享地址，这份餐不能下单。候选仍可查看。')
     const d = calls('POST', '/api/scene/disclosures')
     expect(d).toHaveLength(1)
-    expect(d[0]).toMatchObject({ recipient: 's-a', allow: false })
+    expect(d[0]).toMatchObject({ recipient: 'food', context_ref: 'f1', allow: false })
     expect(d[0]).not.toHaveProperty('subject_ref')
     expect(JSON.stringify(d[0])).not.toContain('addr-')
     expect(calls('POST', '/api/scene/food/quotes')).toHaveLength(0)
@@ -275,30 +297,34 @@ test.describe('午休点外卖', () => {
 })
 
 // ---------- 网购 ----------
-const SHOP_CARD = { type: 'shop_scene', category: 'sneakers', category_label: '运动鞋', max_fen: 35000, preference: 'walking', preference_label: '日常步行' }
-const sizes = (out = []) => ['39', '40', '41', '42', '43', '44'].map((size) => ({ size, in_stock: !out.includes(size) }))
-const S303 = { sku: 'S303', merchant_ref: 'm-a', merchant_label: '商户 A', name: 'S303 透气健步鞋', price_fen: 26900,
-  attributes: ['透气网面', '软底', '轻量'], sizes: sizes(['41']), lead_days: 2, reason: '更适合日常步行' }
-const S301 = { sku: 'S301', merchant_ref: 'm-b', merchant_label: '商户 B', name: 'S301 轻跑运动鞋', price_fen: 32900,
-  attributes: ['网面', '缓震中底'], sizes: sizes(), lead_days: 2, reason: '适合轻量跑步，也能日常穿' }
+const sizes = (out = []) => ['39', '40', '41', '42', '43', '44'].map((size) => ({ size, available: !out.includes(size),
+  stock: out.includes(size) ? 0 : 6, stock_version: 1 }))
+const S303 = { sku: 'S303', merchant_ref: 'm-a', merchant_name: '商户 A', name: 'S303 透气健步鞋', price_fen: 26900,
+  attributes: { category: 'shoes', description: '透气网面 · 软底 · 轻量' }, sizes: sizes(['41']), lead_days: 2,
+  delivery: '11-30 18:00 前送达 · 京东物流', reason: '更适合日常步行' }
+const S301 = { sku: 'S301', merchant_ref: 'm-b', merchant_name: '商户 B', name: 'S301 轻跑运动鞋', price_fen: 32900,
+  attributes: { category: 'shoes', description: '网面 · 缓震中底' }, sizes: sizes(), lead_days: 2,
+  delivery: '11-30 18:00 前送达 · 京东物流', reason: '适合轻量跑步，也能日常穿' }
+// 对话回的 clarify 卡：scene=shop，scene_data 只有候选 items（后端不回传预算和用途）
+const SHOP_CARD = sceneCard('shop', '选择商品后可以核对尺码、库存和运费。', { items: [S303, S301] },
+  [S303, S301].map((i) => ({ label: i.name, selection: { type: 'scene_pick', ref: i.sku } })))
 
 async function mockShop(page, { d05 } = {}) {
   await page.route(/\/api\/scene\/shop\/items\?/, (route) => json(route, { items: [S303, S301] }))
   await page.route(/\/api\/scene\/profile-refs\?/, (route) => json(route, ADDRS))
-  await page.route('**/api/scene/disclosures', (route) => {
-    const b = route.request().postDataJSON()
-    return json(route, b.allow ? { grant_ref: `grant-${b.recipient}`, expires_at: soon(900) } : { withheld: true })
-  })
+  await page.route('**/api/scene/disclosures', (route) => json(route, disclosure(route.request().postDataJSON())))
   await page.route('**/api/scene/shop/quotes', (route) => {
     const b = route.request().postDataJSON()
-    if (d05 === 'stock') return fail(route, 409, { code: 'stock_changed', recoverable: true })
-    const price = b.sku === 'S303' ? 26900 : 32900
-    return json(route, { quote_ref: `q-shop-${b.sku}`, version: 1, base_fen: price, fees_fen: 0, total_fen: price, expires_at: soon(600),
-      terms: '', sku: b.sku, size: b.size, quantity: b.quantity, shipping_fen: 0, stock_version: 3,
-      delivery_window: { earliest: '2026-11-30T09:00:00+08:00', latest: '2026-12-01T21:00:00+08:00' },
-      return_terms: '签收后 7 天内可申请退货，商品需未穿着。' })
+    if (d05 === 'stock') return fail(route, 409, { code: 'OUT_OF_STOCK', message: '所选尺码库存不足，请重新选择', recoverable: true, ref: b.sku, current_version: 2 })
+    const [price, merchant, name] = b.sku === 'S303' ? [26900, '商户 A', 'S303 透气健步鞋'] : [32900, '商户 B', 'S301 轻跑运动鞋']
+    const terms = '签收后 7 天内可申请退货，商品需未穿着。'
+    return json(route, { provider_ref: 'm-x', merchant_ref: 'm-x', merchant_name: merchant, item_ref: b.sku, item_name: name,
+      sku: b.sku, size: b.size, quantity: b.quantity, base_fen: price, fees_fen: 0, total_fen: price, shipping_fen: 0, stock_version: 3,
+      delivery_window: { start_at: '2026-11-30T09:00:00+08:00', end_at: '2026-12-01T21:00:00+08:00' }, terms, return_terms: terms,
+      address_ref: b.address_ref, grant_ref: b.grant_ref, required_grants: [], quote_ref: `q-shop-${b.sku}`, module: 'shop',
+      module_version: 1, operation: 'shop.buy', version: 1, expires_at: soon(600) })
   })
-  await page.route('**/api/scene/funding-sources?*', (route) => json(route, { sources: [{ source_ref: 'src-debit', type: 'debit', masked_label: '借记卡 尾号 6411', available_fen: 1000000, eligible: true }], default_ref: 'src-debit' }))
+  await page.route('**/api/scene/funding-sources?*', (route) => json(route, FUNDING))
   let n = 0
   await page.route('**/api/scene/proposals', (route) => {
     n += 1
@@ -317,9 +343,9 @@ test.describe('普通网购', () => {
     await mockChat(page, [SHOP_CARD])
     await say(page, '帮我网购一双 350 元以内、适合平时走路的运动鞋')
     const card = cards(page, 'shop-scene-card')
-    await expect(card).toContainText('运动鞋候选 · 2 款')
-    await expect(card.getByTestId('shop-badge')).toHaveText('¥350 以内')
-    expect(calls('GET', '/api/scene/shop/items')[0]).toEqual({ category: 'sneakers', max_fen: '35000', preference: 'walking' })
+    await expect(card).toContainText('鞋服候选 · 2 款')
+    await expect(card.getByTestId('shop-badge')).toHaveText('') // scene_data 不带预算，不显示预算标签
+    expect(calls('GET', '/api/scene/shop/items')).toHaveLength(0) // 候选直接用对话卡的 scene_data
     const opts = card.getByTestId('shop-option')
     await expect(opts.nth(0)).toContainText('S303 透气健步鞋')
     await expect(opts.nth(0)).toContainText('¥269')
@@ -352,15 +378,15 @@ test.describe('普通网购', () => {
     await expect(quote).toContainText('11-30 至 12-01')
     await expect(quote).toContainText('¥269')
     await expect(quote).toContainText('退货条款：签收后 7 天内可申请退货')
-    expect(calls('POST', '/api/scene/shop/quotes')[0]).toEqual({ sku: 'S303', size: '42', quantity: 1, address_ref: 'addr-1', grant_ref: 'grant-m-a' })
+    expect(calls('POST', '/api/scene/shop/quotes')[0]).toEqual({ sku: 'S303', size: '42', quantity: 1, address_ref: 'addr-1', grant_ref: 'grant-S303' })
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥269 的付款卡')
     await cards(page, 'scene-checkout-card').nth(0).getByRole('button', { name: '生成确认卡' }).click()
     await expect(cards(page, 'confirm-card')).toHaveCount(1)
-    expect(calls('POST', '/api/scene/proposals')[0]).toMatchObject({ operation: 'shop.buy', ref: 'q-shop-S303', grant_ref: 'grant-m-a', source_ref: 'src-debit' })
+    expect(calls('POST', '/api/scene/proposals')[0]).toMatchObject({ operation: 'shop.buy', ref: 'q-shop-S303', grant_ref: 'grant-S303', source_ref: 'debit' })
 
-    // 换一款：不重新查目录，尺码清空；商户不同要重新分享地址
+    // 换一款：不重新查目录，尺码清空；后端许可按商品核对，换款要重新分享地址
     await card.getByRole('button', { name: '换一款' }).click()
     await expect(card.getByTestId('shop-option')).toHaveCount(2)
     await card.getByRole('button', { name: /^S301/ }).click()
@@ -371,9 +397,9 @@ test.describe('普通网购', () => {
     await sheet.getByRole('button', { name: '允许分享并核价' }).click()
     await expect(card.getByTestId('shop-quote')).toContainText('S301 轻跑运动鞋 · 42 码 × 1')
     await expect(card.getByTestId('shop-quote')).toContainText('¥329')
-    expect(calls('GET', '/api/scene/shop/items')).toHaveLength(1)
-    expect(calls('POST', '/api/scene/disclosures').map((d) => d.recipient)).toEqual(['m-a', 'm-b'])
-    expect(calls('POST', '/api/scene/shop/quotes')[1]).toMatchObject({ sku: 'S301', size: '42', grant_ref: 'grant-m-b' })
+    expect(calls('GET', '/api/scene/shop/items')).toHaveLength(0)
+    expect(calls('POST', '/api/scene/disclosures').map((d) => [d.recipient, d.context_ref])).toEqual([['shop', 'S303'], ['shop', 'S301']])
+    expect(calls('POST', '/api/scene/shop/quotes')[1]).toMatchObject({ sku: 'S301', size: '42', grant_ref: 'grant-S301' })
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥329 的付款卡')
@@ -383,7 +409,7 @@ test.describe('普通网购', () => {
     await expect(cards(page, 'confirm-card')).toHaveCount(2)
     const p = calls('POST', '/api/scene/proposals')
     expect(p).toHaveLength(2)
-    expect(p[1]).toMatchObject({ operation: 'shop.buy', ref: 'q-shop-S301', grant_ref: 'grant-m-b', source_ref: 'src-debit' })
+    expect(p[1]).toMatchObject({ operation: 'shop.buy', ref: 'q-shop-S301', grant_ref: 'grant-S301', source_ref: 'debit' })
     await expect(cards(page, 'confirm-card').nth(0)).toContainText('你已换成另一款，这张确认卡作废，没有发生资金变动。')
     await expect(cards(page, 'confirm-card').nth(1)).toContainText('¥329.00')
   })
@@ -402,7 +428,7 @@ test.describe('普通网购', () => {
     await expect(card.getByTestId('withheld-note')).toContainText('你没有同意向 商户 A 分享地址，这款商品不能下单。候选仍可查看。')
     const d = calls('POST', '/api/scene/disclosures')
     expect(d).toHaveLength(1)
-    expect(d[0]).toMatchObject({ recipient: 'm-a', allow: false })
+    expect(d[0]).toMatchObject({ recipient: 'shop', context_ref: 'S303', allow: false })
     expect(d[0]).not.toHaveProperty('subject_ref')
     expect(calls('POST', '/api/scene/shop/quotes')).toHaveLength(0)
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
@@ -420,22 +446,34 @@ test.describe('普通网购', () => {
     await card.getByRole('button', { name: '填写收货地址并核价' }).click()
     await page.getByTestId('address-sheet').getByRole('button', { name: '允许分享并核价' }).click()
 
-    await expect(card.getByTestId('change-note')).toHaveText('42 码刚刚售罄，旧报价已作废，没有扣款。请换个尺码或换一款。')
+    await expect(card.getByTestId('change-note')).toHaveText('所选尺码库存不足，请重新选择') // 后端给了文案就用后端的
     await expect(card.getByTestId('shop-pick')).toHaveCount(0)
     await card.getByRole('button', { name: /^S303/ }).click()
     await expect(card.getByTestId('shop-pick').getByRole('radio', { name: '42 码已售罄' })).toBeDisabled()
-    expect(calls('GET', '/api/scene/shop/items')).toHaveLength(1)
+    expect(calls('GET', '/api/scene/shop/items')).toHaveLength(0)
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
   })
 })
 
 // ---------- 生活订单 ----------
-const FOOD_ORDER = { order_id: 'o-food-1', domain: 'food', operation: 'food.buy', bank_state: 'paid', provider_state: 'delivering',
-  amount_fen: 3600, provider_order_ref: 'FD20261128-0001', summary: '鸡肉饭 · 常规 × 1',
-  delivery_window: { earliest: T('12:18'), latest: T('12:26') }, as_of: T('12:16'), stale: false }
-const SHOP_ORDER = { order_id: 'o-shop-1', domain: 'shop', operation: 'shop.buy', bank_state: 'paid', provider_state: 'shipped',
-  amount_fen: 32900, provider_order_ref: 'SO20261128-0002', summary: 'S301 轻跑运动鞋 · 42 码 × 1',
-  delivery_window: { latest: '2026-12-01T21:00:00+08:00' }, as_of: '2026-11-29T10:20:00+08:00', stale: false }
+// H12 的原单（banking.public_order）：送达窗口在 item 里，状态码见 labels.js
+const order = (o) => ({ trip_id: null, parent_order_id: null, source_ref: 'debit', refund_fen: 0, receipt_ref: 'T-1',
+  created_at: T('12:00'), fulfillment_steps: [], ...o })
+const FOOD_ORDER = order({ order_id: 'o-food-1', domain: 'food', operation: 'food.buy', bank_state: 'paid', provider_state: 'delivering',
+  amount_fen: 3600, provider_order_ref: 'food:o-food-1', summary: '鸡肉饭',
+  item: { item_ref: 'f1', item_name: '鸡肉饭', spec: 'standard', quantity: 1, delivery_window: win('12:18', '12:26') },
+  as_of: T('12:16'), stale: false })
+const SHOP_ORDER = order({ order_id: 'o-shop-1', domain: 'shop', operation: 'shop.buy', bank_state: 'paid', provider_state: 'shipped',
+  amount_fen: 32900, provider_order_ref: 'shop:o-shop-1', summary: 'S301 轻跑运动鞋',
+  item: { item_ref: 'S301', item_name: 'S301 轻跑运动鞋', sku: 'S301', size: '42', quantity: 1,
+    delivery_window: { start_at: '2026-12-01T09:00:00+08:00', end_at: '2026-12-01T18:00:00+08:00' } },
+  as_of: '2026-11-29T10:20:00+08:00', stale: false })
+// D21 的售后报价：original_source 是付款来源引用，退款按原单可退余额，没有手续费
+const cancelQuote = (orderObj, extra) => ({ provider_ref: 's-a', item_ref: orderObj.item.item_ref, item_name: orderObj.item.item_name,
+  quantity: 1, terms: '', base_fen: orderObj.amount_fen, fees_fen: 0, total_fen: orderObj.amount_fen, fee_fen: 0,
+  refund_fen: orderObj.amount_fen, cancellable: true, reason: null, original_source: 'debit', original_provider_state: orderObj.provider_state,
+  parent_order_id: orderObj.order_id, required_grants: [], requested_reason: null, module: orderObj.domain, module_version: 1,
+  operation: orderObj.domain === 'food' ? 'food.cancel' : 'shop.return', expires_at: soon(), ...extra })
 
 async function mockProposals(page) {
   await page.route('**/api/scene/proposals', (route) => json(route, { action_id: 'act-9', digest: 'digest9abcdef1234', trace_id: 't-9',
@@ -447,9 +485,9 @@ test.describe('生活订单', () => {
     const calls = recorder(page)
     let cancellable = true
     await page.route('**/api/scene/orders/o-food-1', (route) => json(route, FOOD_ORDER))
-    await page.route('**/api/scene/orders/o-food-1/cancel-quote', (route) => json(route, {
-      quote_ref: 'q-cancel-1', version: 2, base_fen: 3600, fees_fen: 0, total_fen: 3600, expires_at: soon(), terms: '',
-      cancellable, fee_fen: 0, refund_fen: cancellable ? 3600 : 0, original_source: { label: '借记卡 尾号 6411' } }))
+    await page.route('**/api/scene/orders/o-food-1/cancel-quote', (route) => json(route, cancelQuote(FOOD_ORDER, {
+      quote_ref: 'q-cancel-1', version: 2, cancellable, refund_fen: cancellable ? 3600 : 0, base_fen: cancellable ? 3600 : 0,
+      total_fen: cancellable ? 3600 : 0, reason: cancellable ? null : '开始制作后不可取消餐单' })))
     await mockProposals(page)
     await mockChat(page, [{ type: 'life_order', order_id: 'o-food-1', domain: 'food' }])
     await say(page, '查一下午饭订单')
@@ -461,14 +499,14 @@ test.describe('生活订单', () => {
     await expect(card.getByTestId('provider-lane')).toContainText('配送中')
     await expect(card.getByTestId('order-track').locator('[aria-current="step"]')).toHaveText('配送中')
     await expect(card.getByTestId('order-track').locator('.nd.done')).toHaveCount(2)
-    await expect(card).toContainText('FD20261128-0001')
+    await expect(card).toContainText('food:o-food-1')
     await expect(card).toContainText('状态更新于')
 
     await card.getByRole('button', { name: '取消订单' }).click()
     const est = card.getByTestId('order-estimate')
     await expect(est).toContainText('餐厅还没开始制作，可以取消。')
     await expect(est).toContainText('¥36')
-    await expect(est).toContainText('借记卡 尾号 6411')
+    await expect(est).toContainText('原付款账户') // original_source 是来源引用，不当作展示文字
     await card.getByRole('button', { name: '提交取消' }).click()
     await expect(card.getByTestId('estimate-submitted')).toContainText('已生成取消付款卡，请在下方确认。')
     const checkout = cards(page, 'scene-checkout-card')
@@ -497,9 +535,8 @@ test.describe('生活订单', () => {
     const calls = recorder(page)
     let view = SHOP_ORDER
     await page.route('**/api/scene/orders/o-shop-1', (route) => json(route, view))
-    await page.route('**/api/scene/orders/o-shop-1/cancel-quote', (route) => json(route, {
-      quote_ref: 'q-return-1', version: 1, base_fen: 32900, fees_fen: 1000, total_fen: 31900, expires_at: soon(), terms: '',
-      cancellable: true, fee_fen: 1000, refund_fen: 31900, original_source: { label: '借记卡 尾号 6411' } }))
+    await page.route('**/api/scene/orders/o-shop-1/cancel-quote', (route) => json(route, cancelQuote(SHOP_ORDER, {
+      quote_ref: 'q-return-1', version: 1 })))
     await mockProposals(page)
     await mockChat(page, [{ type: 'life_order', order_id: 'o-shop-1', domain: 'shop' }])
     await say(page, '查一下网购订单')
@@ -514,12 +551,12 @@ test.describe('生活订单', () => {
     const est = card.getByTestId('order-estimate')
     await expect(est).toContainText('商品已发货，可以申请退货。')
     await expect(est).toContainText('退货运费')
-    await expect(est).toContainText('¥10')
-    await expect(est).toContainText('¥319')
+    await expect(est.locator('.row', { hasText: '退货运费' })).toContainText('¥0')
+    await expect(est.locator('.row', { hasText: '预计退回' })).toContainText('¥329')
     await card.getByRole('button', { name: '提交退货申请' }).click()
     const checkout = cards(page, 'scene-checkout-card')
     await expect(checkout).toContainText('申请退货')
-    await expect(checkout).toContainText('¥319')
+    await expect(checkout).toContainText('¥329')
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
     await checkout.getByRole('button', { name: '生成确认卡' }).click()
     await expect(cards(page, 'confirm-card')).toHaveCount(1)
@@ -528,34 +565,33 @@ test.describe('生活订单', () => {
     expect(calls('POST', '/api/scene/proposals')[0]).not.toHaveProperty('source_ref')
     expect(calls('GET', '/api/scene/funding-sources')).toHaveLength(0)
 
-    view = { ...SHOP_ORDER, bank_state: 'refunding', provider_state: 'returning', refund_fen: 31900 }
+    view = { ...SHOP_ORDER, bank_state: 'refund_pending', provider_state: 'return_accepted', refund_fen: 32900 }
     await card.getByRole('button', { name: '刷新状态' }).click()
-    await expect(card.getByTestId('bank-lane')).toContainText('退款处理中 ¥319')
-    await expect(card.getByTestId('after-sale')).toHaveText('退货申请已受理，¥319 退款处理中，到账后这里会显示「已退款」。')
+    await expect(card.getByTestId('bank-lane')).toContainText('退款处理中 ¥329')
+    await expect(card.getByTestId('after-sale')).toHaveText('退货申请已受理，¥329 退款处理中，到账后这里会显示「已退款」。')
     await expect(card.getByTestId('order-badge')).toHaveText('退货中')
     await expect(card.getByRole('button', { name: '申请退货' })).toHaveCount(0)
 
-    view = { ...SHOP_ORDER, bank_state: 'refunded', provider_state: 'returned', refund_fen: 31900 }
+    view = { ...SHOP_ORDER, bank_state: 'refunded', provider_state: 'returned', refund_fen: 32900 }
     await card.getByRole('button', { name: '刷新状态' }).click()
-    await expect(card.getByTestId('bank-lane')).toContainText('已退款 ¥319')
+    await expect(card.getByTestId('bank-lane')).toContainText('已退款 ¥329')
     await expect(card.getByTestId('bank-lane')).not.toContainText('处理中')
-    await expect(card.getByTestId('after-sale')).toHaveText('¥319 已退回借记卡 尾号 6411。')
+    await expect(card.getByTestId('after-sale')).toHaveText('¥329 已退回原付款账户。')
     await expect(card.getByRole('button', { name: '申请退货' })).toHaveCount(0)
 
     // 后端没给 refund_fen：只写「已退款」，不拿购买金额 ¥329 顶替
-    view = { ...SHOP_ORDER, bank_state: 'refunded', provider_state: 'returned' }
+    view = { ...SHOP_ORDER, bank_state: 'refunded', provider_state: 'returned', refund_fen: undefined }
     await card.getByRole('button', { name: '刷新状态' }).click()
     await expect(card.getByTestId('bank-lane').locator('.st')).toHaveText('已退款')
-    await expect(card.getByTestId('after-sale')).toHaveText('款项已退回借记卡 尾号 6411。')
+    await expect(card.getByTestId('after-sale')).toHaveText('款项已退回原付款账户。')
     await expect(card.getByTestId('bank-lane')).not.toContainText('¥')
   })
 
   test('取消估算已过期：不推付款卡，提示重新查询', async ({ page }) => {
     const calls = recorder(page)
     await page.route('**/api/scene/orders/o-food-1', (route) => json(route, { ...FOOD_ORDER, provider_state: 'accepted' }))
-    await page.route('**/api/scene/orders/o-food-1/cancel-quote', (route) => json(route, {
-      quote_ref: 'q-cancel-old', version: 1, base_fen: 3600, fees_fen: 0, total_fen: 3600, expires_at: new Date(Date.now() - 60000).toISOString(),
-      terms: '', cancellable: true, fee_fen: 0, refund_fen: 3600, original_source: { label: '借记卡 尾号 6411' } }))
+    await page.route('**/api/scene/orders/o-food-1/cancel-quote', (route) => json(route, cancelQuote(FOOD_ORDER, {
+      quote_ref: 'q-cancel-old', version: 1, expires_at: new Date(Date.now() - 60000).toISOString() })))
     await mockProposals(page)
     await mockChat(page, [{ type: 'life_order', order_id: 'o-food-1', domain: 'food' }])
     await say(page, '查一下午饭订单')
@@ -572,7 +608,7 @@ test.describe('生活订单', () => {
 
   test('状态过时显示说明、不推断成功；订单不存在显示没有找到', async ({ page }) => {
     await page.route('**/api/scene/orders/o-stale', (route) => json(route, { ...FOOD_ORDER, order_id: 'o-stale', stale: true }))
-    await page.route('**/api/scene/orders/o-missing', (route) => fail(route, 404, { code: 'not_found', message: '订单不存在', recoverable: false }))
+    await page.route('**/api/scene/orders/o-missing', (route) => fail(route, 404, { code: 'ORDER_NOT_FOUND', message: '订单不存在', recoverable: false }))
     await mockChat(page, [{ type: 'life_order', order_id: 'o-stale', domain: 'food' }, { type: 'life_order', order_id: 'o-missing', domain: 'food' }])
     await say(page, '查一下午饭订单')
     const [stale, missing] = [cards(page, 'life-order-card').nth(0), cards(page, 'life-order-card').nth(1)]

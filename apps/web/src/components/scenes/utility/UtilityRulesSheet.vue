@@ -41,7 +41,7 @@ async function toggle(rule) {
     else showToast(rule.trigger?.type === 'monthly' ? '已暂停，以后不会再查账' : '已暂停，以后不会再检查电表余额')
   } catch (e) {
     if (isDisconnected(e)) emit('disconnected')
-    else if (e.status === 409 && e.code === 'version_conflict') emit('conflict')
+    else if (e.status === 409 && e.code === 'RULE_VERSION_CHANGED') emit('conflict')
     else showToast(e.message)
   } finally {
     busy.value = ''

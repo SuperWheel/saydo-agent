@@ -1,6 +1,7 @@
 <script setup>
 // 卡片注册表：后端卡片的 type → 前端组件。新场景加卡片：在 cards/ 下新建组件，再在 CARDS 里加一行。
 // 组件统一接收 card；需要回传结果的组件按需发出 outcome（确认 / 验证结果）、modify、select（澄清选项）、say（替用户说一句话）。
+import { computed } from 'vue'
 import AACard from './cards/AACard.vue'
 import AnomalyCard from './cards/AnomalyCard.vue'
 import AuthCard from './cards/AuthCard.vue'
@@ -76,13 +77,34 @@ const CARDS = {
   utility_home: UtilityHomeCard,
 }
 
-defineProps({ card: { type: Object, required: true } })
+// REQ-0007 场景卡：后端对话出的是通用 clarify 卡，带 scene（food / shop / utility）和 scene_data（真实候选），
+// 这里按 scene 换成对应的场景卡，scene_data 摊平成场景卡的初始数据。scene_data 为空（还缺预算、截止或品类）时
+// 仍按普通澄清卡显示后端的追问。商城的 category 后端不回传，从候选的 attributes.category 取。
+const SCENES = {
+  food: (d) => ({ type: 'food_scene', ...d }),
+  shop: (d) => {
+    const category = d.items?.[0]?.attributes?.category
+    return { type: 'shop_scene', ...d, category, category_label: SHOP_CATEGORY_LABELS[category] || '商品' }
+  },
+  utility: (d) => ({ type: 'utility_home', ...d }),
+}
+// 和后端 core_mock/shops.py 的 CATEGORY_LABELS 一致
+const SHOP_CATEGORY_LABELS = { flower: '鲜花', cake: '蛋糕', shoes: '鞋服', digital: '数码', daily: '日用超市',
+  book: '图书', giftcard: '礼品卡', appliance: '家电' }
+
+const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome', 'modify', 'select', 'say'])
+const shown = computed(() => {
+  const c = props.card
+  const toScene = c.type === 'clarify' && SCENES[c.scene]
+  if (!toScene || !c.scene_data || !Object.keys(c.scene_data).length) return c
+  return { ...toScene(c.scene_data), scene: c.scene }
+})
 </script>
 
 <template>
-  <component :is="CARDS[card.type]" v-if="CARDS[card.type]" :card="card"
+  <component :is="CARDS[shown.type]" v-if="CARDS[shown.type]" :card="shown"
              @outcome="emit('outcome', $event)" @modify="emit('modify')" @select="emit('select', $event)"
              @say="emit('say', $event)" />
-  <NoticeCard v-else :card="{ level: 'warning', text: `这张卡片（${card.type}）当前版本还不能显示` }" />
+  <NoticeCard v-else :card="{ level: 'warning', text: `这张卡片（${shown.type}）当前版本还不能显示` }" />
 </template>

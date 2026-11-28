@@ -30,12 +30,12 @@ export function addMin(iso, min) {
   return `${new Date(t + 8 * 3600 * 1000).toISOString().slice(0, 16)}:00+08:00`
 }
 
-// 「12:18–12:26」；跨天（快递）写「11-30 至 12-01」，同一天写「12-01」
+// 「12:18–12:26」；跨天（快递）写「11-30 至 12-01」，同一天写「12-01」。窗口是后端的 {start_at, end_at}
 export function windowLabel(w, { days = false } = {}) {
   if (!w) return ''
   if (typeof w === 'string') return w
-  const a = w.earliest
-  const b = w.latest
+  const a = w.start_at
+  const b = w.end_at
   if (days) {
     if (a && md(a) !== md(b)) return `${md(a)} 至 ${md(b)}`
     return md(b || a)

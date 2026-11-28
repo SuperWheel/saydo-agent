@@ -44,23 +44,25 @@ onUnmounted(() => clearInterval(estTimer))
 const prov = computed(() => providerState(props.card.domain, o.value?.provider_state))
 const bank = computed(() => bankState(o.value?.bank_state))
 // 退款中、已退款只显示 refund_fen；没有就不带金额，不拿购买金额顶替
-const bankFen = computed(() => (['refunding', 'refunded'].includes(o.value?.bank_state) ? o.value.refund_fen : o.value?.amount_fen))
+const bankFen = computed(() => (['refund_pending', 'refunded'].includes(o.value?.bank_state) ? o.value.refund_fen : o.value?.amount_fen))
 const bankText = computed(() => {
   const s = o.value?.bank_state
-  const label = s === 'refunding' ? '退款处理中' : bank.value.label
+  const label = s === 'refund_pending' ? '退款处理中' : bank.value.label
   return s === 'unpaid' || bankFen.value == null ? label : `${label} ${yuan(bankFen.value)}`
 })
 const track = computed(() => TRACKS[props.card.domain] || TRACKS.food)
 const curIdx = computed(() => track.value.indexOf(o.value?.provider_state))
+// 后端 D21 的 original_source 是付款来源引用（如 debit、pot:…），不是展示文字；只有带 label 时才写出来
 const refundTo = computed(() => {
   const s = o.value?.original_source ?? est.value?.original_source ?? lastSource.value
-  return (typeof s === 'string' ? s : s?.label || s?.masked_label) || '原付款账户'
+  return (typeof s === 'object' && (s?.label || s?.masked_label)) || '原付款账户'
 })
 // 售后按钮：已送达的外卖、已取消／已退货、已在退款或已退款的订单不显示
 const canAfterSale = computed(() => {
   const x = o.value
   if (!x || x.bank_state !== 'paid') return false
-  return isFood.value ? !['delivered', 'cancelled'].includes(x.provider_state) : !['returning', 'returned'].includes(x.provider_state)
+  return isFood.value ? !['delivered', 'cancelled'].includes(x.provider_state)
+    : !['cancelled', 'return_accepted', 'returned'].includes(x.provider_state)
 })
 const afterLabel = computed(() => (isFood.value ? '取消订单' : '申请退货'))
 
@@ -130,7 +132,7 @@ function submit() {
       </ol>
       <div v-if="o.stale" class="note yellow" role="status" data-testid="order-stale">
         <span>{{ svc }}服务暂时无法查询，显示的是 {{ stamp(o.as_of) }} 的状态。银行扣款结果不受影响。</span></div>
-      <div v-if="o.bank_state === 'refunding'" class="note yellow" role="status" data-testid="after-sale">
+      <div v-if="o.bank_state === 'refund_pending'" class="note yellow" role="status" data-testid="after-sale">
         <span>{{ isFood ? '取消申请' : '退货申请' }}已受理，{{ bankFen != null ? `${yuan(bankFen)} ` : '' }}退款处理中，到账后这里会显示「已退款」。</span></div>
       <div v-else-if="o.bank_state === 'refunded'" class="note green" role="status" data-testid="after-sale">
         <span>{{ bankFen != null ? `${yuan(bankFen)} ` : '款项' }}已退回{{ refundTo }}。</span></div>
@@ -139,8 +141,8 @@ function submit() {
         <div class="divider" />
         <div v-if="o.provider_order_ref" class="row"><span class="k">{{ svc }}订单号</span><span class="v num">{{ o.provider_order_ref }}</span></div>
         <div v-if="o.summary" class="row"><span class="k">{{ isFood ? '餐品' : '商品' }}</span><span class="v">{{ o.summary }}</span></div>
-        <div v-if="o.delivery_window" class="row"><span class="k">预计送达</span>
-          <span class="v num">{{ windowLabel(o.delivery_window, { days: !isFood }) }}</span></div>
+        <div v-if="o.item?.delivery_window" class="row"><span class="k">预计送达</span>
+          <span class="v num">{{ windowLabel(o.item.delivery_window, { days: !isFood }) }}</span></div>
         <div class="row"><span class="k">金额</span><span class="v num">{{ yuan(o.amount_fen) }}</span></div>
       </template>
 

@@ -1,6 +1,6 @@
 <script setup>
 // 电表充值弹层（REQ-0007 7.2，设计规范 §6.3、§6.4）：D08 的面额 → D09 报价 → 推一张公共付款卡 scene_checkout。
-// 报价只写「预计充值后余额」；同一报价只推一次；报价过期（每秒本地计时，或 D09 返回 quote_changed）时
+// 报价只写「预计充值后余额」；同一报价只推一次；报价过期（每秒本地计时，或 D09 返回 METER_UPDATED / QUOTE_STALE）时
 // 先重读 D08 分流，电表正常且面额还在才按当前余额重新报价。
 // 每次请求带一个令牌：切表、切面额、关弹层都会让旧请求作废，迟到的响应不改界面。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -52,12 +52,13 @@ function tick() {
   if (q && !quoting.value && !pushedNow.value && Date.now() >= Date.parse(q.expires_at)) refresh()
 }
 
-const canTopup = computed(() => props.meter.status === 'normal')
+const canTopup = computed(() => props.meter.status === 'active')
+const PENDING = '上一笔充值还在处理，暂不能再充值。'
 
+// 后端错误码（utility_provider.py _check_topup）。TOPUP_UNAVAILABLE 同时表示表计停用和面额不可选，照后端文案写
 function stopText(e, d) {
-  if (e.code === 'meter_mismatch') return `表号 ${props.meterNo} 和户号 ${props.hhCode} 对不上，充值已停止。请核对户号后重新查询。`
-  if (e.code === 'balance_cap') return `充值 ${yuan(d)} 后余额会超过储值上限 ${yuan(props.meter.max_balance_fen)}，充值已停止。可以选更小的面额。`
-  if (e.code === 'meter_lost') return LOST
+  if (e.code === 'METER_BINDING_MISMATCH') return `表号 ${props.meterNo} 和户号 ${props.hhCode} 对不上，充值已停止。请核对户号后重新查询。`
+  if (e.code === 'METER_BALANCE_LIMIT') return `充值 ${yuan(d)} 后余额会超过储值上限 ${yuan(props.meter.max_balance_fen)}，充值已停止。可以选更小的面额。`
   return e.message
 }
 function setStop(text, tone = 'red') {
@@ -80,7 +81,8 @@ async function requote(meter = props.meter, retried = false) {
   } catch (e) {
     if (!live()) return
     if (isDisconnected(e)) return emit('disconnected')
-    if (e.status === 409 && e.code === 'quote_changed' && !retried) return await refresh()
+    if (e.status === 409 && ['METER_UPDATED', 'QUOTE_STALE'].includes(e.code) && !retried) return await refresh()
+    if (e.code === 'TOPUP_PENDING') return setStop(PENDING, 'yellow')
     setStop(stopText(e, d))
   } finally {
     if (t === token) quoting.value = false
@@ -102,7 +104,7 @@ async function refresh() {
     emit('meter', m)
     if (m.status === 'topup_pending' || m.status === 'topup_unknown') {
       note.value = ''
-      return setStop('上一笔充值还在处理，暂不能再充值。', 'yellow')
+      return setStop(PENDING, 'yellow')
     }
     if (m.status === 'lost') {
       note.value = ''

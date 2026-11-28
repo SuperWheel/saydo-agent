@@ -29,8 +29,9 @@ const pending = reactive({}) // bill_ref → 已推出付款卡、待确认；�
 const selected = ref([])
 
 const issued = computed(() => bills.rows.filter((r) => r.bill.status !== 'not_issued'))
-const autoDebit = (b) => b.auto_debit_state === 'pending' || b.auto_debit_state === 'settled'
-const settledLook = (b) => b.status === 'paid' || autoDebit(b)
+// 码值和后端 utility_provider.py 一致：status unpaid / processing / settled；auto_debit_state none / accepted / failed / cancelled
+const autoDebit = (b) => b.auto_debit_state === 'accepted'
+const settledLook = (b) => b.status === 'settled' || autoDebit(b)
 const selectable = (b) => b.status === 'unpaid' && !autoDebit(b) && !pending[b.bill_ref]
 const isSel = (b) => selected.value.includes(b.bill_ref)
 const chosen = computed(() => bills.rows.filter((r) => isSel(r.bill) && selectable(r.bill)))
@@ -64,9 +65,8 @@ function billAria(r) {
   return `${l.name} ${l.no} ${r.bill.period || period.value} ${spoken(r.bill.due_fen)} ${state}`
 }
 function b2state(b) {
-  if (b.status === 'paid') return '已销账'
-  if (b.auto_debit_state === 'settled') return '代扣已销账'
-  if (b.auto_debit_state === 'pending') return '已有代扣，机构受理中'
+  if (b.status === 'settled') return '已销账'
+  if (b.auto_debit_state === 'accepted') return '已有代扣，机构受理中'
   if (pending[b.bill_ref]) return '待确认'
   return '待缴'
 }
@@ -128,7 +128,7 @@ async function loadMeters() {
 }
 function setMeter(m, data) {
   const was = m.data?.status
-  m.arrived = data.status === 'normal' && (was === 'topup_pending' || was === 'topup_unknown' || m.arrived)
+  m.arrived = data.status === 'active' && (was === 'topup_pending' || was === 'topup_unknown' || m.arrived)
   m.data = data
 }
 async function refreshMeter(m) {
@@ -151,7 +151,7 @@ const lowRuleOf = (m) => rules.list.find((r) => r.trigger?.type === 'low_balance
 const lowBadge = (m) => {
   const r = lowRuleOf(m)
   const th = r?.trigger?.threshold_fen
-  return th != null && m.data.status === 'normal' && m.data.balance_fen < th ? `低于提醒值 ${yuanShort(th)}` : ''
+  return th != null && m.data.status === 'active' && m.data.balance_fen < th ? `低于提醒值 ${yuanShort(th)}` : ''
 }
 
 const topupOpen = ref(false)
@@ -208,7 +208,7 @@ function handle(e) {
   rulesOpen.value = false
   return true
 }
-function onDisconnected() { handle({ status: 409, code: 'module_disconnected' }) }
+function onDisconnected() { handle({ status: 409, code: 'MODULE_DISCONNECTED' }) }
 
 async function loadAll() {
   billsSeq += 1 // 之前在途的账单请求作废
@@ -300,12 +300,11 @@ onMounted(loadAll)
                 <div class="sub">
                   <span>{{ billSub(r.bill) }}</span>
                   <van-tag v-if="r.bill.status === 'not_issued'" type="default">未出账</van-tag>
-                  <van-tag v-else-if="r.bill.status === 'paid'" type="success" plain>已销账</van-tag>
-                  <van-tag v-else-if="r.bill.auto_debit_state === 'settled'" type="success" plain>代扣已销账</van-tag>
-                  <van-tag v-else-if="r.bill.auto_debit_state === 'pending'" type="warning">已有代扣 · 机构受理中</van-tag>
+                  <van-tag v-else-if="r.bill.status === 'settled'" type="success" plain>已销账</van-tag>
+                  <van-tag v-else-if="r.bill.auto_debit_state === 'accepted'" type="warning">已有代扣 · 机构受理中</van-tag>
                   <van-tag v-else-if="pending[r.bill.bill_ref]" type="default">待确认</van-tag>
                 </div>
-                <div v-if="r.bill.auto_debit_state === 'pending' && r.bill.status !== 'paid'" class="cap note">
+                <div v-if="r.bill.auto_debit_state === 'accepted' && r.bill.status !== 'settled'" class="cap note">
                   这笔由机构按原代扣协议扣款，言行不再发起付款。<button type="button" class="link" @click.stop="openOrders">查原单</button>
                 </div>
               </div>
@@ -341,7 +340,7 @@ onMounted(loadAll)
             <template v-else-if="m.data.status === 'topup_unknown'">
               <span>充值 · 银行已扣 · 机构结果待确认</span>
             </template>
-            <template v-else-if="m.data.status === 'normal' && m.arrived">
+            <template v-else-if="m.data.status === 'active' && m.arrived">
               <span>实际读数 · 采集于 {{ mmddhm(m.data.read_at) }}</span><van-tag type="success" plain>已到账</van-tag>
             </template>
             <template v-else>
@@ -356,7 +355,7 @@ onMounted(loadAll)
             <van-button size="small" class="b32" @click="openOrders">查原单</van-button>
             <van-button size="small" class="b32" :loading="m.busy" @click="refreshMeter(m)">刷新</van-button>
           </div>
-          <div v-else-if="m.data.status === 'normal'" class="ops">
+          <div v-else-if="m.data.status === 'active'" class="ops">
             <van-button size="small" type="danger" plain class="b32" @click="openTopup(m)">充值</van-button>
           </div>
         </div>

@@ -4,7 +4,6 @@
 import { computed, inject, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
-import { newRequestId } from './_pending5/scene'
 import AddressSheet from './AddressSheet.vue'
 import { countdown, windowLabel, yuan } from './format'
 
@@ -14,7 +13,9 @@ const scene = inject('scene', null)
 const c = props.card
 
 const phase = ref('loading') // loading / list / empty / error / disconnected / checkout
-const items = ref([])
+// 对话出卡时 scene_data 已带候选（后端已按品类、预算、用途查过 D04），直接用
+const initial = Array.isArray(c.items)
+const items = ref(c.items || [])
 const changeNote = ref('')
 const openSku = ref('')
 const size = ref('')
@@ -26,20 +27,20 @@ const checkout = ref(null) // {fen, name}
 const soldOut = reactive(new Set()) // 核价时才发现售罄的「sku:尺码」
 const left = ref(0)
 let timer
-const grants = new Map() // 商户 → {grant_ref, address_ref, expires_at}
+const grants = new Map() // 商品 sku → {grant_ref, address_ref, expires_at}；后端许可按商品（context_ref）核对
 const quoteSel = ref(null) // 提交 D05 时的选择快照：报价行和付款卡只读它，不读当前控件
 let alive = true // 卸载后迟到的 D05 结果不再写状态
 let quoteSeq = 0 // 收起、换款后迟到的 D05 结果丢弃
-const contextRef = `shop-scene:${newRequestId()}`
 const sheetShow = ref(false)
 let afterGrant = null
 
 const opened = computed(() => items.value.find((i) => i.sku === openSku.value) || null)
 const focus = computed(() => !!opened.value && (!!quote.value || withheld.value))
 const expired = computed(() => !!quote.value && left.value <= 0)
-const merchantOf = (it) => it?.merchant_label || quote.value?.merchant_label || it?.merchant_ref || '商户'
-const isSoldOut = (it, s) => !s.in_stock || soldOut.has(`${it.sku}:${s.size}`)
-const badge = computed(() => (phase.value === 'checkout' ? `已选 ${checkout.value?.name || ''}` : `${yuan(c.max_fen)} 以内`))
+const merchantOf = (it) => it?.merchant_name || quote.value?.merchant_name || it?.merchant_ref || '商户'
+const isSoldOut = (it, s) => !s.available || soldOut.has(`${it.sku}:${s.size}`)
+// 后端 scene_data 不回传预算（max_fen），没有时不显示预算标签
+const badge = computed(() => (phase.value === 'checkout' ? `已选 ${checkout.value?.name || ''}` : (c.max_fen != null ? `${yuan(c.max_fen)} 以内` : '')))
 const title = computed(() => `${c.category_label}候选${phase.value === 'list' || phase.value === 'checkout' ? ` · ${items.value.length} 款` : ''}`)
 
 async function loadItems() {
@@ -49,10 +50,13 @@ async function loadItems() {
     items.value = r.items || []
     phase.value = items.value.length ? 'list' : 'empty'
   } catch (e) {
-    phase.value = e.code === 'module_disconnected' ? 'disconnected' : 'error'
+    phase.value = e.code === 'MODULE_DISCONNECTED' ? 'disconnected' : 'error'
   }
 }
-onMounted(loadItems)
+onMounted(() => {
+  if (initial) phase.value = items.value.length ? 'list' : 'empty'
+  else loadItems()
+})
 onUnmounted(() => { alive = false; clearInterval(timer) })
 function openMcp() { scene?.openMcp?.('shop', { onReturn: loadItems }) }
 
@@ -82,22 +86,22 @@ function validGrant(recipient) {
 function checkPrice() {
   const it = opened.value
   if (!it || !size.value || busy.value) return
-  const g = validGrant(it.merchant_ref)
+  const g = validGrant(it.sku)
   if (g) { doQuote(g); return }
   afterGrant = (res) => {
     if (!alive || openSku.value !== it.sku) return
     if (res.withheld) { withheld.value = true; return }
     const grant = { grant_ref: res.grant_ref, address_ref: res.subject_ref, expires_at: res.expires_at }
-    grants.set(it.merchant_ref, grant)
+    grants.set(it.sku, grant)
     doQuote(grant)
   }
   sheetShow.value = true
 }
+// H14 只收 recipient=shop、purpose=delivery、fields=[address]；context_ref 是 sku，D05 按它核对许可
 const addrCard = computed(() => ({
-  recipient: opened.value?.merchant_ref, recipient_label: merchantOf(opened.value), purpose: 'shop.delivery',
-  purpose_label: '只用于这一单的配送', kind: 'address', context_ref: contextRef, validity_label: '只用于本单配送',
-  fields: [{ key: 'address', label: '精确地址', required: true, hint: '所选地址的门牌号' },
-    { key: 'phone', label: '收件人手机号', required: true, hint: '所选地址登记的号码（脱敏）' }],
+  recipient: 'shop', recipient_label: merchantOf(opened.value), purpose: 'delivery',
+  purpose_label: '只用于这一单的配送', kind: 'address', context_ref: opened.value?.sku, validity_label: '只用于本单配送',
+  fields: [{ key: 'address', label: '精确地址', required: true, hint: '所选地址的门牌号' }],
 }))
 function onGrant(res) { const fn = afterGrant; afterGrant = null; fn?.(res) }
 
@@ -117,14 +121,15 @@ async function doQuote(grant) {
     timer = setInterval(tick, 1000)
   } catch (e) {
     if (!alive || seq !== quoteSeq) return
-    if (e.code === 'stock_changed') {
+    // 后端错误码（大写）：核价时尺码库存不足是 OUT_OF_STOCK，尺码下架是 SIZE_UNAVAILABLE
+    if (['STOCK_CHANGED', 'OUT_OF_STOCK', 'SIZE_UNAVAILABLE'].includes(e.code)) {
       soldOut.add(`${sel.sku}:${sz}`)
       changeNote.value = (!e.fallback && e.message) || `${sz} 码刚刚售罄，旧报价已作废，没有扣款。请换个尺码或换一款。`
       collapse()
-    } else if (e.code === 'quote_changed' || e.code === 'version_conflict') {
+    } else if (['QUOTE_CHANGED', 'QUOTE_STALE', 'ITEM_UNAVAILABLE'].includes(e.code)) {
       changeNote.value = (!e.fallback && e.message) || '报价已变化，旧报价已作废，没有扣款。请重新核价或换一款。'
       collapse()
-    } else if (e.code === 'module_disconnected') {
+    } else if (e.code === 'MODULE_DISCONNECTED') {
       collapse()
       phase.value = 'disconnected'
     } else {
@@ -138,7 +143,7 @@ function tick() {
   left.value = quote.value ? Math.max(0, Math.round((Date.parse(quote.value.expires_at) - Date.now()) / 1000)) : 0
   if (quote.value && left.value <= 0) clearInterval(timer)
 }
-function requote() { const g = validGrant(opened.value?.merchant_ref); if (g) doQuote(g); else checkPrice() }
+function requote() { const g = validGrant(opened.value?.sku); if (g) doQuote(g); else checkPrice() }
 
 const goodsLabel = computed(() => (quote.value && quoteSel.value
   ? `${quoteSel.value.name} · ${quoteSel.value.size} 码 × ${quoteSel.value.qty}` : ''))
@@ -178,7 +183,7 @@ function swap() {
     <template v-else>
       <div v-if="!focus" class="box">
         <div class="row"><span class="k">品类 <b class="v-in">{{ c.category_label }}</b></span>
-          <span class="v"><span class="k">用途</span> {{ c.preference_label }}</span></div>
+          <span v-if="c.preference_label" class="v"><span class="k">用途</span> {{ c.preference_label }}</span></div>
       </div>
       <div v-if="changeNote && !focus" class="note yellow" role="status" data-testid="change-note"><span>{{ changeNote }}</span></div>
 
@@ -192,7 +197,7 @@ function swap() {
         <button v-if="scene?.openMcp" type="button" class="lnk" @click="openMcp">去设置查看</button>
       </div>
       <div v-else-if="phase === 'empty'" class="state" data-testid="shop-empty">
-        {{ c.max_fen / 100 }} 元以内没有找到适合{{ c.preference_label }}的{{ c.category_label }}。</div>
+        {{ c.max_fen != null ? `${c.max_fen / 100} 元以内` : '' }}没有找到适合{{ c.preference_label }}的{{ c.category_label }}。</div>
 
       <template v-else>
         <div class="gap" />
@@ -204,7 +209,7 @@ function swap() {
               <div v-if="focus" class="l2"><span>{{ quoteSel?.size }} 码 × {{ quoteSel?.qty }}</span></div>
               <template v-else>
                 <div class="l2"><span v-if="i === 0" class="pill">推荐</span><span>{{ it.reason }}</span></div>
-                <div v-if="it.attributes?.length" class="l3">{{ it.attributes.join(' · ') }}</div>
+                <div v-if="it.attributes?.description" class="l3">{{ it.attributes.description }}</div>
                 <div class="l3">预计 {{ it.lead_days }} 天送达 · 运费以核价为准</div>
               </template>
             </button>

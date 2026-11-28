@@ -4,10 +4,10 @@
 import { computed, inject, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
-import { newRequestId } from './_pending5/scene'
 import AddressSheet from './AddressSheet.vue'
 import ConstraintSheet from './ConstraintSheet.vue'
 import { addMin, countdown, dateOf, hm, isoAt, todayCn, toMin, windowLabel, yuan } from './format'
+import { specLabel as specName } from './labels'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome'])
@@ -22,7 +22,9 @@ const source = ref(c.deadline_source || (c.meeting_at && !c.deliver_before ? 'ca
 
 // init / need_deadline / loading / list / empty / error / disconnected / checkout
 const phase = ref('init')
-const options = ref({ eligible: [], excluded: [] })
+// 对话出卡时 scene_data 已带首屏候选（后端按同样条件查过 D02），直接用，不再请求一次
+const initial = Array.isArray(c.eligible) && !!c.deliver_before
+const options = ref({ eligible: c.eligible || [], excluded: c.excluded || [] })
 const changeNote = ref('') // 回到候选时的黄色说明
 const openRef = ref('')
 const spec = ref('')
@@ -33,12 +35,11 @@ const withheld = ref(false)
 const checkoutFen = ref(0)
 const left = ref(0)
 let timer
-const grants = new Map() // 接收方（门店）→ {grant_ref, address_ref, expires_at}，只在这张卡里复用
+const grants = new Map() // 餐品 item_ref → {grant_ref, address_ref, expires_at}；后端许可按餐品（context_ref）核对，只在这张卡里复用
 const quoteSel = ref(null) // 提交 D03 时的选择快照：报价行和付款卡只读它，不读当前控件
 let alive = true // 卸载后迟到的结果不再写状态
 let optSeq = 0 // D02 只应用最新一次请求
 let quoteSeq = 0 // 收起、换项后迟到的 D03 结果丢弃
-const contextRef = `food-scene:${newRequestId()}`
 
 const sheet = reactive({ addr: false, cons: false })
 let afterGrant = null
@@ -50,7 +51,7 @@ const sourceNote = computed(() => {
   return '收餐截止是你填写的时间。'
 })
 const totalOf = (it) => (it.food_fen || 0) + (it.delivery_fen || 0)
-const latestOf = (it) => it.eta_window?.latest
+const latestOf = (it) => it.eta_window?.end_at
 
 // 推荐标签：优先用后端 highlight；没有时最早送达的标「较早送达」，含费价最低的标「价格较低」，同一项只给一个
 const tags = computed(() => {
@@ -69,7 +70,7 @@ const tags = computed(() => {
 })
 const opened = computed(() => options.value.eligible.find((i) => i.item_ref === openRef.value) || null)
 const focus = computed(() => !!opened.value && (!!quote.value || withheld.value))
-const specLabel = computed(() => opened.value?.specs?.find((s) => s.spec_ref === spec.value)?.label || '')
+const specLabel = computed(() => (opened.value?.specs?.includes(spec.value) ? specName(spec.value) : ''))
 const expired = computed(() => !!quote.value && left.value <= 0)
 const badge = computed(() => {
   if (phase.value === 'need_deadline') return '待填截止'
@@ -112,11 +113,12 @@ async function loadOptions() {
     phase.value = options.value.eligible.length ? 'list' : 'empty'
   } catch (e) {
     if (!alive || seq !== optSeq) return
-    phase.value = e.code === 'module_disconnected' ? 'disconnected' : 'error'
+    phase.value = e.code === 'MODULE_DISCONNECTED' ? 'disconnected' : 'error'
   }
 }
 
 onMounted(async () => {
+  if (initial) { phase.value = options.value.eligible.length ? 'list' : 'empty'; return }
   if (!deadline.value) await deriveDeadline()
   if (!alive) return
   if (deadline.value) loadOptions()
@@ -160,7 +162,7 @@ function toggle(it) {
   if (openRef.value === it.item_ref) { collapse(); return }
   collapse()
   openRef.value = it.item_ref
-  spec.value = it.specs?.[0]?.spec_ref || ''
+  spec.value = it.specs?.[0] || ''
   qty.value = 1
 }
 
@@ -173,34 +175,42 @@ function validGrant(recipient) {
 function checkPrice() {
   const it = opened.value
   if (!it || busy.value) return
-  const g = validGrant(it.store_ref)
+  const g = validGrant(it.item_ref)
   if (g) { doQuote(g); return }
   afterGrant = (res) => {
     if (!alive || openRef.value !== it.item_ref) return
     if (res.withheld) { withheld.value = true; return }
     const grant = { grant_ref: res.grant_ref, address_ref: res.subject_ref, expires_at: res.expires_at }
-    grants.set(it.store_ref, grant)
+    grants.set(it.item_ref, grant)
     doQuote(grant)
   }
   sheet.addr = true
 }
+// H14 只收 recipient=food、purpose=delivery、fields=[address]；context_ref 是餐品，D03 按它核对许可
 const addrCard = computed(() => ({
-  recipient: opened.value?.store_ref, recipient_label: opened.value?.store_label || '门店', purpose: 'food.delivery',
-  purpose_label: '只用于这一单的配送', kind: 'address', context_ref: contextRef, validity_label: '只用于本单配送',
-  fields: [{ key: 'address', label: '精确地址', required: true, hint: '所选地址的门牌号' },
-    { key: 'phone', label: '收件人手机号', required: true, hint: '所选地址登记的号码（脱敏）' }],
+  recipient: 'food', recipient_label: opened.value?.store_name || '门店', purpose: 'delivery',
+  purpose_label: '只用于这一单的配送', kind: 'address', context_ref: opened.value?.item_ref, validity_label: '只用于本单配送',
+  fields: [{ key: 'address', label: '精确地址', required: true, hint: '所选地址的门牌号' }],
 }))
 function onGrant(res) { const fn = afterGrant; afterGrant = null; fn?.(res) }
 
+// 后端错误码（大写）：核价时库存不足、超时、超预算、下架都回到候选重新查询
+const soldOut = (n) => `${n}刚刚售罄，旧报价已作废，没有扣款。已重新查询，请重新选择。`
+const changed = (n) => `${n}的价格或送达时间有变化，旧报价已作废，没有扣款。已重新查询，请重新选择。`
 const TEMPLATES = {
-  stock_changed: (n) => `${n}刚刚售罄，旧报价已作废，没有扣款。已重新查询，请重新选择。`,
-  quote_changed: (n) => `${n}的价格或送达时间有变化，旧报价已作废，没有扣款。已重新查询，请重新选择。`,
-  version_conflict: () => '报价已过期，没有扣款。请重新核对价格。',
+  STOCK_CHANGED: soldOut,
+  OUT_OF_STOCK: soldOut,
+  QUOTE_CHANGED: changed,
+  DELIVERY_TOO_LATE: changed,
+  OVER_BUDGET: changed,
+  ITEM_UNAVAILABLE: changed,
+  SPEC_UNAVAILABLE: changed,
+  QUOTE_STALE: () => '报价已过期，没有扣款。请重新核对价格。',
 }
 async function doQuote(grant) {
   const it = opened.value
   const seq = ++quoteSeq
-  const sel = { item_ref: it.item_ref, name: it.name, store_label: it.store_label, spec: spec.value, specLabel: specLabel.value,
+  const sel = { item_ref: it.item_ref, name: it.name, store_label: it.store_name, spec: spec.value, specLabel: specLabel.value,
     qty: qty.value, deadline: deadline.value, grant_ref: grant.grant_ref }
   busy.value = true
   try {
@@ -218,7 +228,7 @@ async function doQuote(grant) {
       changeNote.value = (!e.fallback && e.message) || TEMPLATES[e.code](sel.name)
       collapse()
       loadOptions()
-    } else if (e.code === 'module_disconnected') {
+    } else if (e.code === 'MODULE_DISCONNECTED') {
       collapse()
       phase.value = 'disconnected'
     } else {
@@ -232,14 +242,14 @@ function tick() {
   left.value = quote.value ? Math.max(0, Math.round((Date.parse(quote.value.expires_at) - Date.now()) / 1000)) : 0
   if (quote.value && left.value <= 0) clearInterval(timer)
 }
-function requote() { const g = validGrant(opened.value?.store_ref); if (g) doQuote(g); else checkPrice() }
+function requote() { const g = validGrant(opened.value?.item_ref); if (g) doQuote(g); else checkPrice() }
 
 const quoteRows = computed(() => {
   const q = quote.value
   const sel = quoteSel.value
   if (!q || !sel) return []
   const w = q.delivery_window
-  const late = w?.latest && toMin(w.latest) > toMin(sel.deadline)
+  const late = w?.end_at && toMin(w.end_at) > toMin(sel.deadline)
   return [
     ['餐品', `${sel.name}${sel.specLabel ? ` · ${sel.specLabel}` : ''} × ${sel.qty}`],
     ['门店', sel.store_label],
@@ -318,15 +328,14 @@ function restart() {
               <div class="top"><span><i class="rank">{{ i + 1 }}</i>{{ it.name }}</span><span class="price">{{ yuan(totalOf(it)) }}</span></div>
               <div class="l2"><span v-if="tags[it.item_ref]" class="pill">{{ tags[it.item_ref] }}</span>
                 <span v-if="latestOf(it)">最晚 {{ hm(latestOf(it)) }} 送达</span></div>
-              <div v-if="!focus" class="l3">{{ it.store_label }} · 含配送费 {{ yuan(it.delivery_fen) }}</div>
+              <div v-if="!focus" class="l3">{{ it.store_name }} · 含配送费 {{ yuan(it.delivery_fen) }}</div>
             </button>
             <div v-if="it.item_ref === openRef && !focus" class="pick" data-testid="food-pick">
               <template v-if="it.specs?.length">
                 <div class="pick-k">规格</div>
                 <div class="chips" role="radiogroup" aria-label="规格">
-                  <button v-for="s in it.specs" :key="s.spec_ref" type="button" class="chip" :class="{ on: spec === s.spec_ref }"
-                          role="radio" :aria-checked="spec === s.spec_ref" :disabled="busy" @click="spec = s.spec_ref">
-                    {{ s.label }}{{ s.extra_fen ? ` +${yuan(s.extra_fen)}` : '' }}</button>
+                  <button v-for="s in it.specs" :key="s" type="button" class="chip" :class="{ on: spec === s }"
+                          role="radio" :aria-checked="spec === s" :disabled="busy" @click="spec = s">{{ specName(s) }}</button>
                 </div>
               </template>
               <div class="step">
@@ -344,7 +353,7 @@ function restart() {
 
         <template v-if="focus && withheld">
           <div class="note plain" role="status" data-testid="withheld-note">
-            <span>你没有同意向 {{ opened.store_label }} 分享地址，这份餐不能下单。候选仍可查看。</span>
+            <span>你没有同意向 {{ opened.store_name }} 分享地址，这份餐不能下单。候选仍可查看。</span>
             <button type="button" class="lnk" @click="restart">重新选择</button>
           </div>
         </template>
@@ -373,7 +382,7 @@ function restart() {
             <div class="top"><span><i class="rank">{{ options.eligible.length + j + 1 }}</i>{{ it.name }}</span>
               <span class="price">{{ yuan(totalOf(it)) }}</span></div>
             <div class="l2"><span class="why">{{ lateReason(it) }}</span></div>
-            <div class="l3">{{ it.store_label }} · 含配送费 {{ yuan(it.delivery_fen) }}</div>
+            <div class="l3">{{ it.store_name }} · 含配送费 {{ yuan(it.delivery_fen) }}</div>
           </button>
         </template>
 

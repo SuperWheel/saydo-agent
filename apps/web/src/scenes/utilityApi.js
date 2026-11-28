@@ -42,7 +42,8 @@ export const utilityApi = {
   updateRule: (ruleId, body) => request('PATCH', `${BASE}/rules/${enc(ruleId)}`, body), // D12 {expected_version, trigger?, state?}
 }
 
-export const isDisconnected = (e) => e?.status === 409 && e?.code === 'module_disconnected'
+// 后端错误码是大写（scenes/common.py require_module）
+export const isDisconnected = (e) => e?.status === 409 && e?.code === 'MODULE_DISCONNECTED'
 
 // 一次明确操作的幂等键：点击时生成一次，失败重试复用
 export function newRequestId() {
@@ -50,11 +51,10 @@ export function newRequestId() {
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-// 机构侧状态（订单弹层用）。5 号公共层合并时搬进 sceneLabels.js 的 PROVIDER_STATES.utility；码值待后端确认
+// 机构侧状态（订单弹层用）。5 号公共层合并时搬进 sceneLabels.js 的 PROVIDER_STATES.utility；
+// 码值和后端 scenes/utility_provider.py 的 _receipt 一致：pending → settled（缴费）/ credited（充值）
 export const UTILITY_PROVIDER_STATES = {
-  accepted: { label: '机构受理中', tone: 'yellow', pending: true },
+  pending: { label: '机构受理中', tone: 'yellow', pending: true },
   settled: { label: '已销账', tone: 'green' },
   credited: { label: '已到账', tone: 'green' },
-  auto_debit_pending: { label: '代扣受理中', tone: 'yellow', pending: true },
-  rejected: { label: '机构已退回', tone: 'neutral' },
 }
