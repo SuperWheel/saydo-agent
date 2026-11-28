@@ -2,18 +2,21 @@
 
 from datetime import datetime, time, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from .clock import now
 from .core_mock import shops
 from .models import Account, Card, Contact, PaymentConsent, PaymentMandate, PendingAction
 from .money import fmt_yuan
+from .policy import Risk, evaluate
 
 AGREEMENT_VERSION = "2026.11"
 INTIMACY_OPTIONS = ("父母", "伴侣", "子女", "兄弟姐妹", "密友")
 CAPS = {"single_max_fen": 200_000, "daily_max_fen": 500_000}
 VALIDITY_OPTIONS = (30, 90, 180, 365)
 DEFAULTS = {"single_max_fen": 50_000, "daily_max_fen": 200_000, "valid_days": 365}
+_UNCONFIRMED = ("pending", "awaiting_auth")
+_UNSETTLED = ("executing", "unknown")
 
 
 def consent(db, user_id: int) -> PaymentConsent:
@@ -44,32 +47,61 @@ def payable(db, card: Card | None, user_id: int) -> bool:
                 and account.user_id == user_id and account.kind == "debit" and account.status == "active")
 
 
-def used_today(db, user_id: int, exclude: PendingAction | None = None) -> int:
-    start = datetime.combine(now().date(), time.min)
-    rows = db.scalars(select(PendingAction).where(
-        PendingAction.user_id == user_id,
-        PendingAction.status.in_(("pending", "awaiting_auth", "executing", "succeeded", "unknown")),
+def known_family_payee(contact: Contact | None, user_id: int) -> bool:
+    return bool(contact and contact.user_id == user_id and contact.status == "active"
+                and contact.intimacy in INTIMACY_OPTIONS and contact.intimacy_verified_at is not None
+                and contact.first_transfer_at is not None)
+
+
+def _outflows(db, user_id: int, since: datetime, at: datetime, exclude: PendingAction | None):
+    """已入账按入账时点计，未结清的有效预占跨零点仍占额度。"""
+    from .tools import REGISTRY
+
+    tools = [spec.name for spec in REGISTRY.values() if spec.moves_money]
+    query = select(PendingAction).where(PendingAction.user_id == user_id, PendingAction.tool.in_(tools), or_(
+        and_(PendingAction.status.in_(_UNCONFIRMED), PendingAction.expires_at > at),
+        PendingAction.status.in_(_UNSETTLED),
+        and_(PendingAction.status == "succeeded", PendingAction.updated_at >= since),
     ))
-    total = 0
-    for action in rows:
-        if not action.args.get("nopwd") or (exclude and action.id == exclude.id):
-            continue
-        if action.status in ("pending", "awaiting_auth") and action.expires_at < now():
-            continue
-        at = (datetime.fromisoformat((action.result or {}).get("payment_executed_at", action.created_at.isoformat()))
-              if action.status == "succeeded" else now())
-        if at and start <= at < start + timedelta(days=1):
-            total += action.args.get("amount_fen", 0)
-    return total
+    if exclude is not None:
+        query = query.where(PendingAction.id != exclude.id)
+    for action in db.scalars(query):
+        if action.status == "succeeded":
+            executed_at = (action.result or {}).get("payment_executed_at")
+            counted_at = datetime.fromisoformat(executed_at) if executed_at else action.updated_at
+        else:
+            counted_at = at
+        yield action, counted_at
+
+
+def transfer_outflows(db, user_id: int, window_s: int, exclude: PendingAction | None) -> tuple[int, int]:
+    at = now()
+    start = datetime.combine(at.date(), time.min)
+    since = at - timedelta(seconds=window_s)
+    daily = rolling = 0
+    for action, counted_at in _outflows(db, user_id, min(start, since), at, exclude):
+        amount = action.args["amount_fen"]
+        if start <= counted_at <= at:
+            daily += amount
+        if since < counted_at <= at:
+            rolling += amount
+    return daily, rolling
+
+
+def used_today(db, user_id: int, exclude: PendingAction | None = None) -> int:
+    at = now()
+    start = datetime.combine(at.date(), time.min)
+    return sum(action.args["amount_fen"] for action, counted_at in _outflows(db, user_id, start, at, exclude)
+               if action.args.get("nopwd") and start <= counted_at <= at)
 
 
 def nopwd_facts(db, user_id: int, target, source_account_id: int, amount_fen: int,
-                *, exclude: PendingAction | None = None) -> tuple[dict, dict | None]:
+                *, source_card_id: int | None = None,
+                exclude: PendingAction | None = None) -> tuple[dict, dict | None]:
     mandate = active_mandate(db, user_id)
     if not mandate or not agreement_valid(db, user_id):
         return {}, None
-    eligible = (isinstance(target, Contact) and target.user_id == user_id and target.status == "active"
-                and target.intimacy in INTIMACY_OPTIONS and target.intimacy_verified_at is not None)
+    eligible = isinstance(target, Contact) and known_family_payee(target, user_id)
     eligible = eligible or (isinstance(target, shops.Shop) and target == shops.SHOPS.get(target.id)
                             and target.whitelisted)
     if not eligible:
@@ -77,7 +109,8 @@ def nopwd_facts(db, user_id: int, target, source_account_id: int, amount_fen: in
     card = db.get(Card, mandate.card_id)
     used = used_today(db, user_id, exclude)
     reasons = []
-    if not payable(db, card, user_id) or card.account_id != source_account_id:
+    if (not payable(db, card, user_id) or card.account_id != source_account_id
+            or (source_card_id is not None and card.id != source_card_id)):
         reasons.append("非默认授权卡或付款卡不可用")
     if amount_fen > mandate.single_max_fen:
         reasons.append("超过单笔免密额度")
@@ -91,9 +124,9 @@ def nopwd_facts(db, user_id: int, target, source_account_id: int, amount_fen: in
     }
 
 
-def apply_nopwd(db, args: dict, env, ctx, target) -> None:
+def apply_nopwd(db, args: dict, env, ctx, target, *, source_card_id: int | None = None) -> None:
     facts, display = nopwd_facts(db, env.user_id, target, args["from_account_id"], args["amount_fen"],
-                                exclude=env.exclude)
+                                source_card_id=source_card_id, exclude=env.exclude)
     ctx.facts |= facts
     if env.exclude is not None and not args.get("nopwd"):
         ctx.facts.pop("nopwd_ok", None)
@@ -104,6 +137,12 @@ def apply_nopwd(db, args: dict, env, ctx, target) -> None:
         ctx.block_reason = "免密授权、亲密关系或可用额度已变化"
     elif facts.get("nopwd_ok"):
         if env.exclude is None:
+            if isinstance(target, Contact):
+                # 若仍是红级或已拦截，亲情授权既不绑定这笔交易，也不占用授权额度。
+                decision = evaluate(ctx)
+                if decision.block or decision.level == Risk.RED:
+                    ctx.facts.pop("nopwd_ok")
+                    return
             args["nopwd"] = binding
         ctx.facts["nopwd_display"] = display
 
@@ -111,7 +150,8 @@ def apply_nopwd(db, args: dict, env, ctx, target) -> None:
 def scope(db, user_id: int) -> dict:
     contacts = db.scalars(select(Contact).where(Contact.user_id == user_id, Contact.status == "active",
                                                Contact.intimacy.in_(INTIMACY_OPTIONS),
-                                               Contact.intimacy_verified_at.is_not(None)))
+                                               Contact.intimacy_verified_at.is_not(None),
+                                               Contact.first_transfer_at.is_not(None)))
     return {"contacts": [{"id": row.id, "label": f"{row.relation or row.intimacy} · {row.masked_name}",
                            "intimacy": row.intimacy} for row in contacts],
             "merchants": list(dict.fromkeys(shop.name for shop in shops.SHOPS.values() if shop.whitelisted))}
@@ -149,7 +189,7 @@ def mandate_card(db, user_id: int, mode: str = "form") -> dict:
             "default_card_id": current["card_id"] if current else next((c["id"] for c in cards if c["payable"]), None),
             "caps": dict(CAPS), "validity_options": list(VALIDITY_OPTIONS), "defaults": defaults, "current": current, "scope": scope(db, user_id),
             "today": f"{now():%Y-%m-%d}",  # 到期日预览按服务端日期算（演示可固定日期），不用浏览器日期
-            "rules": ["仅对已验证亲密关系的联系人和合作商户生效；新收款人仍需强验证",
+            "rules": ["限已有原账号成功转账记录的已验证亲密联系人，以及授权范围内的合作商户",
                       "授权额度内的黄色付款仍逐笔确认，默认扫脸，也可改用支付密码",
                       "超过单笔或每日额度、或不用默认卡付款，自动升级为强验证",
                       "开通、调高额度、换卡或延长到期日需人脸与短信验证；收紧或关闭需确认并通过人脸或支付密码验证",

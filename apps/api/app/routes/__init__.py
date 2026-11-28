@@ -25,6 +25,7 @@ from ..tools.bill import DETAIL_MAX_DAYS, txn_detail
 from ..tools import card as card_tools
 from ..tools.wealth import product_detail
 from ..tools.automation import pot_txns
+from ..tools.transfer import transfer_receipt
 
 
 
@@ -126,6 +127,14 @@ def accounts(db: Session = Depends(get_db), user_id: int = Depends(current_user_
 def pot_transactions(pot_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     try:
         return pot_txns(db, user_id, pot_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@api.get("/transfers/{action_id}")
+def original_transfer(action_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    try:
+        return transfer_receipt(db, user_id, action_id)
     except LookupError as e:
         raise HTTPException(404, str(e)) from e
 

@@ -1,6 +1,6 @@
 """转账领域：查收款人、按称呼或手机号转账（含反诈识别）、AA 拆分收款。
 
-写操作都走 propose_action → 确认卡 →（🔴 强验证）→ 执行令牌 → 网关 → 审计，这里只负责组织参数和展示。
+写操作经 propose_action 生成确认卡，核身后凭执行令牌通过网关，并保留审计记录。
 策略上下文（transfer_context）在当日累计之外补充：滚动 24 小时累计、拆单识别、诈骗嫌疑。
 """
 
@@ -10,21 +10,20 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import audit
+from .. import audit, payments
 from ..auth.actions import PolicyEnv, base_context, propose_action
-from ..cards import action_display, clarify_card, notice_card
+from ..cards import action_display, clarify_card, notice_card, receipt_card
 from ..clock import now
 from ..config import get_settings
 from ..core_mock import phone_directory
 from ..core_mock.ledger import LedgerError, post
-from ..models import AABill, AAShare, Account, ChatMessage, Contact, PendingAction, Transaction
+from ..models import AABill, AAShare, Account, Card, ChatMessage, Contact, PendingAction, Transaction
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amount_from_user, fraud, narrow_payees, resolve_payee
 from ..nlu.transfer import ME_WORDS, is_phone_hint, mask_phone, resolve_phone, split_names
 from ..policy import PolicyContext, Risk, load_rules
-from ..payments import apply_nopwd
-from ..security import mask_pii
-from . import REGISTRY, ToolContext, ToolResult, bank_tool
+from ..security import breaker, mask_pii
+from . import ToolContext, ToolResult, bank_tool
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 _COUNTED = ("pending", "awaiting_auth", "executing", "succeeded", "unknown")  # 占用额度的动作状态
@@ -55,6 +54,17 @@ def _saved_contact(db: Session, user_id: int, account_no: str) -> Contact | None
 
 def _debit_account(db: Session, user_id: int) -> Account:
     return db.scalars(select(Account).where(Account.user_id == user_id, Account.kind == "debit")).one()
+
+
+def _payment_card(db: Session, account: Account | None, card_id: int | None) -> Card | None:
+    if account is None:
+        return None
+    if card_id is not None:
+        card = db.get(Card, card_id)
+        return card if card and card.account_id == account.id else None
+    # 兼容未记录付款卡的旧动作，沿用活期账户登记的主卡。
+    return db.scalars(select(Card).where(Card.account_id == account.id, Card.kind == "debit",
+                                         Card.card_no.endswith(account.card_tail)).order_by(Card.id)).first()
 
 
 # ---------- 查收款人 ----------
@@ -177,6 +187,10 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
     """收款人已确定：组织参数、识别诈骗话术、生成确认卡。contact 为空表示按手机号查到的新收款人。"""
     db = ctx.db
     acct = _debit_account(db, ctx.user_id)
+    mandate = payments.active_mandate(db, ctx.user_id) if payments.known_family_payee(contact, ctx.user_id) else None
+    source = _payment_card(db, acct, mandate.card_id if mandate else None)
+    if source is None and mandate is not None:
+        source = _payment_card(db, acct, None)
     if contact is not None:
         name, bank, account_no = contact.masked_name, contact.bank, contact.account_no
         args = {"from_account_id": acct.id, "contact_id": contact.id, "account_no": account_no,
@@ -187,6 +201,10 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
         args = {"from_account_id": acct.id, "contact_id": None, "account_no": account_no, "payee_name": binding.name,
                 "bank": bank, "amount_fen": amount_fen, "memo": memo}
         view = {"name": name, "bank": bank, "tail": account_no[-4:], "note": "", "known_payee": False}
+    if original := _unsettled_transfer(db, ctx.user_id, args):
+        return ToolResult({"status": "unknown", "action_id": original.id}, _unsettled_receipt(original))
+    if source is not None:
+        args["from_card_id"] = source.id
     tail = account_no[-4:]
 
     hits = _fraud_hits(ctx, amount_fen=amount_fen, payee_known=view["known_payee"])
@@ -197,7 +215,8 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
     if phone:
         rows.append(["手机号", mask_phone(phone)])
     rows.append(["收款银行", f"{bank} · 尾号 {tail}"])
-    rows.append(["付款账户", f"{acct.name} · 尾号 {acct.card_tail}"])
+    if source is not None:
+        rows.append(["付款卡", payments.card_label(source)])
     if contact is None:
         rows.append(["说明", "按手机号查到的新收款人，请核对户名；转账成功后会保存到收款人"])
     if memo:
@@ -239,22 +258,27 @@ def _recent_actions(db: Session, env: PolicyEnv, tools: list[str], window_s: int
     return [a for a in rows if env.exclude is None or a.id != env.exclude.id]
 
 
-def _window_facts(db: Session, args: dict, env: PolicyEnv, ctx: PolicyContext) -> dict:
-    """滚动 24 小时累计与拆单识别。口径和当日累计一致：经本系统发起的转出，含待确认预占。"""
-    facts = {}
+def _split_suspected(db: Session, args: dict, env: PolicyEnv) -> bool:
+    """拆单按原始动作窗口识别，同一收款账号的第三笔及以后才命中。"""
     amount = args["amount_fen"]
-    if rule := _rule("rolling_24h_outflow"):
-        money_tools = [s.name for s in REGISTRY.values() if s.moves_money]
-        rolling = sum(a.args["amount_fen"] for a in _recent_actions(db, env, money_tools, rule["window_s"])) + amount
-        # 滚动窗口总是覆盖今天，当日累计已超限时交给 cumulative_outflow，这里只补跨零点的情况
-        facts["rolling_24h_over"] = rolling > rule["yellow_max_fen"] >= ctx.outflow_today_fen + amount
     if rule := _rule("split_evasion"):
         small = rule["small_max_fen"]
         prior = [a.args["amount_fen"] for a in _recent_actions(db, env, ["transfer.create"], rule["window_s"])
                  if a.args["account_no"] == args["account_no"] and a.args["amount_fen"] <= small]
-        facts["split_suspected"] = (amount <= small and len(prior) >= rule["min_prior"]
-                                    and sum(prior) + amount > rule["sum_over_fen"])
-    return facts
+        return amount <= small and len(prior) >= rule["min_prior"] and sum(prior) + amount > rule["sum_over_fen"]
+    return False
+
+
+def _unsettled_transfer(db: Session, user_id: int, args: dict) -> PendingAction | None:
+    posted = select(Transaction.id).where(Transaction.idempotency_key == PendingAction.id,
+                                          Transaction.status == "succeeded").exists()
+    return db.scalar(select(PendingAction).where(
+        PendingAction.user_id == user_id, PendingAction.tool == "transfer.create",
+        PendingAction.status.in_(("executing", "unknown")), ~posted,
+        PendingAction.args["from_account_id"].as_integer() == args["from_account_id"],
+        PendingAction.args["account_no"].as_string() == args["account_no"],
+        PendingAction.args["amount_fen"].as_integer() == args["amount_fen"],
+    ).order_by(PendingAction.created_at.desc(), PendingAction.id).limit(1))
 
 
 def transfer_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
@@ -267,13 +291,34 @@ def transfer_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     else:  # 按手机号查到的收款人：再核一次目录，户名或账号对不上就拒绝
         b = phone_directory.by_account(args["account_no"])
         block = None if b and b.name == args.get("payee_name") else "收款账户校验失败"
-        saved = _saved_contact(db, env.user_id, args["account_no"])
-        known = saved is not None and saved.first_transfer_at is not None
-    ctx = base_context(db, env, tool="transfer.create", amount_fen=args["amount_fen"], payee_known=known,
+        contact = _saved_contact(db, env.user_id, args["account_no"])
+        known = contact is not None and contact.first_transfer_at is not None
+    acct = db.get(Account, args["from_account_id"])
+    source = _payment_card(db, acct, args.get("from_card_id"))
+    if block is None and not payments.payable(db, source, env.user_id):
+        block = "非默认授权卡或付款卡不可用"
+    if block is None and env.exclude is not None:
+        if breaker.expired_trip_for(db, env.exclude) is not None:
+            block = "安全保护已恢复，旧交易授权已失效"
+        elif _unsettled_transfer(db, env.user_id, args) is not None:
+            block = "已有同一收款账号及金额的转账结果待确认，请先查询原单"
+    amount = args["amount_fen"]
+    ctx = base_context(db, env, tool="transfer.create", amount_fen=amount, payee_known=known,
                        block_reason=block)
-    ctx.facts |= _window_facts(db, args, env, ctx)
-    ctx.facts["fraud_suspected"] = bool(args.get("fraud_hits"))
-    apply_nopwd(db, args, env, ctx, contact if args.get("contact_id") is not None else saved)
+    if acct is not None:
+        ctx.balance_fen = acct.balance_fen
+    rule = _rule("rolling_24h_outflow")
+    today, rolling = payments.transfer_outflows(db, env.user_id, rule["window_s"] if rule else 0, env.exclude)
+    # 保留银行累计口径，同时纳入跨日仍有效的预占和按实际入账日计算的历史动作。
+    ctx.outflow_today_fen = max(ctx.outflow_today_fen, today)
+    # 自然日已越线时沿用当日累计原因，避免同一金额展示两条等价提示。
+    ctx.facts |= {
+        "rolling_24h_over": bool(rule and rolling + amount > rule["yellow_max_fen"] >= ctx.outflow_today_fen + amount),
+        "split_suspected": _split_suspected(db, args, env),
+        "fraud_suspected": bool(args.get("fraud_hits")),
+    }
+    payments.apply_nopwd(db, args, env, ctx, contact, source_card_id=source.id if source else None)
+    ctx.facts["family_transfer_waiver"] = bool(ctx.facts.get("nopwd_ok"))
     return ctx
 
 
@@ -296,7 +341,7 @@ def transfer_create(db: Session, args: dict, *, idempotency_key: str, user_id: i
         b = phone_directory.by_account(args["account_no"])
         ok = b is not None and b.name == args["payee_name"]
         contact, name, bank = _saved_contact(db, user_id, args["account_no"]), args["payee_name"], args["bank"]
-    if acct is None or acct.user_id != user_id or not ok:
+    if not payments.payable(db, _payment_card(db, acct, args.get("from_card_id")), user_id) or not ok:
         raise LedgerError("账户或收款人校验失败")
     txn = post(db, account=acct, direction="out", amount_fen=args["amount_fen"], counterparty=name,
                contra_code=f"CLEARING:{bank}", contact_id=contact.id if contact else None, memo=args.get("memo") or None,
@@ -315,8 +360,36 @@ def transfer_create(db: Session, args: dict, *, idempotency_key: str, user_id: i
 def _transfer_result(txn: Transaction, acct: Account) -> dict:
     at = f"{txn.created_at:%Y-%m-%d %H:%M:%S}"
     return {"status": "succeeded", "txn_no": txn.txn_no, "at": at, "amount_fen": txn.amount_fen,
+            "payment_executed_at": txn.created_at.isoformat(),
             "balance_after_fen": acct.balance_fen,
             "receipt_rows": [["流水号", txn.txn_no], ["时间", at], ["转账后余额", f"¥{fmt_yuan(acct.balance_fen)}"]]}
+
+
+def _unsettled_receipt(action: PendingAction) -> dict:
+    result = {"status": "unknown", "receipt_rows": [["订单编号", action.id],
+                                                    ["办理提示", "请先查询原单，请勿重复发起转账"]]}
+    card = receipt_card(action, result)
+    return {**card, "action_id": action.id}
+
+
+def transfer_receipt(db: Session, user_id: int, action_id: str) -> dict:
+    """只按动作号查询本人原单和对应流水，不重新调用付款。"""
+    action = db.get(PendingAction, action_id)
+    if action is None or action.user_id != user_id or action.tool != "transfer.create":
+        raise LookupError("转账订单不存在")
+    if action.status in ("succeeded", "failed"):
+        return {**receipt_card(action, action.result), "action_id": action.id}
+    if action.status in ("executing", "unknown"):
+        txn = db.scalar(select(Transaction).where(
+            Transaction.idempotency_key == action.id, Transaction.account_id == action.args["from_account_id"],
+            Transaction.status == "succeeded",
+        ))
+        if txn is not None:
+            result = {"status": "succeeded", "txn_no": txn.txn_no,
+                      "receipt_rows": [["流水号", txn.txn_no], ["时间", f"{txn.created_at:%Y-%m-%d %H:%M:%S}"]]}
+            return {**receipt_card(action, result), "action_id": action.id}
+        return _unsettled_receipt(action)
+    return {**notice_card("原单尚未完成转账。"), "status": action.status, "action_id": action.id}
 
 
 # ---------- AA 拆分收款（F-TR-06） ----------

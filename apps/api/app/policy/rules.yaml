@@ -17,6 +17,12 @@ rules:
     elevate_to: RED
     reason: "今日累计转出将达 {after} 元，超过 {limit} 元（含待确认金额）"
 
+  - id: family_transfer_waiver
+    tool_in: [transfer.create]
+    when: {family_transfer_waiver: true}
+    elevate_to: YELLOW
+    reason: "符合亲情转账授权的收款关系、付款卡及签约额度，仍需逐笔确认和核身"
+
   - id: new_payee
     tool_in: [transfer.create]
     elevate_to: RED                  # 任意金额

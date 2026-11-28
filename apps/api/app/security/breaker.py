@@ -156,6 +156,19 @@ def password_block(db: Session, action: PendingAction) -> Block | None:
     return None
 
 
+def expired_trip_for(db: Session, action: PendingAction) -> BreakerTrip | None:
+    """自动解除保护后，保护生效前的待办仍须重新发起。"""
+    spec = REGISTRY[action.tool]
+    if spec.is_stop_loss(action.args):
+        return None
+    rows = db.scalars(select(BreakerTrip).where(
+        BreakerTrip.user_id == action.user_id, BreakerTrip.released_at.is_(None),
+        BreakerTrip.created_at >= action.created_at, BreakerTrip.expires_at <= now(),
+        or_(BreakerTrip.session_id.is_(None), BreakerTrip.session_id == action.session_id),
+    ).order_by(BreakerTrip.created_at.desc()))
+    return next((trip for trip in rows if _blocks(trip, spec)), None)
+
+
 def check_propose(ctx: ToolContext, tool: str, args: dict, data: dict | None = None) -> ToolResult | None:
     """提议写操作前的熔断检查。返回 None 表示放行，否则是带熔断提示卡的拦截结果。
     出确认卡不计频率：资金转出在用户点确认时才算一笔（on_money_confirmed）。"""
@@ -198,6 +211,12 @@ def _evaluate(db: Session, t: dict, ev: SecurityEvent, trace_id: str | None) -> 
         return q.where(SecurityEvent.tool == tool) if tool else q
 
     since = last.watermark if last else 0  # 上次处置之后重新计数
+    if ev.kind == "auth_failed" and t.get("per_tool"):
+        reviewed = db.scalar(select(func.max(BreakerTrip.watermark)).where(
+            BreakerTrip.user_id == ev.user_id, BreakerTrip.trigger == "auth_fail_user",
+            BreakerTrip.released_at.is_not(None),
+        )) or 0
+        since = max(since, reviewed)
     if reset := t.get("reset_on"):
         since = max(since, db.scalar(same(select(func.max(SecurityEvent.id)).where(SecurityEvent.kind == reset))) or 0)
     q = same(select(func.count()).select_from(SecurityEvent).where(SecurityEvent.kind == t["event"], SecurityEvent.id > since))
@@ -313,6 +332,17 @@ def tool_ok(db: Session, spec: ToolSpec) -> None:
     set_flag(db, key, {**c, "calls": calls} if any(ok == 0 for _, ok in calls) else {})
 
 
+def _invalidate_circuit_actions(db: Session, spec: ToolSpec) -> None:
+    from ..auth.actions import ACTIVE, _invalidate
+
+    pending = db.scalars(select(PendingAction).where(
+        PendingAction.tool == spec.name, PendingAction.status.in_(ACTIVE), PendingAction.expires_at > now(),
+    ).with_for_update()).all()
+    for action in pending:
+        if not spec.is_stop_loss(action.args):
+            _invalidate(db, action, "下游服务已暂停，旧交易授权已失效")
+
+
 def tool_failed(db: Session, spec: ToolSpec, error: Exception, *, trace_id: str | None = None) -> None:
     cfg, key = load_config()["circuit"], f"circuit:{spec.name}"
     c = get_flag(db, key) or {"state": "closed"}
@@ -324,6 +354,8 @@ def tool_failed(db: Session, spec: ToolSpec, error: Exception, *, trace_id: str 
         c |= {"state": "open", "opened_at": _ts()}
         audit.record(db, trace_id or "system", "circuit_open", {
             "tool": spec.name, "calls": len(calls), "failures": failures, "error": c["last_error"]})
+        if spec.side_effect:
+            _invalidate_circuit_actions(db, spec)
     set_flag(db, key, c)
 
 

@@ -46,7 +46,7 @@ def test_small_transfer_yellow(client):
     assert (f["payee"], f["tail"], card["amount"], card["amount_capital"], f["memo"]) == \
            ("王*英", "1234", "500.00", "伍佰元整", "生活费")
     assert card["rows"] == [["收款人", "王*英"], ["收款银行", "工商银行 · 尾号 1234"],
-                            ["付款账户", "Ⅰ类借记卡 · 尾号 6688"], ["备注", "生活费"]]
+                            ["付款卡", "Ⅰ类借记卡 · 尾号 6688"], ["备注", "生活费"]]
     out = confirm(client, card).json()
     assert out["status"] == "succeeded" and out["card"]["type"] == "receipt"
     assert balance(client) == "28,150.32"

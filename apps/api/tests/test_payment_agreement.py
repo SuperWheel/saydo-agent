@@ -9,7 +9,7 @@ from app import clock
 from app.auth.actions import PolicyEnv, decide
 from app.config import Settings, get_settings
 from app.db import new_session
-from app.models import PaymentConsent, PendingAction
+from app.models import Card, PaymentConsent, PendingAction
 from app.payments import AGREEMENT_VERSION, agreement_valid
 
 from .conftest import confirm, enter, say
@@ -71,6 +71,37 @@ def test_decline_cancels_and_releases(unsigned):
         assert action.status == "cancelled" and action.reserved_fen == 0
         assert not agreement_valid(db, 1)
     assert "payment_agreement_declined" in events(unsigned)
+    assert balance(unsigned) == "28,650.32"
+
+
+def test_signing_twice_does_not_extend_or_reaudit_the_original_action(unsigned):
+    response = say(unsigned, "给我妈转500")
+    action_id = response["cards"][0]["action_id"]
+    clock.travel(timedelta(seconds=20))
+    first = choose(unsigned, response)["cards"][0]
+    clock.travel(timedelta(seconds=20))
+    repeated = choose(unsigned, response)["cards"][0]
+    assert repeated["action_id"] == action_id and repeated["digest"] == first["digest"]
+    assert repeated["expires_at"] == first["expires_at"]
+    assert events(unsigned).count("payment_agreement_signed") == 1
+    assert "action_confirmed" not in events(unsigned)
+    assert balance(unsigned) == "28,650.32"
+
+
+def test_signing_rechecks_and_releases_original_when_source_card_has_been_locked(unsigned):
+    response = say(unsigned, "给我妈转500")
+    action_id = response["cards"][0]["action_id"]
+    with new_session() as db:
+        db.get(Card, 1).status = "locked"
+        db.commit()
+    result = choose(unsigned, response)["cards"][0]
+    assert result["type"] == "notice" and "付款卡不可用" in result["text"]
+    with new_session() as db:
+        original = db.get(PendingAction, action_id)
+        assert original.status == "invalidated" and original.reserved_fen == 0
+        assert agreement_valid(db, 1)
+    log = events(unsigned)
+    assert "payment_agreement_signed" in log and "action_confirmed" not in log and "mandate_signed" not in log
     assert balance(unsigned) == "28,650.32"
 
 
