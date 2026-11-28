@@ -39,6 +39,7 @@ from ..security import mask_pii
 from ..tools import REGISTRY, ToolContext, ToolResult, ToolSpec, by_llm_name, model_tools
 from ..tools import automation as auto
 from ..tools.gateway import GatewayError, run_read_tool
+from . import confidentiality
 from .llm import LLMError
 
 MAX_STEPS = 12
@@ -501,13 +502,20 @@ def _extract_json(content: str) -> dict:
     return json.loads(s[start:end + 1])
 
 
-def _llm_plan(llm, ctx: ToolContext, text: str, at: datetime) -> dict:
+def _llm_plan(llm, ctx: ToolContext, text: str, at: datetime) -> dict | None:
     prompt = PLANNER_PROMPT.format(now=f"{at:%Y-%m-%d %H:%M}", weekday="一二三四五六日"[at.weekday()], tools=_tool_lines())
     ctx.db.commit()  # 调模型前结束事务，不占着写锁
     reply = llm.chat([{"role": "system", "content": prompt}, {"role": "user", "content": mask_pii(text)}])
     audit.record(ctx.db, ctx.trace_id, "llm_call", {"step": "planner", "model": llm.settings.llm_model,
                                                     "usage": reply.usage, "tool_calls": []}, ctx.session.id)
-    return _extract_json(reply.content)
+    if confidentiality.contains_protected((reply.content, reply.reasoning), PLANNER_PROMPT):
+        confidentiality.record_block(ctx.db, ctx.trace_id, ctx.session.id, "replace_reply")
+        return None
+    plan = _extract_json(reply.content)
+    if confidentiality.contains_protected(plan, PLANNER_PROMPT):
+        confidentiality.record_block(ctx.db, ctx.trace_id, ctx.session.id, "replace_reply")
+        return None
+    return plan
 
 
 # ---------- 计划卡 ----------
@@ -1011,7 +1019,10 @@ def create_plan(ctx: ToolContext, text: str, llm: Callable | None) -> tuple[str,
         return msg, source
     if llm is not None:
         try:
-            raw, source = _llm_plan(llm(), ctx, text, at), "llm"
+            raw = _llm_plan(llm(), ctx, text, at)
+            if raw is None:
+                return confidentiality.SAFE_REPLY, "template"
+            source = "llm"
         except (LLMError, ValueError) as e:  # 模型不可用或没给出 JSON：退回规则模板（模板同样要过校验）
             audit.record(ctx.db, ctx.trace_id, "planner_fallback", {"error": str(e)[:200]}, ctx.session.id)
             raw = None
