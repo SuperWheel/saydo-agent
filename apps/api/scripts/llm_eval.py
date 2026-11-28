@@ -2,6 +2,7 @@
 
 用法：`make eval-llm`，或 `uv run python scripts/llm_eval.py transfer-`（只跑 id 含 transfer- 的用例）。
 用例在 evals/regression.yaml。使用临时数据库，每条用例前重置演示数据。意图准确率低于 90% 时退出码为 1。
+用例可选字段 `reply_has`（字符串或列表）：回复必须包含的关键词，缺一个就算出卡不正确（如他人账户必须说明「本人」）。
 """
 
 import os
@@ -45,6 +46,8 @@ def main() -> int:
 
     rows, total, long_replies, n_workflow = [], 0.0, 0, 0
     with TestClient(create_app()) as c:
+        if s.admin_password:  # 设了运营后台口令时，/dev 重置和 /admin 审计都要带口令
+            c.headers["X-Admin-Password"] = s.admin_password
         for case in cases:
             c.post("/dev/seed")
             # 进入前人脸核身（模拟）：重置演示数据后旧的进入凭证失效，要重新拿
@@ -59,7 +62,8 @@ def main() -> int:
             tools = [e["payload"]["tool"] for e in events if e["event"] == "tool_call"]
             cards = ", ".join(f"{x['type']}/{x['level']}" if x["type"] == "confirm" else x["type"] for x in r["cards"]) or "无"
             want_tools, want_cards = _as_list(case["tool"]), _as_list(case["card"])
-            task_ok = cards in want_cards
+            missing = [k for k in _as_list(case["reply_has"]) if k not in r["reply"]["text"]] if case.get("reply_has") else []
+            task_ok = cards in want_cards and not missing
             # 工作流（规则）轮次不调模型、不产生 tool_call 事件：卡片对了就说明走对了流程
             workflow = r["reply"]["source"] == "rule"
             intent_ok = any((t == "none" and not tools) or t in tools for t in want_tools) or (workflow and task_ok)
@@ -71,8 +75,10 @@ def main() -> int:
             print(f"{mark} {case['id']:<12} {cost:4.1f}s  工具 {tools or '无'}  卡片 {cards}  （{r['reply']['source']}）")
             if not intent_ok:
                 print(f"     意图不对：应调用 {' / '.join(want_tools)}")
-            if not task_ok:
+            if cards not in want_cards:
                 print(f"     卡片不对：应为 {' / '.join(want_cards)}")
+            if missing:
+                print(f"     回复缺少：{'、'.join(missing)}")
             if notes:
                 print(f"     ⚠️ {'；'.join(notes)}")
             if not (intent_ok and task_ok):

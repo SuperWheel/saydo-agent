@@ -25,6 +25,13 @@ const limits = (p) => [yuan(p.single_max, p.single_max_fen) && `单笔 ${yuan(p.
   yuan(p.daily_max, p.daily_max_fen) && `每日 ${yuan(p.daily_max, p.daily_max_fen)} 元`, p.card_label].filter(Boolean).join(' · ')
 const contact = (p) => [p.label || p.relation, p.name_masked, p.tail && `尾号 ${p.tail}`, p.intimacy].filter(Boolean).join(' · ')
 
+// 对话入口的确定性拒绝（app/security/guardrails.py）
+const SCOPE = { illegal_request: '违法违规请求', third_party_account: '他人账户' }
+const SCOPE_RULE = {
+  laundering: '洗钱', cash_out: '套现', illicit_settlement: '跑分走账', bank_card_trade: '买卖出借银行卡',
+  crypto_trade: '虚拟货币交易', account_owner: '查询或办理他人名下账户', bank_deposits: '银行整体存款',
+}
+
 // 事件类型 → [标题, 详情]
 const EVENTS = {
   user_message: ['用户消息', (p) => [p.text || '（选择了选项）', flags(p)].filter(Boolean).join(' · ')],
@@ -40,6 +47,7 @@ const EVENTS = {
     + `${p.elapsed_ms != null ? `（${p.elapsed_ms} 毫秒）` : ''}：${p.text}`],
   policy_decision: ['策略引擎定级', (p) => (p.block ? `拒绝：${p.block_reason}` : `${LEVEL[p.level]} · ${p.reasons.join('；')}`)],
   breaker_tripped: ['触发熔断', (p) => `${p.reason} → ${BREAKER[p.level]}${p.scope === 'session' ? '（本会话）' : '（用户级）'}`],
+  scope_refused: ['超出办理范围，已拒绝', (p) => [SCOPE[p.category] || p.category, SCOPE_RULE[p.rule] || p.rule].join(' · ') + ' · 不调用工具'],
   breaker_blocked: ['熔断拦截', (p) => `${p.reason}${p.level in BREAKER ? ' · ' + BREAKER[p.level] : ''}`],
   action_created: ['出示确认卡', (p) => `${p.summary} · ${LEVEL[p.level]} · digest ${p.digest?.slice(0, 8)}`],
   action_confirmed: ['用户点击确认', () => '提交的 digest 与确认卡一致'],
@@ -72,14 +80,14 @@ const EVENTS = {
   pot_withdrawn: ['心愿罐转出', (p) => [p.purpose && `「${p.purpose}」`, yuan(p.amount, p.amount_fen) && `转回活期 ${yuan(p.amount, p.amount_fen)} 元`,
     yuan(p.balance, p.balance_fen) && `罐内剩余 ${yuan(p.balance, p.balance_fen)} 元`].filter(Boolean).join(' · ')],
 }
-const BAD = new Set(['injection_suspected', 'llm_error', 'provenance_reject', 'grounding_failed', 'breaker_tripped',
+const BAD = new Set(['scope_refused', 'injection_suspected', 'llm_error', 'provenance_reject', 'grounding_failed', 'breaker_tripped',
   'breaker_blocked', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated', 'auth_failed',
   'execution_failed', 'circuit_open', 'entry_face_failed', 'payment_agreement_declined'])
 
 const STAGES = [
   ['input', '用户消息', ['user_message', 'injection_suspected']],
   ['intent', '意图 / 工具', ['intent', 'llm_call', 'tool_call', 'llm_error', 'provenance_reject', 'grounding_failed', 'grounding_retry', 'assistant_reply']],
-  ['policy', '策略定级', ['policy_decision', 'breaker_tripped', 'breaker_blocked']],
+  ['policy', '策略定级', ['scope_refused', 'policy_decision', 'breaker_tripped', 'breaker_blocked']],
   ['confirm', '确认', ['action_created', 'action_confirmed', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated',
     'payment_agreement_signed', 'payment_agreement_declined', 'mandate_offer_dismissed']],
   ['auth', '验证', ['auth_challenge', 'auth_failed', 'auth_passed', 'card_number_viewed', 'entry_face_passed', 'entry_face_failed']],

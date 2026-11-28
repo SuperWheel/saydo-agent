@@ -15,6 +15,15 @@ from app.tools import REGISTRY, ToolResult
 from .conftest import say, text, tool
 
 
+def test_model_receives_scope_guardrails(llm_client, fake):
+    model = fake(text("你好。"))
+    say(llm_client, "你好")
+    prompt = model.calls[0]["messages"][0]
+    assert prompt["role"] == "system"
+    assert "9. 只处理银行业务。对洗钱、套现、出借银行卡等违法违规请求明确拒绝。" in prompt["content"]
+    assert "用户要查询或操作他人名下的账户时，说明只能办理本人业务，不调用查询或办理工具。" in prompt["content"]
+
+
 def test_llm_proposes_transfer(llm_client, fake):
     f = fake(tool("transfer_propose", payee_hint="我妈", amount_text="500"))
     r = say(llm_client, "给我妈转500")

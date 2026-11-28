@@ -1,4 +1,4 @@
-// 运营后台口令只存在本标签页（关掉就要重新输），随 /admin 请求带上
+// 运营后台口令只存在本标签页（关掉就要重新输），随 /admin 和 /dev 请求带上
 const ADMIN_KEY = 'saydo-admin-password'
 export const adminPassword = {
   get() { try { return sessionStorage.getItem(ADMIN_KEY) || '' } catch { return '' } },
@@ -30,7 +30,7 @@ let memo = null
 
 async function request(method, url, body) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' }
-  if (url.startsWith('/admin') && adminPassword.get()) headers['X-Admin-Password'] = adminPassword.get()
+  if ((url.startsWith('/admin') || url.startsWith('/dev')) && adminPassword.get()) headers['X-Admin-Password'] = adminPassword.get()
   if (url.startsWith('/api') && entryPass.token()) headers['X-Entry-Token'] = entryPass.token()
   const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
   const data = await res.json().catch(() => ({}))
@@ -48,6 +48,26 @@ async function request(method, url, body) {
 
 const get = (url) => request('GET', url)
 const post = (url, body = {}) => request('POST', url, body)
+
+// 演示用 /dev 接口：设了运营后台口令时要带口令。收到 401 先让用户输口令（由 App.vue 注册已有的口令弹窗），
+// 输完重试一次；用户取消或重试仍被拒，就抛错，调用方按失败处理，不会当成成功
+let askAdminPassword = async () => false
+export function onAdminPasswordNeeded(fn) { askAdminPassword = fn }
+const needAdmin = (msg) => Object.assign(new Error(msg), { status: 401 })
+async function devPost(url, body) {
+  try {
+    return await post(url, body)
+  } catch (e) {
+    if (e.status !== 401) throw e
+  }
+  if (!(await askAdminPassword())) throw needAdmin('需要运营后台口令，操作未执行')
+  try {
+    return await post(url, body)
+  } catch (e) {
+    if (e.status === 401) throw needAdmin('运营后台口令不对，操作未执行')
+    throw e
+  }
+}
 
 export const api = {
   health: () => get('/api/health'),
@@ -71,11 +91,11 @@ export const api = {
   breakerReview: (tripId, body) => post(`/api/breaker/trips/${encodeURIComponent(tripId)}/support`, body),
   resetCircuit: (tool) => post(`/admin/breaker/circuits/${encodeURIComponent(tool)}/reset`, { operator: '运营后台' }),
   killSwitch: (enabled, reason) => post('/admin/kill-switch', { enabled, reason }),
-  reset: () => post('/dev/seed'),
-  aaPay: (shareId) => post(`/dev/aa/shares/${shareId}/pay`),
+  reset: () => devPost('/dev/seed'),
+  aaPay: (shareId) => devPost(`/dev/aa/shares/${shareId}/pay`),
   potTxns: (potId) => get(`/api/pots/${encodeURIComponent(potId)}/txns`),
   planSync: (sessionId) => post('/api/plans/sync', { session_id: sessionId }),
-  fastForward: (to) => post('/dev/fast-forward', { to }),
+  fastForward: (to) => devPost('/dev/fast-forward', { to }),
   llmConfig: () => get('/admin/llm-config'),
   saveLlmConfig: (body) => post('/admin/llm-config', body),
   testLlm: () => post('/admin/llm-config/test'),
