@@ -39,6 +39,7 @@ import UtilityHomeCard from './cards/UtilityHomeCard.vue'
 import McpGapCard from './cards/McpGapCard.vue'
 import DisclosureCard from './cards/DisclosureCard.vue'
 import CheckoutCard from './cards/CheckoutCard.vue'
+import TripCard from './cards/TripCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -80,6 +81,8 @@ const CARDS = {
   mcp_gap: McpGapCard,
   disclosure: DisclosureCard,
   scene_checkout: CheckoutCard,
+  trip: TripCard,
+  trip_draft: TripCard,
 }
 
 // REQ-0007 场景卡：后端对话出的是通用 clarify 卡，带 scene（food / shop / utility）和 scene_data（真实候选），
@@ -98,6 +101,8 @@ const SHOP_CATEGORY_LABELS = { flower: '鲜花', cake: '蛋糕', shoes: '鞋服'
   book: '图书', giftcard: '礼品卡', appliance: '家电' }
 
 const props = defineProps({ card: { type: Object, required: true } })
+// 出差对话的 clarify 卡（scene=travel，scene_data 带 trip_id 和 D15 结果）由行程卡直接显示原卡
+const isTripClarify = (c) => c.type === 'clarify' && c.scene === 'travel' && !!c.scene_data?.trip_id
 const emit = defineEmits(['outcome', 'modify', 'select', 'say'])
 const shown = computed(() => {
   const c = props.card
@@ -105,10 +110,11 @@ const shown = computed(() => {
   if (!toScene || !c.scene_data || !Object.keys(c.scene_data).length) return c
   return { ...toScene(c.scene_data), scene: c.scene }
 })
+const view = computed(() => (isTripClarify(props.card) ? TripCard : CARDS[shown.value.type]))
 </script>
 
 <template>
-  <component :is="CARDS[shown.type]" v-if="CARDS[shown.type]" :card="shown"
+  <component :is="view" v-if="view" :card="shown"
              @outcome="emit('outcome', $event)" @modify="emit('modify')" @select="emit('select', $event)"
              @say="emit('say', $event)" />
   <NoticeCard v-else :card="{ level: 'warning', text: `这张卡片（${shown.type}）当前版本还不能显示` }" />

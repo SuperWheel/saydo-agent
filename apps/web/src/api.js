@@ -73,7 +73,8 @@ const post = (url, body = {}) => request('POST', url, body)
 const put = (url, body = {}) => request('PUT', url, body)
 const patch = (url, body = {}) => request('PATCH', url, body)
 // 跨场景（REQ-0007）的 sceneApi.js 和各场景接口文件用它，统一带进入凭证、统一解析错误
-export const http = { get, post, put, patch }
+const del = (url) => request('DELETE', url)
+export const http = { get, post, put, patch, del }
 
 // 演示用 /dev 接口：设了运营后台口令时要带口令。收到 401 先让用户输口令（由 App.vue 注册已有的口令弹窗），
 // 输完重试一次；用户取消或重试仍被拒，就抛错，调用方按失败处理，不会当成成功
@@ -151,3 +152,4 @@ export const api = {
   agenticConfig: () => get('/admin/agentic-config'),
   saveAgenticConfig: (enabled) => post('/admin/agentic-config', { enabled }),
 }
+
