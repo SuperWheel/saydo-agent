@@ -132,3 +132,94 @@ def test_model_cannot_turn_transfer_reference_into_wealth_comparison(llm_client,
     fake(tool("wealth_compare", products_text="稳盈30天和活钱宝"), text("请说出收款人姓名。"))
     out = say(llm_client, "这两个人都转500", sid)
     assert out["cards"] == [] and "收款人姓名" in out["reply"]["text"]
+
+
+# ---------- 从末尾数、倒数、修饰语交给模型 ----------
+
+@pytest.mark.parametrize("phrase", ["给我比较一下后两个理财产品", "比较最后两个", "对比后两款", "对比后俩", "比较倒数两个"])
+def test_tail_references_pick_last_products(client, phrase):
+    sid, items = _recommend(client)
+    card, _ = _selection(say(client, phrase, sid), [p["code"] for p in items[1:]])
+    assert items[0]["name"] not in card["question"]
+
+
+@pytest.mark.parametrize("phrase,picked", [
+    ("给我比较一下第一个和第三个理财产品", (0, 2)), ("倒数第二个和第一个哪个好", (1, 0)), ("对比第一个和最后一个", (0, 2)),
+])
+def test_ordinal_pairs_include_counting_from_end(client, phrase, picked):
+    sid, items = _recommend(client)
+    card, _ = _selection(say(client, phrase, sid), [items[i]["code"] for i in picked])
+    if "倒数" in phrase:
+        assert f"倒数第二个是{items[1]['name']}" in card["question"]
+
+
+@pytest.mark.parametrize("phrase", ["然后两个都买", "后两个月的账单", "这两个月花了多少", "对比收益最高的那两个", "买稳一点的那款"])
+def test_non_positional_phrases_are_not_card_references(phrase):
+    assert rule_intent(phrase, wealth_context=True).intent != "wealth"
+
+
+def test_unresolved_comparison_lists_shown_products(client):
+    sid, items = _recommend(client)
+    out = say(client, "对比两个理财产品", sid)
+    assert out["cards"] == []
+    assert all(p["name"] in out["reply"]["text"] for p in items)
+    assert "「第一个和第三个」「后两个」" in out["reply"]["text"]
+
+
+def _fast_path_on(monkeypatch):
+    from app.agent import loop
+    monkeypatch.setattr(loop, "FAST_INTENTS", set(loop.WORKFLOW_TOOLS))
+
+
+def test_workflow_only_takes_resolvable_comparisons(llm_client, fake, monkeypatch):
+    sid, items = _recommend(llm_client, fake)
+    llm = fake(tool("wealth_compare", products_text=f"{items[0]['name']}和{items[2]['name']}"))
+    _fast_path_on(monkeypatch)
+    # 规则认得出：快速流程直接出确认卡，不调模型
+    _selection(say(llm_client, "对比后两个", sid), [p["code"] for p in items[1:]])
+    assert llm.calls == []
+    # 规则认不出：交给模型，不用模板回绝
+    card, selection = _selection(say(llm_client, "对比一下收益最高的那两个", sid), [items[0]["code"], items[2]["code"]])
+    assert len(llm.calls) == 1
+    assert "要对比哪" not in card["question"]
+    compared = only(say(llm_client, "", sid, selection=selection))
+    assert compared["type"] == "wealth_compare" and compared["codes"] == [items[0]["code"], items[2]["code"]]
+
+
+def test_model_resolved_subscription_confirms_product_and_keeps_user_amount(llm_client, fake):
+    sid, items = _recommend(llm_client, fake)
+    fake(tool("wealth_subscribe_propose", product_text=items[2]["name"], amount_text="9万"))
+    card, selection = _selection(say(llm_client, "收益最稳的那款买1万", sid), [items[2]["code"]], "subscribe")
+    assert card["question"].startswith("你要买的是这款吗？") and "10,000.00 元" in card["options"][0]["label"]
+    assert proposal_count() == 0
+    proposal = only(say(llm_client, "", sid, selection=selection))
+    assert proposal["type"] == "confirm" and proposal["amount"] == "10,000.00"
+    assert proposal["fields"]["product"] == items[2]["code"]
+
+
+def test_model_resolved_subscription_takes_amount_from_later_clause(llm_client, fake):
+    """DeepSeek 实测：「买」后面是对产品的描述，金额在逗号后，确认后不能再追问「买多少」。"""
+    sid, items = _recommend(llm_client, fake)
+    fake(tool("wealth_subscribe_propose", product_text=items[2]["name"], amount_text="1万"))
+    card, selection = _selection(say(llm_client, "买收益最高的那个，1万", sid), [items[2]["code"]], "subscribe")
+    assert "10,000.00 元" in card["options"][0]["label"]
+    proposal = only(say(llm_client, "", sid, selection=selection))
+    assert proposal["type"] == "confirm" and proposal["amount"] == "10,000.00"
+
+
+def test_model_copying_description_gets_shown_products_not_rejection(llm_client, fake):
+    """DeepSeek 实测：模型有时把「收益最高的那个」原样当产品名，不能回「没有找到这款产品」。"""
+    sid, items = _recommend(llm_client, fake)
+    llm = fake(tool("wealth_subscribe_propose", product_text="收益最高的那个", amount_text="1万"), text("要买哪一款？"))
+    out = say(llm_client, "买收益最高的那个，1万", sid)
+    assert "没有找到" not in out["reply"]["text"]
+    assert all(c["type"] not in ("confirm", "clarify", "notice") for c in out["cards"])
+    tool_result = [m["content"] for m in llm.calls[-1]["messages"] if m.get("role") == "tool"][-1]
+    assert "刚才展示的是第1个" + items[0]["name"] in tool_result
+    assert proposal_count() == 0
+
+
+def test_named_products_from_user_skip_model_confirmation(llm_client, fake):
+    fake(tool("wealth_compare", products_text="活钱宝和稳盈30天"), text("请看对比卡。"))
+    compared = only(say(llm_client, "活钱宝和稳盈30天哪个好"))
+    assert compared["type"] == "wealth_compare"

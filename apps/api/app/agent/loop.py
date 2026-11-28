@@ -21,8 +21,8 @@ from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
 from ..models import AuditLog, ChatMessage, ChatSession, PendingAction, User
-from ..nlu import (amounts_in, names_merchant, ordinal_index, parse_amount, public_guidance_query, quoted_bank_edit,
-                   requests_credit_line_change, resolve_payee, rule_intent, wealth_demonstrative_mentions)
+from ..nlu import (amounts_in, names_merchant, ordinal_index, ordinal_mentions, parse_amount, public_guidance_query, quoted_bank_edit,
+                   requests_credit_line_change, resolve_payee, rule_intent, wealth_demonstrative_mentions, asks_wealth_op)
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
@@ -317,12 +317,19 @@ def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolRe
                     args[product_key] = original
                 elif op == "subscribe" and question.get("kind") == "wealth" and question.get("op") == op:
                     args[product_key] = question["code"]
-                elif not question and (state.get("wealth_pick_pending") or {}).get("op") == op:
+                elif (not question and (state.get("wealth_pick_pending") or {}).get("op") == op
+                      and not asks_wealth_op(original, op)):
                     # 工具按服务端暂存和原有效期处理「继续」，模型不能替用户点选。
                     args[product_key] = original
                 elif wealth_demonstrative_mentions(args[product_key]):
                     raise GatewayError("理财产品指代必须来自用户本轮原话。")
-        result = run_read_tool(spec, ctx, args)
+                else:
+                    # 用户换了个说法（「收益高的那两个」）：产品由模型理解，工具先出产品确认卡，用户点确认才执行
+                    ctx.wealth_model_pick = True
+        try:
+            result = run_read_tool(spec, ctx, args)
+        finally:
+            ctx.wealth_model_pick = False
     except (GatewayError, json.JSONDecodeError, TypeError) as e:
         result = ToolResult({"status": "error", "message": str(e)})
         if spec is None or isinstance(e, ToolViolation):  # 越权调用：同一会话反复出现就降为只读
@@ -616,7 +623,7 @@ def _fast_path(ctx: ToolContext, guard) -> tuple[str, dict] | None:
 
     条件：没有注入嫌疑；当前没有待回答的追问；整句和每个分句都是同一个
     白名单意图（问了两件事交给模型）；多轮里有指代（「她也转 500」「刚才那个取消掉」）交给模型；
-    转账要找得到收款人、说了金额；取消订阅要点名商户。"""
+    转账要找得到收款人、说了金额；取消订阅要点名商户；理财对比、申购要认得出是哪几款。"""
     if not get_settings().workflow_enabled or guard.suspicious:
         return None
     text = guard.text
@@ -637,11 +644,21 @@ def _fast_path(ctx: ToolContext, guard) -> tuple[str, dict] | None:
         return None
     if key == "sub:cancel" and not names_merchant(text):
         return None
+    if key in ("wealth:compare", "wealth:subscribe") and not _wealth_products_named(ctx, text, key):
+        return None
     if key == "bill_query":
         args = bill_workflow_args(ctx, text)
         return None if args is None else ("bill.query", args)
     spec = REGISTRY[WORKFLOW_TOOLS[key]]
     return spec.name, {k: v for k, v in slots.items() if k in spec.parameters.get("properties", {}) and v not in (None, "")}
+
+
+def _wealth_products_named(ctx: ToolContext, text: str, key: str) -> bool:
+    """理财对比、申购只在规则认得出是哪几款时走快速流程：说了产品名、序号，或「这两个」「后两个」这类指代。
+    认不出（「收益高的那两个」「稳一点的那款」）交给模型理解，不用模板回绝；模型理解出的产品同样先出产品确认卡。"""
+    if ordinal_mentions(text) or wealth_demonstrative_mentions(text):
+        return True
+    return len(wealth.find_products(ctx.db, text)) >= (2 if key == "wealth:compare" else 1)
 
 
 def _record_workflow(ctx: ToolContext, tool_name: str, args: dict) -> None:

@@ -357,12 +357,17 @@ _WM_RECOMMEND = re.compile(r"推荐.{0,6}(理财|产品)|理财.{0,6}推荐|买�
                            r"|有没有.{0,8}(理财|产品)|适合我的|怎么理财|理财.{0,4}(建议|方案)|(钱|资金).{0,6}(放哪|存哪|怎么放|怎么打理)")
 
 
-_ORDINAL = re.compile(r"第\s*([1-9]\d*|[一二两三四五六七八九十百千万零]+)\s*(?:个|款|只|支|种|项)?"
+_ORDINAL = re.compile(r"(?:倒数\s*)?第\s*([1-9]\d*|[一二两三四五六七八九十百千万零]+)\s*(?:个|款|只|支|种|项)?"
                       r"|(?:头|首)一?(?:个|款)|最后一?(?:个|款)")
 _OTHER_ORDINAL_UNIT = re.compile(r"\s*(?:[张笔次年季月周天日期件条位家台本双份套回遍单户人]|星期|账户|账号|联系人|订单|商品)")
 
+_NOT_PRODUCT_COUNT = r"(?!\s*(?:月|星期|礼拜|小时|钟头|工作日|季度))"  # 「这两个月」「后两个星期」不是指产品
+# 前面紧挨着「的」（「收益最高的那两个」「稳一点的那款」）带了修饰语，不是按卡片顺序指代，交给模型理解
 _WEALTH_DEMONSTRATIVE = re.compile(
-    r"(?:(?:(?:上面|刚才)\s*(?:这|那)?|前|这|那)\s*(?:(?P<count>[一二两三四几1-4])\s*[个款]|(?P<pair>俩))"
+    r"(?<!的)(?:(?:(?:上面|刚才)\s*(?:这|那)?|前|这|那)\s*(?:(?P<count>[一二两三四几1-4])\s*[个款]" + _NOT_PRODUCT_COUNT + r"|(?P<pair>俩))"
+    # 从末尾数：「后两个」「最后两款」「倒数三个」。「然后两个」「以后两个」不算
+    r"|(?:最后|倒数|(?<![然之以随稍落其过往背延推])后)\s*(?:(?P<tail>[二两三四几2-4])\s*[个款]" + _NOT_PRODUCT_COUNT
+    + r"|(?P<tail_pair>俩))"
     r"|(?:这|那)(?:些|(?P<single>款))|它们)(?:\s*(?:理财)?产品)?"
 )
 _DEMONSTRATIVE_COUNTS = dict(zip("一二两三四1234", (1, 2, 2, 3, 4, 1, 2, 3, 4)))
@@ -371,11 +376,19 @@ _DEMONSTRATIVE_TRANSFER = re.compile(r"转\s*(?:账|给|钱|款|[¥￥0-9零一�
 
 
 def wealth_demonstrative_mentions(text: str) -> list[tuple[int, str, int | None]]:
-    """按原文顺序返回（起始位置、原文、款数），None 表示卡片上展示的全部产品。"""
-    return [
-        (m.start(), m.group(), 2 if m["pair"] else 1 if m["single"] else _DEMONSTRATIVE_COUNTS.get(m["count"]))
-        for m in _WEALTH_DEMONSTRATIVE.finditer(text)
-    ]
+    """按原文顺序返回（起始位置、原文、款数）。款数为负表示从末尾数（「后两个」为 -2），None 表示卡片上展示的全部产品。"""
+    def count(m: re.Match) -> int | None:
+        if m["pair"]:
+            return 2
+        if m["tail_pair"]:
+            return -2
+        if m["single"]:
+            return 1
+        if m["tail"]:
+            n = _DEMONSTRATIVE_COUNTS.get(m["tail"])
+            return -n if n else None
+        return _DEMONSTRATIVE_COUNTS.get(m["count"])
+    return [(m.start(), m.group(), count(m)) for m in _WEALTH_DEMONSTRATIVE.finditer(text)]
 
 
 _WEALTH_DEMONSTRATIVE_SPAN = re.compile(_WEALTH_DEMONSTRATIVE.pattern + r"(?:\s*(?:里面?|当中|之中|中)的?)?")
@@ -384,6 +397,11 @@ _WEALTH_DEMONSTRATIVE_SPAN = re.compile(_WEALTH_DEMONSTRATIVE.pattern + r"(?:\s*
 def strip_wealth_demonstratives(text: str) -> str:
     """提取申购金额时跳过指代，例如「买前一款 1万」「买这两个里的活钱宝 1万」。"""
     return _WEALTH_DEMONSTRATIVE_SPAN.sub(" ", text)
+
+
+def asks_wealth_op(text: str, op: str) -> bool:
+    """原话里有对比 / 申购的动作（「对比……」「买……」）：是一次新的请求，不是对上一张产品确认卡说「继续」。"""
+    return bool((_WM_COMPARE if op == "compare" else _WM_BUY).search(text or ""))
 
 
 def _wealth_demonstrative_op(text: str, wealth_context: bool) -> str | None:
@@ -400,7 +418,7 @@ def _wealth_demonstrative_op(text: str, wealth_context: bool) -> str | None:
 
 
 def ordinal_mentions(text: str) -> list[tuple[int, str, int]]:
-    """按原文顺序返回（起始位置、原文、从 0 起的序号），「最后一个」记为 -1。"""
+    """按原文顺序返回（起始位置、原文、从 0 起的序号），「最后一个」「倒数第一个」记为 -1，「倒数第二个」记为 -2。"""
     mentions = []
     for match in _ORDINAL.finditer(text or ""):
         if _OTHER_ORDINAL_UNIT.match(text, match.end()):  # 第一笔交易、第一张卡、第一个季度
@@ -412,6 +430,8 @@ def ordinal_mentions(text: str) -> list[tuple[int, str, int]]:
                 index = fen // 100 - 1
             else:
                 continue
+            if match.group().startswith("倒数"):  # 「倒数第二个」从末尾数
+                index = -index - 1
         else:
             index = -1 if match.group().startswith("最后") else 0
         mentions.append((match.start(), match.group(), index))

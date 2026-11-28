@@ -385,7 +385,7 @@ def test_explicit_empty_comparison_supersedes_unconfirmed_pick(client):
     sid = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")["session_id"]
     old = only(say(client, "第一个和第二个哪个好", sid))["options"][0]["selection"]
     result = say(client, "帮我对比一下理财产品", sid)
-    assert result["cards"] == [] and "要对比哪两款产品" in result["reply"]["text"]
+    assert result["cards"] == [] and "要对比哪几款？刚才展示的是" in result["reply"]["text"]
     assert "失效" in only(say(client, "", sid, selection=old))["text"]
 
 

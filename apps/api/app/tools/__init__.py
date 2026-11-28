@@ -57,6 +57,8 @@ class ToolContext:
     channel: str = "app"
     injection_flag: bool = False
     cards: list[dict] = field(default_factory=list)
+    # 本次理财对比 / 申购的产品是模型从上下文理解出来的（用户原话没点名、没说序号或指代）：先出产品确认卡
+    wealth_model_pick: bool = False
 
 
 @dataclass
