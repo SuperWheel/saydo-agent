@@ -1,0 +1,174 @@
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app import clock
+from app.config import get_settings
+from app.db import new_session
+from app.models import ChatSession, PendingAction
+
+from .conftest import confirm, say, text, tool
+from .helpers import events, pass_auth
+from .test_wealth import C3, C5, only, submit
+
+
+def quiz(client, text, sid=None):
+    turn = say(client, text, sid)
+    card = only(turn)
+    assert card["type"] == "wealth_quiz"
+    return turn["session_id"], card["qid"]
+
+
+def save(client, sid, qid):
+    card = only(submit(client, sid, qid, C3))
+    assert card["type"] == "confirm"
+    out = confirm(client, card).json()
+    assert out["status"] == "succeeded"
+    return out.get("extra_cards", [])
+
+
+def resume_state(sid):
+    with new_session() as db:
+        return db.get(ChatSession, sid).state.get("wealth_resume")
+
+
+def subscriptions(sid):
+    with new_session() as db:
+        return db.scalars(select(PendingAction.id).where(
+            PendingAction.session_id == sid, PendingAction.tool == "wealth.subscribe")).all()
+
+
+def test_expired_profile_resumes_original_subscription_after_auth(client):
+    text = "买稳盈30天，1万"
+    sid, qid = quiz(client, text)
+    resume = resume_state(sid)
+    assert resume["code"] == "WM02" and resume["qid"] == qid
+    assert resume["user_text"] == "买稳盈30天,1万"  # 对话入口将全角标点规范化
+    assess = only(submit(client, sid, qid, C5))
+    assert resume_state(sid)["action_id"] == assess["action_id"]
+    auth = confirm(client, assess).json()
+    assert auth["status"] == "awaiting_auth" and not auth.get("extra_cards")
+    assert subscriptions(sid) == []
+    saved = pass_auth(client, auth["card"])
+    assert saved["status"] == "succeeded" and saved["card"]["status_label"] == "保存测评结果成功"
+    purchase, = saved["extra_cards"]
+    assert purchase["type"] == "confirm" and purchase["amount"] == "10,000.00"
+    assert purchase["fields"]["product"] == "WM02" and purchase["fields"]["profile_level"] == 5
+    assert purchase["warning"]
+    auth = confirm(client, purchase).json()
+    assert auth["status"] == "awaiting_auth"
+    bought = pass_auth(client, auth["card"])
+    assert bought["status"] == "succeeded" and bought["card"]["status_label"] == "申购成功"
+    assert events(client).count("wealth_subscribe_resumed") == 1
+
+
+def test_missing_amount_prompts_and_accepts_next_message(client):
+    sid, qid = quiz(client, "买活钱宝")
+    notice, = save(client, sid, qid)
+    assert notice["type"] == "notice" and notice["level"] == "info"
+    assert notice["text"].startswith("买多少？") and "起购 1.00 元" in notice["text"]
+    assert subscriptions(sid) == []
+    purchase = only(say(client, "1万", sid))
+    assert purchase["type"] == "confirm" and purchase["fields"]["product"] == "WM01"
+    assert purchase["amount"] == "10,000.00"
+
+
+def test_new_profile_below_product_risk_blocks_subscription(client):
+    sid, qid = quiz(client, "买均衡配置混合，1万")
+    notice, = save(client, sid, qid)
+    assert notice["type"] == "notice" and notice["level"] == "error"
+    assert all(word in notice["text"] for word in ("R4", "C3", "不能申购"))
+    assert subscriptions(sid) == []
+
+
+def test_cancelled_assessment_and_expired_questionnaire_drop_resume(client):
+    sid, qid = quiz(client, "买稳盈30天，1万")
+    card = only(submit(client, sid, qid, C3))
+    assert client.post(f"/api/actions/{card['action_id']}/cancel").json()["status"] == "cancelled"
+    assert resume_state(sid) is None
+    other_sid, other_qid = quiz(client, "买活钱宝，1万")
+    _, qid = quiz(client, "我想做个风险测评", sid)
+    assert save(client, sid, qid) == [] and subscriptions(sid) == []
+
+    assert resume_state(other_sid)["qid"] == other_qid
+    notice = only(submit(client, other_sid, "forged", C3))
+    assert notice["type"] == "notice" and "失效" in notice["text"]
+    assert resume_state(other_sid) is None
+    assert save(client, other_sid, other_qid) == [] and subscriptions(other_sid) == []
+
+
+def test_resume_consumed_once(client):
+    sid, qid = quiz(client, "买稳盈30天，1万")
+    purchase, = save(client, sid, qid)
+    assert purchase["type"] == "confirm" and resume_state(sid) is None
+    _, qid = quiz(client, "我想做个风险测评", sid)
+    assert save(client, sid, qid) == []
+    assert subscriptions(sid) == [purchase["action_id"]]
+    assert events(client).count("wealth_subscribe_resumed") == 1
+
+
+def test_voluntary_assessment_only_returns_receipt(client):
+    sid, qid = quiz(client, "我想做个风险测评")
+    assert resume_state(sid) is None
+    assert save(client, sid, qid) == []
+    assert subscriptions(sid) == []
+
+
+def test_resume_expires_after_thirty_minutes(client):
+    sid, qid = quiz(client, "买稳盈30天，1万")
+    clock.travel(timedelta(minutes=30, seconds=1))  # 提交之前快进，确保测评确认卡本身仍有效
+    assert save(client, sid, qid) == []
+    assert resume_state(sid) is None and subscriptions(sid) == []
+    assert "wealth_subscribe_resumed" not in events(client)
+
+
+@pytest.mark.parametrize("args,stored", [({"amount_text": 10000}, "10000"), ({}, "1万")])
+def test_resume_normalizes_or_recovers_model_amount(llm_client, fake, args, stored):
+    model = fake(tool("wealth_subscribe_propose", product_text="活钱宝", **args), text(""))
+    sid, qid = quiz(llm_client, "买活钱宝1万")
+    assert model.calls and resume_state(sid)["amount_text"] == stored
+    purchase, = save(llm_client, sid, qid)
+    assert purchase["type"] == "confirm" and purchase["amount"] == "10,000.00"
+
+
+def test_resume_accepts_historical_integer_amount(client):
+    sid, qid = quiz(client, "买活钱宝1万")
+    with new_session() as db:
+        session = db.get(ChatSession, sid)
+        resume = {**session.state["wealth_resume"], "amount_text": 10000}
+        session.state = {**session.state, "wealth_resume": resume}
+        db.commit()
+    purchase, = save(client, sid, qid)
+    assert purchase["type"] == "confirm" and purchase["amount"] == "10,000.00"
+
+
+def test_saving_old_assessment_preserves_new_submitted_resume(client):
+    sid, old_qid = quiz(client, "买稳盈30天1万")
+    old_card = only(submit(client, sid, old_qid, C3))
+    _, new_qid = quiz(client, "买活钱宝2万", sid)
+    new_card = only(submit(client, sid, new_qid, C3))
+    old = confirm(client, old_card).json()
+    assert old["status"] == "succeeded" and not old.get("extra_cards")
+    assert resume_state(sid)["action_id"] == new_card["action_id"] and subscriptions(sid) == []
+    new = confirm(client, new_card).json()
+    purchase, = new["extra_cards"]
+    assert new["status"] == "succeeded" and purchase["type"] == "confirm"
+    assert purchase["fields"]["product"] == "WM01" and purchase["amount"] == "20,000.00"
+
+
+@pytest.mark.parametrize("status", ["cancelled", "expired"])
+def test_abandoning_old_assessment_preserves_new_unsubmitted_resume(client, status):
+    sid, old_qid = quiz(client, "买稳盈30天1万")
+    old_card = only(submit(client, sid, old_qid, C3))
+    _, new_qid = quiz(client, "买活钱宝2万", sid)
+    if status == "cancelled":
+        old = client.post(f"/api/actions/{old_card['action_id']}/cancel").json()
+    else:
+        clock.travel(timedelta(seconds=get_settings().action_ttl_s + 1))
+        old = confirm(client, old_card).json()
+    assert old["status"] == status
+    assert resume_state(sid)["qid"] == new_qid and subscriptions(sid) == []
+    purchase, = save(client, sid, new_qid)
+    assert purchase["type"] == "confirm" and purchase["fields"]["product"] == "WM01"
+    assert purchase["amount"] == "20,000.00"

@@ -1,11 +1,16 @@
 # Tasks
 
 ## 1. 测评后接回原申购 〔后端｜6h〕
-- [ ] 1.1 `propose_subscribe` 因测评无效出问卷时，在会话状态写入待接回申购（产品、金额原话、触发原话、qid、时间）；用户主动发起的测评不写
-- [ ] 1.2 `auth/actions.py` 的 confirm 在 `wealth.assess_save` 成功后，按会话取出待接回申购，校验 qid 和 30 分钟时效，重新调用 `propose_subscribe`，把卡片追加到 `extra_cards`，写审计 `wealth_subscribe_resumed`，用后删除
-- [ ] 1.3 取消测评确认卡、问卷失效时清除待接回申购；新等级仍不够时只回说明，不出确认卡
-- [ ] 1.4 后端测试覆盖规格「测评完成后接回原申购」的 6 个场景，`make test` 全部通过
-- [ ] 1.5 在 `docs/02-产品技术文档.md` 的理财一节补充接回流程
+- [x] 1.1 `propose_subscribe` 因测评无效出问卷时，在会话状态写入待接回申购（产品、金额原话、触发原话、qid、时间）；用户主动发起的测评不写
+  - 证据：`apps/api/app/tools/wealth.py` 的 `subscribe_flow` 写 `wealth_resume`（金额统一转成文本，模型没填时从触发原话里取）；`submit_quiz` 把记录绑定到测评确认卡的动作 id，问卷不符时清除。测试 `test_expired_profile_resumes_original_subscription_after_auth`、`test_voluntary_assessment_only_returns_receipt`、`test_resume_normalizes_or_recovers_model_amount`（apps/api/tests/test_wealth_resume.py）
+- [x] 1.2 `auth/actions.py` 的 confirm 在 `wealth.assess_save` 成功后，按会话取出待接回申购，校验 qid 和 30 分钟时效，重新调用 `propose_subscribe`，把卡片追加到 `extra_cards`，写审计 `wealth_subscribe_resumed`，用后删除
+  - 证据：挂在 `_execute` 末尾的 `_after_cards`（= `invite_after` + `wealth.resume_after_assess`），普通确认和等级上调的强验证两条路径都会接回；核对动作 id（由 qid 绑定）和 30 分钟，调用 `subscribe_flow(..., pick_confirmed=True)`，写审计，用后删除。测试 `test_expired_profile_resumes_original_subscription_after_auth`、`test_resume_expires_after_thirty_minutes`、`test_resume_consumed_once`（apps/api/tests/test_wealth_resume.py）
+- [x] 1.3 取消测评确认卡、问卷失效时清除待接回申购；新等级仍不够时只回说明，不出确认卡
+  - 证据：`auth/actions.py` 的 `_abandon` 在取消、过期、作废、执行失败时调用 `wealth.drop_resume`，只清除属于该动作的记录。测试 `test_cancelled_assessment_and_expired_questionnaire_drop_resume`、`test_new_profile_below_product_risk_blocks_subscription`、`test_saving_old_assessment_preserves_new_submitted_resume`、`test_abandoning_old_assessment_preserves_new_unsubmitted_resume`（apps/api/tests/test_wealth_resume.py）
+- [x] 1.4 后端测试覆盖规格「测评完成后接回原申购」的 6 个场景，`make test` 全部通过
+  - 证据：`apps/api/tests/test_wealth_resume.py` 13 passed（6 个场景各一条，另有 30 分钟超时、金额规范化、旧测评不误删等回归），另有交叉用例 `test_pick_confirmed_subscribe_resumes_after_assessment`（apps/api/tests/test_wealth_pick_confirm.py）；仓库根 `make test` 2081 passed（2026-11-28）
+- [x] 1.5 在 `docs/02-产品技术文档.md` 的理财一节补充接回流程
+  - 证据：`docs/02-产品技术文档.md` §7.5 新增「测评后接回原申购」「按序号指代产品时先确认」两条
 
 ## 2. 推荐偏好、对比上限与适合人群 〔后端｜5h〕
 - [ ] 2.1 推荐识别风险偏好词表（稳一点、保守、不想亏等收到 R2），上限取客户等级与偏好的较小值，卡片条件写「偏稳」，被筛掉的产品写原因
@@ -46,9 +51,12 @@
 - [ ] 7.5 用户在预览台验收对比卡、对比页和测评接回（未执行：等实现完成）
 
 ## 8. 序号指代产品的确认卡 〔后端｜4h〕
-- [ ] 8.1 对比和申购里出现序号时，按 `wealth_picks` 解析产品，暂存到会话 `wealth_pick_pending`，返回 `clarify` 产品确认卡（选项「是这几款」和「不是，我重新说」），说产品名时不出卡
-- [ ] 8.2 处理 `wealth_pick_confirm` 回传：核对 codes 与暂存一致后调用 `compare` 或 `propose_subscribe`，申购金额只用暂存的用户原话；取消时清除暂存并请用户说产品名
-- [ ] 8.3 后端测试覆盖规格「按序号指代产品时先确认」的 5 个场景；把现有「买第一个」类测试改成先点确认，`make test` 全部通过
+- [x] 8.1 对比和申购里出现序号时，按 `wealth_picks` 解析产品，暂存到会话 `wealth_pick_pending`，返回 `clarify` 产品确认卡（选项「是这几款」和「不是，我重新说」），说产品名时不出卡
+  - 证据：`wealth.py` 的 `_pick_confirm` 挂在 `compare` 开头和 `subscribe_flow`；`nlu` 的 `ordinal_mentions` 支持多个序号、混合产品名，排除「第一个账户」「第六件」等非产品量词；FAQ 对序号对比让路；模型路径 `agent/loop.py` 的 `_run_tool_call` 以用户原话为准。测试 `test_compare_by_ordinal_waits_for_confirmation`、`test_named_comparison_is_immediate`、`test_model_resolved_name_still_requires_ordinal_confirmation`、`test_other_ordinals_keep_their_intent`（apps/api/tests/test_wealth_pick_confirm.py）
+- [x] 8.2 处理 `wealth_pick_confirm` 回传：核对 codes 与暂存一致后调用 `compare` 或 `propose_subscribe`，申购金额只用暂存的用户原话；取消时清除暂存并请用户说产品名
+  - 证据：`wealth.py` 的 `pick_confirm_turn`（`agent/loop.py` 的 `_selection_turn` 分派），核对 pid、op、codes 和 30 分钟，一次性消费。测试 `test_subscribe_uses_saved_amount_once`、`test_mismatched_selection_is_consumed`、`test_old_card_cannot_confirm_or_cancel_replacement`、`test_cancel_asks_for_name`、`test_model_continuation_reissues_pick_until_clicked`（apps/api/tests/test_wealth_pick_confirm.py）
+- [x] 8.3 后端测试覆盖规格「按序号指代产品时先确认」的 5 个场景；把现有「买第一个」类测试改成先点确认，`make test` 全部通过
+  - 证据：`apps/api/tests/test_wealth_pick_confirm.py` 32 passed；`apps/api/tests/test_wealth.py` 的 `test_buy_by_ordinal_after_recommend`、`test_buy_by_ordinal_with_amount` 改为先点产品确认卡，98 passed；仓库根 `make test` 2081 passed（2026-11-28）
 
 ## 跟进
 - 适合人群的中括号占位文案，等产品确认后替换，替换后重新跑合规测试。
