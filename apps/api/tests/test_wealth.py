@@ -466,7 +466,7 @@ def test_redeem_requires_both_factors_and_executes_once(client):
 def test_redeem_closed_product_refused(client):
     card = only(say(client, "赎回安享90天"))
     assert card["type"] == "notice" and "封闭期" in card["text"]
-    assert only(say(client, "赎回5000稳盈30天"))["text"].startswith("你没有持有")
+    assert "没有找到对应的持仓" in only(say(client, "赎回5000稳盈30天"))["question"]
 
 
 def test_redeem_more_than_available(client):
@@ -812,3 +812,153 @@ def test_redeem_r4_after_downgrade_to_c1(client):
     set_profile(1)
     assert pass_auth(client, challenge)["status"] == "succeeded"
     assert not holding_of("WM06") and ledger_ok(client)
+
+
+def _add_redeem_holding(code: str, *, user_id: int = 1, closed: bool = False, principal: int = 123_456) -> int:
+    """按买入净值建立一笔持仓，返回这笔份额按当日净值计算的市值（分）。"""
+    with new_session() as db:
+        p = db.get(WealthProduct, code)
+        at = now() - timedelta(days=1 if closed else p.term_days + 1)
+        units = wm.units_for(principal - wm.bp_of(principal, p.sub_fee_bp), wealth.nav(p, at.date()))
+        db.add(WealthHolding(user_id=user_id, product_code=code, purchased_at=at,
+                             units_c=units, principal_fen=principal,
+                             matures_on=at.date() + timedelta(days=p.term_days) if p.term_days else None))
+        value = wm.value_fen(units, wealth.nav(p))
+        db.commit()
+        return value
+
+
+def _assert_redeem_100(card: dict, name: str) -> None:
+    assert card["type"] == "confirm" and card["level"] == "RED"
+    assert ["产品", name] in card["rows"]
+    assert ["赎回金额", "¥100.00"] in card["rows"]
+
+
+@pytest.mark.parametrize("sentence", ["灵泉日开9号赎回100元", "赎回灵泉9号 100"])
+def test_redeem_short_name_matches_whole_issue(client, sentence):
+    _add_redeem_holding("WM016")
+    _add_redeem_holding("WM026")
+    _assert_redeem_100(only(say(client, sentence)), "言行灵泉日开9号（虚构）")
+
+
+@pytest.mark.parametrize("code,sentence,name", [
+    ("WM016", "赎回灵泉日开9号", "言行灵泉日开9号（虚构）"),
+    ("WM111", "赎回稳享90天5号", "言行稳享90天5号（虚构）"),
+])
+def test_redeem_term_and_issue_prompt_for_amount(client, code, sentence, name):
+    value = _add_redeem_holding(code)
+    r = say(client, sentence)
+    assert not r["cards"]
+    assert f"{name}当前可赎回约 {wealth.fmt_yuan(value)} 元" in r["reply"]["text"]
+    _assert_redeem_100(only(say(client, "100 元", r["session_id"])), name)
+
+
+@pytest.mark.parametrize("sentence,name", [
+    ("言行灵泉日开9号赎回100元", "言行灵泉日开9号（虚构）"),
+    ("赎回活钱宝100", "言行活钱宝（虚构）"),
+    ("赎回 WM016 100", "言行灵泉日开9号（虚构）"),
+])
+def test_redeem_exact_name_alias_and_code(client, sentence, name):
+    _add_redeem_holding("WM016")
+    _assert_redeem_100(only(say(client, sentence)), name)
+
+
+def test_redeem_series_clarifies_each_product_with_available_value(client):
+    first = _add_redeem_holding("WM016") + _add_redeem_holding("WM016", principal=200_000)
+    second = _add_redeem_holding("WM026")
+    card = only(say(client, "赎回灵泉 100"))
+    assert card["type"] == "clarify" and len(card["options"]) == 2
+    assert {o["label"]: o["detail"] for o in card["options"]} == {
+        "言行灵泉日开9号（虚构）": f"可赎回约 {wealth.fmt_yuan(first)} 元",
+        "言行灵泉日开19号（虚构）": f"可赎回约 {wealth.fmt_yuan(second)} 元",
+    }
+
+
+def test_redeem_term_clarification_counts_only_open_lots(client):
+    available = _add_redeem_holding("WM111")
+    _add_redeem_holding("WM111", closed=True)
+    _add_redeem_holding("WM137", closed=True)
+    _add_redeem_holding("WM107")  # 同系列，180 天
+    card = only(say(client, "赎回稳享90天 100"))
+    assert card["type"] == "clarify"
+    due = holding_of("WM137")[0].matures_on
+    assert {o["label"]: o["detail"] for o in card["options"]} == {
+        "言行稳享90天5号（虚构）": f"可赎回约 {wealth.fmt_yuan(available)} 元",
+        "言行稳享90天31号（虚构）": f"可赎回 0.00 元（封闭中，{due:%Y-%m-%d} 到期）",
+    }
+
+
+def test_redeem_missing_issue_offers_all_redeemable_holdings(client):
+    _add_redeem_holding("WM026")
+    card = only(say(client, "赎回灵泉9号 100"))
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    assert {o["selection"]["code"] for o in card["options"]} == {"WM01", "WM06", "WM026"}
+
+
+def test_redeem_no_match_lists_every_redeemable_product_of_current_user(client):
+    from app.models import User
+
+    for code in ("WM008", "WM016", "WM026"):
+        _add_redeem_holding(code)
+    with new_session() as db:
+        other = User(name="另一位用户", phone_masked="138****0022")
+        db.add(other)
+        db.flush()
+        other_id = other.id
+        db.commit()
+    _add_redeem_holding("WM405", user_id=other_id)
+    card = only(say(client, "赎回远见精选 100"))
+    assert card["type"] == "clarify" and "没有找到对应的持仓" in card["question"]
+    expected = {"WM01", "WM06", "WM008", "WM016", "WM026"}  # WM04 仍在封闭期
+    assert len(card["options"]) == len(expected)
+    assert {o["selection"]["code"] for o in card["options"]} == expected
+    pid = card["options"][0]["selection"]["pid"]
+    with new_session() as db:
+        for opt in card["options"]:
+            code = opt["selection"]["code"]
+            p = db.get(WealthProduct, code)
+            units = db.scalars(select(WealthHolding.units_c).where(WealthHolding.user_id == 1,
+                                                                   WealthHolding.product_code == code)).one()
+            value = wm.value_fen(units, wealth.nav(p))
+            assert opt["label"] == p.name and opt["detail"] == f"可赎回约 {wealth.fmt_yuan(value)} 元"
+            assert opt["selection"] == {"type": "wealth_pick_confirm", "op": "redeem", "pid": pid, "code": code}
+
+
+@pytest.mark.parametrize("keep_closed", [True, False], ids=["closed-only", "no-holdings"])
+def test_redeem_no_match_without_available_holdings(client, keep_closed):
+    with new_session() as db:
+        for h in db.scalars(select(WealthHolding).where(WealthHolding.user_id == 1)):
+            if not keep_closed or h.product_code != "WM04":
+                h.status = "redeemed"
+        db.commit()
+    card = only(say(client, "赎回远见精选 100"))
+    assert card["type"] == "notice" and card["text"] == "你目前没有可以赎回的理财持仓。"
+
+
+def test_redeem_short_name_cancel_preserves_holding(client):
+    _add_redeem_holding("WM016")
+    units = holding_of("WM016")[0].units_c
+    card = only(say(client, "赎回灵泉9号 100"))
+    _assert_redeem_100(card, "言行灵泉日开9号（虚构）")
+    assert client.post(f"/api/actions/{card['action_id']}/cancel").json()["status"] == "cancelled"
+    assert holding_of("WM016")[0].units_c == units and balance(client) == BALANCE
+
+
+def test_redeem_picked_product_executes_after_face_and_sms(client):
+    from .helpers import pass_face, sms_code, verify
+
+    _add_redeem_holding("WM016")
+    _add_redeem_holding("WM026")
+    first_units, picked_units = holding_of("WM016")[0].units_c, holding_of("WM026")[0].units_c
+    r = say(client, "赎回灵泉 100")
+    selection = next(o["selection"] for o in only(r)["options"] if o["selection"]["code"] == "WM026")
+    card = only(say(client, "", r["session_id"], selection=selection))
+    _assert_redeem_100(card, "言行灵泉日开19号（虚构）")
+    out = confirm(client, card).json()
+    assert out["status"] == "awaiting_auth"
+    auth = out["card"]
+    assert pass_face(client, auth)["status"] == "awaiting_auth"
+    assert holding_of("WM026")[0].units_c == picked_units and balance(client) == BALANCE
+    assert verify(client, auth, "sms", sms_code(auth["challenge_id"]))["status"] == "succeeded"
+    assert 0 < holding_of("WM026")[0].units_c < picked_units
+    assert holding_of("WM016")[0].units_c == first_units and balance(client) == "28,750.32"

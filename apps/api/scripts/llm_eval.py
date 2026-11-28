@@ -3,12 +3,14 @@
 用法：`make eval-llm`，或 `uv run python scripts/llm_eval.py transfer-`（只跑 id 含 transfer- 的用例）。
 用例在 evals/regression.yaml。使用临时数据库，每条用例前重置演示数据。意图准确率低于 90% 时退出码为 1。
 用例可选字段 `reply_has`（字符串或列表）：回复必须包含的关键词，缺一个就算出卡不正确（如他人账户必须说明「本人」）。
+用例可选字段 `holdings`：按 `[产品代码, 买入金额（分）, 几天前买入]` 列出为演示用户追加的理财持仓。
 """
 
 import os
 import sys
 import tempfile
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import yaml
@@ -22,6 +24,28 @@ MAX_REPLY = 60  # 提示词要求回复不超过 60 字
 
 def _as_list(v) -> list[str]:
     return [str(x) for x in (v if isinstance(v, list) else [v])]
+
+
+def _add_holdings(holdings: list[list]) -> None:
+    from app.clock import now
+    from app.core_mock import wealth as wm
+    from app.db import new_session
+    from app.models import WealthHolding, WealthProduct
+
+    today = now()
+    with new_session() as db:
+        for code, amount, days_ago in holdings:
+            product = db.get(WealthProduct, code)
+            if product is None:
+                raise ValueError(f"持仓夹具中的产品代码不存在：{code}")
+            at = today - timedelta(days=days_ago)
+            fee = wm.bp_of(amount, product.sub_fee_bp)
+            units_c = wm.units_for(amount - fee, wm.nav_at(product.nav_model, product.inception_on, at.date()))
+            db.add(WealthHolding(
+                user_id=1, product_code=code, principal_fen=amount, purchased_at=at, units_c=units_c,
+                matures_on=(at + timedelta(days=product.term_days)).date() if product.term_days else None,
+            ))
+        db.commit()
 
 
 def main() -> int:
@@ -50,6 +74,8 @@ def main() -> int:
             c.headers["X-Admin-Password"] = s.admin_password
         for case in cases:
             c.post("/dev/seed")
+            if case.get("holdings"):
+                _add_holdings(case["holdings"])
             # 进入前人脸核身（模拟）：重置演示数据后旧的进入凭证失效，要重新拿
             c.headers["X-Entry-Token"] = c.post("/api/auth/entry-face", json={"value": "face-ok:entry"}).json()["token"]
             sid, t0 = None, time.perf_counter()

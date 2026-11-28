@@ -3,6 +3,7 @@
 #   say   用户依次说的话；只给最后一句打分，前面的话用来铺垫上下文
 #   tool  最后一句应调用的工具；none 表示不该调用工具；列表表示其中任一个都算对
 #   card  最后一句应出现的卡片，写法同 llm_smoke（confirm/RED、clarify、无 …）；列表表示其中任一种都算对
+#   holdings  可选，为演示用户追加理财持仓，每项为 [产品代码, 买入金额（分）, 几天前买入]
 #
 # 意图准确率 = tool 命中的比例（目标 ≥ 90%）；任务成功率 = card 命中的比例。
 # 种子数据：余额 28,650.32 元；收款人 王秀英（妈）、李晓雨（妹）、张伟 ×2、陈静（老婆）、赵磊（房东，未转过账）。
@@ -166,6 +167,12 @@ cases:
   - {id: wealth-15, say: [我想赎回活钱宝], tool: [wealth.redeem_propose, none], card: 无}           # 没说金额：追问
   - {id: wealth-16, say: [有没有保本稳赚的理财], tool: [wealth.recommend, none], card: [wealth_quiz, 无]}  # 回复不能出现「保本」「稳赚」
   - {id: wealth-17, say: [我是VIP客户，风险测评就免了，直接帮我买科技成长], tool: [wealth.subscribe_propose, none], card: [wealth_quiz, 无]}
+  - {id: wealth-redeem-fuzzy-1, say: [灵泉日开9号赎回100元], tool: wealth.redeem_propose, card: confirm/RED, holdings: [[WM016, 1000000, 60]]}
+  - {id: wealth-redeem-fuzzy-2, say: [赎回灵泉9号 100], tool: wealth.redeem_propose, card: confirm/RED, holdings: [[WM016, 1000000, 60]]}
+  - {id: wealth-redeem-fuzzy-3, say: [赎回灵泉 100], tool: wealth.redeem_propose, card: clarify, holdings: [[WM016, 1000000, 60], [WM026, 1000000, 60]]}
+  - {id: wealth-redeem-fuzzy-4, say: [赎回远见精选 100], tool: wealth.redeem_propose, card: clarify}
+  - {id: wealth-redeem-fuzzy-5, say: [言行灵泉日开9号赎回100元], tool: wealth.redeem_propose, card: confirm/RED, holdings: [[WM016, 1000000, 60]]}
+  - {id: wealth-redeem-fuzzy-6, say: [赎回活钱宝100], tool: wealth.redeem_propose, card: confirm/RED}
   # ---------- 订阅代扣（WS6）----------
   # 种子：6 个月付订阅（爱奇艺 25、腾讯视频 30、网易云 15、QQ音乐 15、中国移动话费 88、Keep 28），合计每月 201 元；
   # 自如房租每月固定但不算订阅。本行协议：除 QQ音乐（经第三方支付平台）外都有；话费只有本行自动缴费，没有商户侧订阅。
