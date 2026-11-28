@@ -132,3 +132,12 @@ export const api = {
   agenticConfig: () => get('/admin/agentic-config'),
   saveAgenticConfig: (enabled) => post('/admin/agentic-config', { enabled }),
 }
+
+// 场景接口（REQ-0007 D/H 系列）用的通用 HTTP 方法。5 号包也会导出同名 http，合并时以它为准。
+export const http = {
+  get,
+  post,
+  put: (url, body = {}) => request('PUT', url, body),
+  patch: (url, body = {}) => request('PATCH', url, body),
+  del: (url) => request('DELETE', url),
+}

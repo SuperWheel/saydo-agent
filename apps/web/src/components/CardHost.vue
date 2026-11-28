@@ -31,6 +31,7 @@ import PaymentOverviewCard from './cards/PaymentOverviewCard.vue'
 import ContactsCard from './cards/ContactsCard.vue'
 import PotDetailCard from './cards/PotDetailCard.vue'
 import PotsCard from './cards/PotsCard.vue'
+import TripCard from './cards/TripCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -64,14 +65,18 @@ const CARDS = {
   contacts: ContactsCard,
   pot_detail: PotDetailCard,
   pots: PotsCard,
+  trip: TripCard,
+  trip_draft: TripCard,
 }
 
-defineProps({ card: { type: Object, required: true } })
+const props = defineProps({ card: { type: Object, required: true } })
+// 后端出差对话出的是 clarify 卡（scene=travel，scene_data 带 trip_id 和 D15 结果），由行程卡显示
+const view = (c) => (c.type === 'clarify' && c.scene === 'travel' && c.scene_data?.trip_id ? TripCard : CARDS[c.type])
 const emit = defineEmits(['outcome', 'modify', 'select', 'say'])
 </script>
 
 <template>
-  <component :is="CARDS[card.type]" v-if="CARDS[card.type]" :card="card"
+  <component :is="view(props.card)" v-if="view(props.card)" :card="card"
              @outcome="emit('outcome', $event)" @modify="emit('modify')" @select="emit('select', $event)"
              @say="emit('say', $event)" />
   <NoticeCard v-else :card="{ level: 'warning', text: `这张卡片（${card.type}）当前版本还不能显示` }" />

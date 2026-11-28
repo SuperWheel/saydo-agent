@@ -1,0 +1,75 @@
+/* 行程卡与三个弹层共用的样式（REQ-0007 设计稿 travel.css 的写法，颜色、字号、圆角改用 theme.css 变量）。
+   全部挂在 .trip-ui 下面，不影响其他卡片；弹层 teleport 到 body，弹层根节点也带 .trip-ui。 */
+
+/* 条件框 */
+.trip-ui .cond { background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px var(--space-3); display: flex; align-items: flex-start; gap: var(--space-2); }
+.trip-ui .cond .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.trip-ui .cond .main { font-size: var(--fs-body); line-height: 21px; font-variant-numeric: tabular-nums; }
+.trip-ui .cond .main b { font-weight: 600; }
+.trip-ui .cond .from { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+
+/* 文字按钮 */
+.trip-ui .lk { flex: none; font: inherit; font-size: var(--fs-body); line-height: 21px; color: var(--brand); background: none; border: 0; padding: 0; cursor: pointer; }
+.trip-ui .lk.sm { font-size: var(--fs-sm); line-height: 20px; font-weight: 500; }
+.trip-ui .lk:disabled { color: var(--faint); cursor: default; }
+
+/* 段 */
+.trip-ui .sec { margin-top: 14px; }
+.trip-ui .sec-t { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
+.trip-ui .sec-t b { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; color: var(--muted); }
+.trip-ui .sec-t span { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.trip-ui .sp { flex: 1; }
+
+/* 徽标 */
+.trip-ui .bd { flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  font-size: var(--fs-xs); font-weight: 500; white-space: nowrap; }
+.trip-ui .bd.green { background: var(--green-soft); color: var(--green-ink); }
+.trip-ui .bd.yellow { background: var(--yellow-tint); color: var(--yellow-ink); }
+.trip-ui .bd.info { background: var(--info-soft); color: var(--info); }
+.trip-ui .bd.neutral { background: var(--surface); color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line); }
+.trip-ui .bd.void { background: var(--void-tint); color: var(--muted); }
+.trip-ui .bd.red { background: var(--red-soft); color: var(--red-ink); }
+
+/* 说明框 */
+.trip-ui .co { border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); font-size: var(--fs-sm); line-height: 20px; }
+.trip-ui .co.plain { background: var(--surface-2); color: var(--ink); }
+.trip-ui .co.yellow { background: var(--yellow-soft); color: var(--yellow-ink); }
+.trip-ui .co.red { background: var(--red-soft); color: var(--red-ink); }
+.trip-ui .co.green { background: var(--green-soft); color: var(--green-ink); }
+.trip-ui .co b { font-weight: 600; }
+.trip-ui .co.retry { display: flex; align-items: center; gap: var(--space-2); }
+.trip-ui .co.retry > span { flex: 1; }
+
+/* 键值行、合计框、说明 */
+.trip-ui .row .v { font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.trip-ui .sum { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); background: var(--surface-2);
+  border-radius: var(--radius-md); padding: var(--space-2) 10px; margin-top: var(--space-2); }
+.trip-ui .sum .k { color: var(--muted); font-size: var(--fs-sm); }
+.trip-ui .sum .mny { font-size: var(--fs-money-md); line-height: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.trip-ui .cap { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+
+/* 弹层里的单选列表 */
+.trip-ui .grp-t { font-size: var(--fs-sm); line-height: 20px; color: var(--muted); margin: var(--space-3) 0 var(--space-2); }
+.trip-ui .list { border-radius: var(--radius-md); overflow: hidden; box-shadow: inset 0 0 0 1px var(--line); background: var(--surface); }
+.trip-ui .ri { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: var(--space-2) var(--space-3);
+  font: inherit; font-size: var(--fs-body); line-height: 21px; color: var(--ink); text-align: left; background: none; border: 0;
+  box-shadow: inset 0 -1px 0 var(--line-soft); cursor: pointer; }
+.trip-ui .ri:last-child { box-shadow: none; }
+.trip-ui .ri .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.trip-ui .ri .tx span { font-size: var(--fs-xs); line-height: 18px; color: var(--muted); }
+.trip-ui .ri .val { font-variant-numeric: tabular-nums; font-weight: 600; }
+.trip-ui .ri:disabled { color: var(--faint); cursor: default; }
+.trip-ui .ri:disabled .tx span { color: var(--faint); }
+
+/* 单选卡（售罄的关注方式、售后三选一） */
+.trip-ui .opk { border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.trip-ui .opk + .opk { margin-top: var(--space-3); }
+.trip-ui .opk .r1 { display: flex; align-items: center; gap: 10px; font-size: var(--fs-body); line-height: 21px; font-weight: 600; }
+.trip-ui .opk .r1 .bd { margin-left: auto; }
+.trip-ui .opk .d { font-size: var(--fs-sm); line-height: 20px; color: var(--ink-2); }
+.trip-ui .opk .end { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.trip-ui .opk.on { border-color: var(--brand); background: var(--brand-soft); }
+.trip-ui .opk.on .sum, .trip-ui .opk.on .list { background: var(--surface); }
+.trip-ui .opk.on .row { padding: 3px 0; }
+.trip-ui .opk.dis { color: var(--faint); }
+.trip-ui .opk.dis .d { color: var(--faint); }
