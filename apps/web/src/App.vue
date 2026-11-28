@@ -9,6 +9,7 @@ import EntryFace from './components/EntryFace.vue'
 import LoginPhone from './components/LoginPhone.vue'
 import LinkLanding from './components/LinkLanding.vue'
 import AccountSettings from './components/AccountSettings.vue'
+import McpSettings from './components/McpSettings.vue'
 import ModelSettings from './components/ModelSettings.vue'
 import WecomSettings from './components/WecomSettings.vue'
 import KnowledgeSettings from './components/KnowledgeSettings.vue'
@@ -442,14 +443,14 @@ async function submitPassword(action) {
   return true
 }
 
-// 设置：「账号」页签谁都能看；模型、企业微信、知识检索走 /admin，切过去时才要运营口令，口令不对或取消就留在「账号」
+// 设置：「账号」「MCP 连接」页签谁都能看；模型、企业微信、知识检索走 /admin，切过去时才要运营口令，口令不对或取消就留在原页签
 async function openSettings(tab = 'account') {
-  if (tab !== 'account' && !(await unlockAdmin())) return
+  if (tab !== 'account' && tab !== 'mcp' && !(await unlockAdmin())) return
   settingsTab.value = tab
   settingsOpen.value = true
 }
 
-const beforeSettingsTab = (name) => (name === 'account' ? true : unlockAdmin())
+const beforeSettingsTab = (name) => (name === 'account' || name === 'mcp' ? true : unlockAdmin()) // 「MCP 连接」是静态展示，不要口令
 
 async function onSettingsChanged() {
   try { llm.value = (await api.health()).llm } catch { /* 下次刷新再取 */ }
@@ -561,6 +562,9 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
         <van-tab title="账号" name="account">
           <AccountSettings v-if="settingsOpen && settingsTab === 'account'" :me="me" :auth-mode="authMode"
                            @reset="onMineReset" @logout="onLogout" />
+        </van-tab>
+        <van-tab title="MCP 连接" name="mcp">
+          <McpSettings v-if="settingsOpen && settingsTab === 'mcp'" />
         </van-tab>
         <van-tab title="模型" name="model">
           <ModelSettings v-if="settingsOpen && settingsTab === 'model'" @changed="onSettingsChanged" />
