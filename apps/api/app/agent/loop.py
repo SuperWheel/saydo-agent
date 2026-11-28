@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from openai.types.chat import ChatCompletionMessageToolCall
 from sqlalchemy import select
@@ -20,7 +20,7 @@ from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
 from ..models import ChatMessage, ChatSession, Contact, PendingAction, User
-from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, resolve_payee, rule_intent
+from ..nlu import amounts_in, names_merchant, narrow_payees, ordinal_index, parse_amount, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
@@ -34,9 +34,9 @@ from ..tools.gateway import GatewayError, ToolViolation, run_read_tool
 from ..tools.transfer import aa_status, propose, propose_aa
 from ..tools.wealth import rule_turn as wealth_rule_turn
 from ..tools.automation import edit_order, pick_option
-from ..tools import contact, payment, register_pot_tools
+from ..tools import contact, payment, register_pot_tools, wealth
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
-from ..tools.wealth import buy_from_card, submit_quiz
+from ..tools.wealth import buy_from_card, pick_confirm_turn, submit_quiz
 from . import planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
 from .llm import LLMError, get_llm
@@ -216,6 +216,25 @@ def _run_tool_call(ctx: ToolContext, tc) -> ToolResult:
         args = json.loads(tc.function.arguments or "{}")
         if not isinstance(args, dict):
             raise GatewayError("参数必须是对象")
+        # 模型可能把序号或尚未确认的选项改写成产品名。
+        if spec.name in ("wealth.compare", "wealth.subscribe_propose") and ctx.user_texts:
+            original = ctx.user_texts[0]
+            op = "compare" if spec.name == "wealth.compare" else "subscribe"
+            product_key = "products_text" if op == "compare" else "product_text"
+            pending = (ctx.session.state or {}).get("wealth_pick_pending") or {}
+            if isinstance(args.get(product_key), str):
+                if ordinal_index(original) is not None:
+                    args[product_key] = original
+                    if op == "subscribe" and isinstance(args.get("amount_text"), (str, int, float, type(None))):
+                        fen = parse_amount(str(args.get("amount_text") or ""))
+                        if fen is None or not wealth._amount_from_user(ctx.db, fen, [original]):
+                            args["amount_text"] = wealth.amount_text_in(ctx.db, original)
+                elif pending.get("op") == op and not wealth.find_products(ctx.db, original):
+                    args[product_key] = pending["user_text"]
+                    if op == "subscribe" and isinstance(args.get("amount_text"), (str, int, float, type(None))):
+                        args["amount_text"] = pending.get("amount_text")
+                    # 重发的卡也要保留最初的金额证据，不能把「继续」当成申购原话。
+                    ctx = replace(ctx, user_texts=[pending["user_text"]])
         result = run_read_tool(spec, ctx, args)
     except (GatewayError, json.JSONDecodeError, TypeError) as e:
         result = ToolResult({"status": "error", "message": str(e)})
@@ -663,6 +682,8 @@ def _selection_turn(ctx: ToolContext, selection: dict) -> str:
         return _apply(ctx, pick_option(ctx, str(selection.get("sku") or "")[:8]))
     if selection.get("type") == "wealth_buy":  # 理财产品详情卡上的「申购」：和说出来走同一个提议工具
         return buy_from_card(ctx, selection)
+    if selection.get("type") == "wealth_pick_confirm":
+        return pick_confirm_turn(ctx, selection)
     if selection.get("type") == "card_bind":  # 绑卡卡片上点选一张或输入后四位：和说「绑定尾号1234的卡」走同一个提议工具
         tail = str(selection.get("tail") or "")[:8]
         return _apply(ctx, propose_bind(ctx, tail, pool_id=selection.get("pool_id") and str(selection["pool_id"])[:4],
