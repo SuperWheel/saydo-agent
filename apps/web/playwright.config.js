@@ -1,6 +1,6 @@
 // 端到端测试（演示主线）：只跑规则模式，不调模型、不花 API 费用。
 // 自己起一套前后端（8765 / 5174），不碰 make dev 的 8000 / 5173，也不读仓库根目录的 .env。
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
@@ -13,6 +13,9 @@ const envFile = join(tmp, 'empty.env') // 空配置文件：SAYDO_ENV_FILE 指�
 writeFileSync(envFile, '')
 
 const API_BASE = `http://127.0.0.1:${API_PORT}`
+const apiPython = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python'
+const apiRunner = existsSync(new URL(`../api/${apiPython}`, import.meta.url))
+  ? `"${apiPython}" -m uvicorn` : 'uv run uvicorn'
 
 export default defineConfig({
   testDir: './e2e',
@@ -35,7 +38,7 @@ export default defineConfig({
   }],
   webServer: [
     {
-      command: `uv run uvicorn app.main:app --host 127.0.0.1 --port ${API_PORT}`,
+      command: `${apiRunner} app.main:app --host 127.0.0.1 --port ${API_PORT}`,
       cwd: '../api',
       url: `${API_BASE}/api/health`,
       reuseExistingServer: false,
@@ -55,7 +58,7 @@ export default defineConfig({
       },
     },
     {
-      command: `npx vite --port ${WEB_PORT} --strictPort`,
+      command: `node node_modules/vite/bin/vite.js --port ${WEB_PORT} --strictPort`,
       url: `http://127.0.0.1:${WEB_PORT}`,
       reuseExistingServer: false,
       timeout: 60_000,
