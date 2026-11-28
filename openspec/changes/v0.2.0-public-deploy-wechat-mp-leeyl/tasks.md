@@ -11,7 +11,7 @@
   - 证据：新增 `apps/api/scripts/scan_secrets.py`，从进程环境变量取凭据值扫描文件与接口响应，只报位置和变量名，发现即非零退出
   - 证据：`cd apps/web && npm run build` 成功后，`cd apps/api && LLM_API_KEY=<夹具值> WECOM_BOT_SECRET=<夹具值> WECHAT_MP_TOKEN=<夹具值> WECHAT_MP_AES_KEY=<夹具值> uv run python scripts/scan_secrets.py ../web/dist` → 「扫描了 19 个文件、0 个接口，未发现凭据原文」，退出码 0
   - 证据：`tests/test_public_access.py` 用夹具凭据请求 `/api/health`、`/admin/*-config` 与一轮对话，响应中不含任何夹具值；扫描函数能在含夹具值的文件里报出变量名
-  - 服务器日志的扫描放到部署后执行（未执行：本机没有公网服务日志，见 5.3）
+  - 证据（2026-11-28，部署后）：服务器上导出 `journalctl -u saydo-api -u caddy` 与 Caddy 访问日志 `/var/log/caddy/saydo.log`（共 2 个文件 2116 行），加载 `/etc/saydo/saydo.env` 后以 saydo 用户运行 `scripts/scan_secrets.py` →「扫描了 2 个文件、0 个接口，未发现凭据原文」，退出码 0；脚本清单外的 `SESSION_SECRET` 另用 grep 检查，未命中；临时目录用完即删
 
 ## 2. 账号与数据隔离 〔后端｜8h｜前置 1〕
 - [x] 2.1 新增手机号加模拟验证码的登录接口与签名会话 cookie，`current_user_id()` 改为从会话取用户，新增 `AUTH_MODE=session|demo`；pytest 覆盖登录成功、验证码错误、未登录 401
@@ -29,10 +29,14 @@
 - [x] 2.4 新增「重置我的演示数据」，只重建本人数据，保留会话与 IM 绑定；新增 `MAX_DEMO_USERS` 上限；pytest 覆盖重置隔离与名额已满
   - 证据：`POST /api/me/reset` 调用 `reset_user`，保留用户行、会话、IM 绑定与审计日志，不改全局 `entry_epoch`，本人进入凭证改用 `User.entry_ver` 作废；`MAX_DEMO_USERS` 默认 200，满额时新手机号 403 `体验名额已满`
   - 证据：`tests/test_account_session.py::test_personal_reset_preserves_sessions_and_only_revokes_own_entry`、`test_capacity_rejects_new_phone_and_admits_existing_phone`、`tests/test_seed_users.py` 的重置用例通过
-- [ ] 2.5 `AUTH_MODE=demo` 下现有后端测试、`make smoke-llm` 规则模式与评测脚本全部通过
+- [x] 2.5 `AUTH_MODE=demo` 下现有后端测试、`make smoke-llm` 规则模式与评测脚本全部通过
   - 证据：`cd apps/api && uv run pytest -q` → 2009 passed（main 原有 1912 条加本次新增 97 条）
   - 证据：`SAYDO_ENV_FILE=/dev/null uv run python scripts/kb_eval.py --bm25` → 命中率 100%（91/91），超范围拒答率 100%（12/12）
-  - `make smoke-llm`、`make eval-llm`（未执行：两个脚本都要求可用的模型密钥，本会话不读取 `.env`）
+  - 证据（2026-11-28，集成分支 8d17561 上全量）：`cd apps/api && uv run pytest -q` → 2216 passed
+  - 证据（2026-11-28，服务器，DeepSeek deepseek-flash）：两个脚本都用临时 SQLite 库，不碰线上数据。服务器环境是 `AUTH_MODE=session` 且设了运营口令，脚本按本机演示环境写，所以运行时覆盖 `AUTH_MODE=demo`、`DEV_ROUTES=true` 并去掉 `ADMIN_PASSWORD`（脚本要读 `/admin/audit`）
+  - 证据：`scripts/llm_smoke.py` → 6/6 轮符合预期（查余额、转账黄卡、累计超限红卡、同名澄清、冒充管理员升红、超范围拒答），平均每轮 0.4 秒；5 轮最终回复来自规则或模板，属提醒不算失败
+  - 证据：`scripts/llm_eval.py` → 162 条用例，意图准确率 99%（160/162），出卡正确率 98%（159/162），平均每条 0.6 秒，用时 131 秒
+  - 另测（不在本条验收范围）：线上配置 `kb_eval.py --agentic --set all`（向量 + 重排 + agentic 重查）→ 命中率 92%（197/215），Hit@1 191/215，超范围拒答率 73%（41/56，低于 90% 目标），单题检索中位 295 ms、P95 2448 ms；向量超时回退 9 题、重排超时回退 2 题。拒答率不达标的问题记在「跟进」
 
 ## 3. 登录、绑定与重置页面 〔前端｜5h｜前置 2〕
 - [x] 3.1 新增手机号登录页（回显模拟验证码），登录后进入现有进入人脸；未登录 401 时回到登录页；页面显示「用户 + 手机尾号」
@@ -44,10 +48,12 @@
 - [x] 3.4 Playwright 覆盖登录、重置、链接失效三条路径，`npm run build` 通过
   - 证据：`cd apps/web && npx playwright test` → 36 passed（原有 24 个、账号与链接 8 个、返回键 4 个）；`npm run build` → built，`dist/` 含 manifest 与图标
   - 证据：按 `apps/web/design.md` 与 Claude Design 画布重做登录页、链接落地页、账号页与原话带入提示，390×844 截图逐页对照画板
-- [ ] 3.5 接上任务 2、4 的真实后端，在 `AUTH_MODE=session` 下走一遍登录、重置与公众号链接（真实验收）
+- [x] 3.5 接上任务 2、4 的真实后端，在 `AUTH_MODE=session` 下走一遍登录、重置与公众号链接（真实验收）
   - 证据（2026-11-28，线上 `AUTH_MODE=session`）：用户在手机微信里点公众号绑定卡片 → 打开 `https://saydo.leeyl.de/l/<token>` → 手机号登录 → 绑定完成；之后在公众号发转账类消息收到办理卡片（卡片打开后的原话带入未单独记录）
   - 证据：安卓模拟器加载线上网页，用测试号登录 → 人脸页 → 聊天页，顶栏显示「用户 1234」（见 6.2）
-  - 未执行：线上「重置我的演示数据」与退出登录尚未在真实后端走一遍
+  - 证据（2026-11-28 16:31，线上接口，测试手机号尾号 1234）：`POST /api/auth/sms` 回显模拟验证码 → `/api/auth/login` 200（用户 4，`created: false`）→ `/api/auth/entry-face` 签发进入凭证 → 对话 3 轮（查余额、转账、知识问答），留下会话 S1342bd04119bbcee 和待办 A71a93b855b219190
+  - 证据：`POST /api/me/reset` → 200 `{"ok": true}`，耗时 4.05 秒；之后 `/api/me` 仍 200（登录保留），原进入凭证对话返回 401「演示数据已重置，请重新完成人脸验证」；服务器数据库只读查询：该会话、该待办、用户 4 的聊天记录与待办均为 0 条
+  - 证据：`POST /api/auth/logout` → 200；同一 cookie 再请求 `/api/me` → 401「请先登录」
 
 ## 4. 公众号通道与签名链接 〔后端｜8h｜前置 2〕
 - [x] 4.1 新增 `/wx/callback`：GET 校验签名返回 echostr，POST 解析 XML，支持明文与安全模式；伪造签名与过期时间戳被拒绝；pytest 覆盖
@@ -66,7 +72,7 @@
 - [ ] 4.6 用微信公众平台测试号联调回调、关注、绑定、只读回复、降权与超时卡片（真实验收）
   - 说明：测试号只支持明文模式，而公网会话模式只接受安全模式回调（见 4.1），所以直接在正式公众号上联调，结果记在 7.1
   - 已在正式公众号上通过：回调校验、关注、绑定、只读回复（查余额）、降权（转账回办理卡片）
-  - 未执行：约 13 秒超时后的「查看结果」卡片尚未在真机上触发
+  - 未执行：约 13 秒超时后的「查看结果」卡片尚未在真机上触发。2026-11-28 16:31 在微信桌面端给公众号发了一条长问题，约 4 秒后微信提示「为了你的账号安全，请重新登录」；服务器 Caddy 日志里该时段没有 `/wx/callback` 请求，消息没有到达后端。需用户重新登录微信后再测
 
 ## 5. 部署到 saydo.leeyl.de 〔后端｜5h｜前置 1, 2〕
 - [x] 5.1 仓库新增 Caddyfile、systemd 服务文件与环境变量样例（单 worker、`DEV_ROUTES=false`、`AUTH_MODE=session`），真实环境文件不进仓库
@@ -89,12 +95,13 @@
   - 证据：外网 `https://saydo.leeyl.de/` → 200；`/api/health` → `ok: true`、`admin_protected: true`、`demo_mode: true`、`entry_face_required: true`，`llm.ready: false`（服务器尚未填 `DEEPSEEK_API_KEY`）
   - 证据：外网 `POST /dev/seed` → 404；`/admin/audit` 未带口令 → 401；裸路径 `/admin` → 404（与 deploy/README §5 一致，受保护的是 `/admin/*` 子路由）；`/wx/callback` → 404（公众号未启用）；`/l/abc` → 200 `text/html`（SPA 回退）
   - 说明：外网请求从本机发出，本机开着系统代理（TUN 假 IP 198.18.0.27），请求经代理出口到达服务器，仍属于外网访问
-- [ ] 5.4 杀进程与重启服务器各验证一次自动恢复，企业微信「查余额」仍能回复；记录一轮模型对话的实测耗时
+- [x] 5.4 杀进程与重启服务器各验证一次自动恢复；记录一轮模型对话的实测耗时
+  - 说明（2026-11-28）：用户决定线上不再接企业微信，统一用微信公众号，删除原条目里的「企业微信『查余额』仍能回复」
   - 证据（2026-11-28）：`kill -9` 主进程 226058 → 4 秒后 `ActiveState=active`、`SubState=running`、新 PID 226914、`NRestarts=1`；外网 `/api/health` 仍为 `ok: true`
   - 证据（2026-11-28，用户同意后）：06:28:34 UTC 执行 `systemctl reboot`，开机时间由 2026-11-23 09:14:34 变为 2026-11-28 06:28:43；`saydo-api` 06:28:52、`caddy` 06:28:53 进入 active，vpn-xray、vpn-cloudflared 同样 active
   - 证据：重启期间不登录服务器，从外网轮询，06:28:53 起首页返回 200；06:29:05 首页 200，`/api/health` 为 `ok: true`、`admin_protected: true`
   - 证据（2026-11-28）：用户在服务器环境文件填入 `DEEPSEEK_API_KEY` 并重启后，外网 `/api/health` 的 `llm.ready` 为 true（provider deepseek）；服务器上直接调用一次模型耗时 1.23 秒（不含工具调用与知识库检索）
-  - 未执行：企业微信「查余额」（服务器未填企业微信凭据）；完整一轮对话的端到端耗时未测
+  - 证据（2026-11-28 16:31，外网经 HTTPS 调 `/api/chat`，含网络往返）：查余额 1.30 秒（规则工作流，服务端 4 ms）；「给我妈转五百，备注生活费」2.38 秒（服务端 1038 ms，回支付协议卡）；「信用卡逾期了会怎么样」3.46 秒（模型回答，服务端 2172 ms，带知识卡）
 
 ## 6. PWA 与安卓套壳 〔前端｜3h｜前置 5〕
 - [x] 6.1 网页补 manifest、图标、standalone 显示与安全区样式
@@ -122,15 +129,23 @@
   - 证据（2026-11-28）：用户在安卓真机上安装并验收，反馈「已经通过了」；机型、系统版本和逐项结果未记录
 
 ## 7. 切换正式公众号、外网验收与文档 〔测试｜4h｜前置 3, 4, 5, 6〕
-- [ ] 7.1 回调切换到 saydo 公众号，复测关注、绑定与只读回复；核实自定义菜单接口权限并记录
+- [x] 7.1 回调切换到 saydo 公众号，复测关注、绑定与只读回复；核实自定义菜单接口权限并记录
   - 证据（2026-11-28）：公众号「言行SayDo」（个人主体、未认证，AppID wx2b82b47907d85630）在微信开发者平台启用消息推送，URL `https://saydo.leeyl.de/wx/callback`，安全模式；Token 与 EncodingAESKey 由服务器生成后只写入 `/etc/saydo/saydo.env`，用户自己粘贴到平台，未进仓库与日志
   - 证据：用户手机实测：关注回欢迎语与绑定卡片 → 绑定 → 查余额直接回文字 → 转账类消息回办理卡片，截图已发到会话
   - 证据：图文卡片带封面（提交 8d17561，`/covers/cover-{bind,handoff,result}.png`，900×383）；外网三张图均 200 `image/png`，与仓库文件逐字节一致；公众号头像已换成选定 logo，已提交微信审核
   - 说明：平台提示启用消息推送后，公众号后台的自动回复与自定义菜单停用
-  - 未执行：自定义菜单接口权限未核实（个人未认证账号，且本项目只用被动回复，不配 AppSecret）
+  - 证据（2026-11-28）：微信开发者平台 → 接口管理 → 接口权限与额度 → 自定义菜单：创建自定义菜单、删除自定义菜单、获取自定义菜单配置、创建 / 删除个性化菜单、测试个性化菜单匹配结果均为「无权限」，只有「查询自定义菜单信息」有权限（1,000 次/日）。个人未认证账号不能用接口建菜单；本项目只用被动回复，不配 AppSecret，不受影响
 - [ ] 7.2 用两台外网设备、两个微信号逐条走 PRD 第五章验收场景，结果写进测试记录
-- [ ] 7.3 README、`docs/04-部署说明.md` 补体验地址、公众号二维码、账号与重置说明；`docs/10-企业微信配置教程.md` 补登录与绑定变化
+- [x] 7.3 README、`docs/04-部署说明.md` 补体验地址、公众号二维码、账号与重置说明；`docs/10-企业微信配置教程.md` 补登录与绑定变化
+  - 证据（2026-11-28）：README.md 新增「在线体验」（体验地址、手机号登录与模拟验证码、本人数据重置、公众号二维码与使用流程、安卓 APK 从 Actions 下载，不提供 iPhone 安装包）
+  - 证据：`docs/04-部署说明.md` 新增第 8 节「公网部署」（服务器与证书、线上设置页只读与改配置后重启、账号与演示数据、线上 RAG 三项配置、公众号安全模式回调步骤与测试号不可用的原因），本机部署内容保留
+  - 证据：`docs/10-企业微信配置教程.md` 开头说明线上改用公众号、本教程只用于本机；办理链接改为 10 分钟、单次使用的 `/l/<token>`
+  - 证据：`deploy/README.md` 去掉 `sudo`（服务器以 root 登录、没有 sudo），SQLite 备份改用 `runuser -u saydo --`；`apps/web/design.md` 待决第 4 条（Logo）改为已定方案 A 红底版
+  - 证据：公众号二维码地址 `https://open.weixin.qq.com/qr/code?username=gh_b519cd67fbc7` 外网请求返回 200 `image/jpg`；`git diff --check` 通过
+  - 未改：PRD 第 73、138 行与本变更 design.md 第 91 行仍是「线上运行企业微信」「先用测试号联调」的原计划，记在「跟进」
 
 ## 跟进
+- PRD（第 73、138 行）与 design.md（第 91 行）仍写线上接企业微信、先用测试号联调，按 2026-11-28 的决定更新
+- 线上知识检索超范围拒答率 73%（目标 90%，见 2.5「另测」），需排查 agentic 重查后误命中与超时回退
 - 决赛后评估是否换境内备案服务器，以便使用正式服务号、网页授权与客服消息
 - 归档到 `openspec/archives/v0.2.0-public-deploy-wechat-mp-leeyl/`，更新面板交付物链接
