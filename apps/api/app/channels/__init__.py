@@ -25,7 +25,7 @@ from ..config import get_settings
 from ..clock import now
 from ..models import ChatSession, ImBinding, ImHandoff, PendingAction, User
 from ..nlu import rule_intent
-from ..security import mask_pii
+from ..security import mask_pii, password_service
 
 MAX_REPLY = 200  # IM 回复字数上限：结论加几行要点，明细回 App 看
 MORE = "完整明细请在言行 App 查看。"
@@ -110,7 +110,16 @@ def im_turn(db: Session, *, channel: str, external_id: str, text: str, user_id: 
     if not text:
         db.commit()
         return ImReply(TEXT_ONLY)
+    session = db.get(ChatSession, b.session_id) if b.session_id else None
+    after_guidance = session is not None and (session.state or {}).get("password_channel_guidance")
+    if password_service.needs_secure_channel(text) or after_guidance and password_service.is_code_reply(text):
+        result = handle_turn(db, user_id=b.user_id, session_id=b.session_id, text=text, channel=channel)
+        b.session_id = result.session_id
+        db.commit()
+        return ImReply(result.text, downgraded=True, trace_id=result.trace_id)
     if wants_write(text):
+        if after_guidance:
+            session.state = {k: v for k, v in session.state.items() if k != "password_channel_guidance"}
         trace_id = secrets.token_hex(8)
         audit.record(db, trace_id, "channel_downgraded", {"channel": channel, "stage": "intent",
                                                           "text": mask_pii(text)}, b.session_id)

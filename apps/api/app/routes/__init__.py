@@ -75,7 +75,8 @@ def chat(body: ChatIn, db: Session = Depends(get_db), user_id: int = Depends(cur
     if not body.text.strip() and not body.selection:
         raise HTTPException(400, "消息不能为空")
     r = handle_turn(db, user_id=user_id, session_id=body.session_id, text=body.text, selection=body.selection)
-    return {"session_id": r.session_id, "trace_id": r.trace_id, "reply": {"text": r.text, "source": r.source,
+    return {"session_id": r.session_id, "trace_id": r.trace_id, **({"hide_user_text": True} if r.hide_user_text else {}),
+            "reply": {"text": r.text, "source": r.source,
             "ai_generated": r.ai_generated, "workflow": r.workflow, "elapsed_ms": r.elapsed_ms}, "cards": r.cards}
 
 
