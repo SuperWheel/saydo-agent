@@ -141,7 +141,7 @@ def test_rule_main_chain_assess_recommend_subscribe(client):
     assert rec["items"] and all(i["risk_n"] <= 3 for i in rec["items"])
     filtered = {f["name"]: f["reason"] for f in rec["filtered"]}
     assert "均衡配置混合（虚构）" in filtered and "科技成长股票（虚构）" in filtered
-    assert "高于你的 C3 平衡型" in filtered["科技成长股票（虚构）"]
+    assert "高于你的风险承受能力 C3 平衡型" in filtered["科技成长股票（虚构）"]
     assert rec["diff"] and compliant(rec)
 
     # 申购：🔴 + 风险揭示 → 确认 → 人脸 + 短信 → 回执
