@@ -63,7 +63,8 @@ def test_suggestion_respects_stated_date_and_eligible_purchase_minimum(client):
     set_profile(2)
     set_balance(160_050)
     with new_session() as db:
-        db.get(WealthProduct, "WM01").status = "closed"
+        for p in db.scalars(select(WealthProduct).where(WealthProduct.risk_level <= 2, WealthProduct.code != "WM02")):
+            p.status = "closed"  # 只留 WM02 一款在售适当产品
         db.get(WealthProduct, "WM02").min_purchase_fen = 98_765
         db.get(WealthProduct, "WM04").min_purchase_fen = 200
         db.commit()
