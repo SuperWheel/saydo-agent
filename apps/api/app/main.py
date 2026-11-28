@@ -15,6 +15,7 @@ from .config import get_settings
 from .core_mock.seed import catch_up, seed
 from .db import Base, init_engine, new_session
 from .knowledge import warm_embeddings
+from .mcp_catalog.api import router as mcp_catalog_router
 from .routes import admin, api, dev, public
 from .routes.link import router as link_router
 from .scenes import api as scene_api, commerce, travel, utility
@@ -95,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(link_router)
     app.include_router(wechat_mp.router)
     app.include_router(api)
+    app.include_router(mcp_catalog_router)
     for router in (scene_api.router, commerce.router, utility.router, travel.router):
         app.include_router(router)
     app.include_router(admin)
