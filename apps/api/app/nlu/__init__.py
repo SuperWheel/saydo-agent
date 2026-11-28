@@ -75,10 +75,11 @@ def _tail_in(text: str) -> str | None:
     return (m := _TAIL.search(text)) and m.group(1)
 
 
-def narrow_payees(candidates: list[Contact], text: str) -> list[Contact]:
-    """同名候选里按话里提到的备注或尾号再筛一次；筛不出来就原样返回，由上层追问。"""
+def narrow_payees(candidates: list[Contact], text: str, *, keep_unmatched: bool = True) -> list[Contact]:
+    """同名候选里按备注或尾号筛选；普通查找没有匹配时保留名单。"""
     tail = _tail_in(text)
-    return [c for c in candidates if c.tail == tail or c.note and c.note in text] or candidates
+    matches = [c for c in candidates if c.tail == tail or c.note and c.note in text]
+    return candidates if keep_unmatched and not matches else matches
 
 
 @dataclass

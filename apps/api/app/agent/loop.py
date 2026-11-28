@@ -20,8 +20,8 @@ from ..cards import auth_reply, notice_card
 from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
-from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
-from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, public_guidance_query, quoted_bank_edit, requests_credit_line_change, resolve_payee, rule_intent
+from ..models import AuditLog, ChatMessage, ChatSession, PendingAction, User
+from ..nlu import amounts_in, names_merchant, parse_amount, public_guidance_query, quoted_bank_edit, requests_credit_line_change, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
@@ -32,7 +32,7 @@ from ..tools.card import propose_bind, propose_unbind, rule_turn as card_rule_tu
 from ..tools.knowledge import rule_turn as kb_rule_turn
 from ..tools.subscription import rule_turn as sub_rule_turn
 from ..tools.gateway import GatewayError, ToolViolation, run_read_tool
-from ..tools.transfer import aa_status, propose, propose_aa
+from ..tools.transfer import aa_status, answer_payee_question, propose, propose_aa
 from ..tools.wealth import rule_turn as wealth_rule_turn
 from ..tools.automation import edit_order, pick_option
 from ..tools import contact, payment, register_pot_tools
@@ -127,6 +127,10 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         text_out, source = "信用卡授信额度调整须由发卡行审批。请通过发卡行官方 App 或客服申请。本助手可查询现有额度、设置单笔或单日交易限额。", "rule"
     elif not public_query and not guard.suspicious and (warning := transfer_warning.handle(ctx, guard.text)):
         text_out, source = _apply(ctx, warning), "rule"
+    elif not (public_query or guard.suspicious) and (payee_answer := answer_payee_question(ctx, guard.text)) is not None:
+        text_out, source, on_workflow = _apply(ctx, payee_answer), "rule", get_settings().workflow_enabled
+        if on_workflow and (contact_id := payee_answer.data.get("contact_id")) is not None:
+            _record_workflow(ctx, "transfer.propose", {"contact_id": contact_id})
     elif recovery := pending_transfer.handle(ctx, guard.text):
         text_out, source, on_workflow = _apply(ctx, recovery), "rule", True
     elif accepts_recommendation(ctx, guard.text):
@@ -550,30 +554,19 @@ def _intent_key(text: str) -> str:
     return f"{ri.intent}:{ri.slots['op']}" if ri.slots.get("op") else ri.intent
 
 
-def _payee_answer(ctx: ToolContext, text: str) -> int | None:
-    """同名追问（两个张伟）时用户打字回答「同事那个」「尾号0921的」：按备注 / 尾号能唯一确定就返回那位收款人。"""
-    pq = (ctx.session.state or {}).get("pending_question") or {}
-    if pq.get("kind") != "payee" or "transfer" not in FAST_INTENTS:
-        return None
-    candidates = [c for c in (ctx.db.get(Contact, i) for i in pq["contact_ids"]) if c and c.user_id == ctx.user_id and c.status == "active"]
-    narrowed = narrow_payees(candidates, text)
-    return narrowed[0].id if len(candidates) > 1 and len(narrowed) == 1 else None
-
-
 def _fast_path(ctx: ToolContext, guard) -> tuple[str, dict] | None:
     """这句话是一个固定流程，且规则引擎拿得到全部参数时直接走规则（确定性工作流），不调模型。返回模型路径上
     对应的工具名和参数（写历史用），不走工作流时返回 None。
     模型路径要一到两次调用（7–13 秒），规则是毫秒级；出的卡片、确认和验证流程完全一样，都过同一套安全外壳。
 
-    条件：没有注入嫌疑；有待回答的追问时只接「同事那个」这种能唯一确定收款人的回答；整句和每个分句都是同一个
+    条件：没有注入嫌疑；当前没有待回答的追问；整句和每个分句都是同一个
     白名单意图（问了两件事交给模型）；多轮里有指代（「她也转 500」「刚才那个取消掉」）交给模型；
     转账要找得到收款人、说了金额；取消订阅要点名商户。"""
     if not get_settings().workflow_enabled or guard.suspicious:
         return None
     text = guard.text
     if (ctx.session.state or {}).get("pending_question"):
-        cid = _payee_answer(ctx, text)
-        return ("transfer.propose", {"contact_id": cid}) if cid is not None else None
+        return None
     key = _intent_key(text)
     if key not in FAST_INTENTS or (len(ctx.user_texts) > 1 and _COREF.search(text)):
         return None
@@ -683,9 +676,6 @@ def _rule_turn(ctx: ToolContext, guard) -> tuple[str, str]:
     if query := public_guidance_query(text):
         return prefix + _apply(ctx, kb_rule_turn(ctx, query)), "rule"
     pq = (ctx.session.state or {}).get("pending_question")
-    if (contact_id := _payee_answer(ctx, text)) is not None:  # 打字回答同名追问
-        result = propose(ctx, contact_id=contact_id, amount_fen=pq["amount_fen"], memo=pq.get("memo"))
-        return prefix + _apply(ctx, result), "rule"
     if pq and pq.get("kind") == "amount" and (found := amounts_in(text)) and len(found) == 1 and len(pq["contact_ids"]) == 1:
         result = propose(ctx, contact_id=pq["contact_ids"][0], amount_fen=found.pop(), memo=pq.get("memo"))
         return prefix + _apply(ctx, result), "rule"
@@ -782,8 +772,7 @@ def _selection_turn(ctx: ToolContext, selection: dict) -> str:
         return _apply(ctx, propose_unbind(ctx, card_id=cid if isinstance(cid, int) else -1))
     if selection.get("type") == "plan":  # 计划卡的按钮（WS7）
         return planner.selection_turn(ctx, selection)
-    pq = (ctx.session.state or {}).get("pending_question") or {}
-    if selection.get("type") == "contact" and pq.get("kind") == "payee" and selection.get("contact_id") in pq.get("contact_ids", []):
-        return _apply(ctx, propose(ctx, contact_id=selection["contact_id"], amount_fen=pq["amount_fen"], memo=pq.get("memo")))
+    if selection.get("type") == "contact" and (result := answer_payee_question(ctx, selection=selection)) is not None:
+        return _apply(ctx, result)
     ctx.cards.append(notice_card("这个选项已经失效，请重新说一下要做什么。", "warning"))
     return _template_reply(ctx.cards)

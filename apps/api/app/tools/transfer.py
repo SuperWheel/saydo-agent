@@ -4,7 +4,10 @@
 策略上下文（transfer_context）在当日累计之外补充：滚动 24 小时累计、拆单识别、诈骗嫌疑。
 """
 
+import hashlib
 import re
+import secrets
+import unicodedata
 from datetime import timedelta
 
 from sqlalchemy import func, select
@@ -22,7 +25,7 @@ from ..models import (AABill, AAShare, Account, AuditLog, Card, ChatMessage, Con
                       TaskPlan, Transaction, User)
 from ..security import ownership
 from ..money import fmt_yuan, parse_amount
-from ..nlu import amount_from_user, fraud, narrow_payees, resolve_payee
+from ..nlu import amount_from_user, fraud, narrow_payees, resolve_payee, rule_intent
 from ..nlu.transfer import ME_WORDS, is_phone_hint, mask_phone, resolve_phone, split_names
 from ..policy import PolicyContext, Risk, load_rules
 from ..security import breaker, mask_pii
@@ -30,6 +33,9 @@ from . import ToolContext, ToolResult, bank_tool
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 _COUNTED = ("pending", "awaiting_auth", "executing", "succeeded", "unknown")  # 占用额度的动作状态
+_PAYEE_ORDINAL = re.compile(r"(?:就选|我选|我要|选|就|要)?\s*(?:第\s*([0-9零〇一二两三四五六七八九十百千]{1,8})\s*(?:个|位)|最后一?(?:个|位))")
+_PAYEE_DECLINE = {"都不是", "都不对", "以上都不是", "这几个都不是"}
+_PAYEE_EXPIRED = "这个选项已经失效，请重新说一下要做什么。"
 
 
 def _contact_view(c: Contact) -> dict:
@@ -44,6 +50,116 @@ def _set_question(ctx: ToolContext, question: dict | None) -> None:
     else:
         state.pop("pending_question", None)
     ctx.session.state = state  # 整体赋值，JSON 列才会被识别为已修改
+
+
+def _payee_reply_text(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).strip().rstrip("，,。.!！?？吧呀啊呢 ")
+
+
+def _payee_snapshot(contact: Contact) -> str:
+    # 尾号相同也可能换了完整账户，只在会话中保存用于比较的摘要。
+    fields = [contact.name, contact.account_no, contact.bank, contact.note, contact.relation]
+    return hashlib.sha256(audit.canonical(fields).encode()).hexdigest()
+
+
+def _phone_contacts(ctx: ToolContext, phone: str) -> list[Contact]:
+    return list(ctx.db.scalars(select(Contact).where(Contact.user_id == ctx.user_id,
+                                                     Contact.status == "active", Contact.phone == phone)
+                               .order_by(Contact.id)))
+
+
+def _show_payee_question(ctx: ToolContext, candidates: list[Contact], *, amount_fen: int, memo: str,
+                         lookup: dict, prompt: str = "") -> ToolResult:
+    ids = [c.id for c in candidates]
+    question_id = secrets.token_hex(8)
+    _set_question(ctx, {"kind": "payee", "contact_ids": ids, "contact_snapshots": [_payee_snapshot(c) for c in candidates],
+                        "question_id": question_id, "lookup": lookup, "amount_fen": amount_fen, "memo": memo})
+    by_phone = "phone" in lookup
+    if by_phone:
+        question = "请选择该手机号对应的收款人。"
+    else:
+        label = lookup["hint"] or candidates[0].name
+        question = f"有 {len(ids)} 位收款人符合「{label}」，要转给哪一位？"
+    options = [{"label": c.masked_name if by_phone else c.name,
+                "detail": f"{c.bank} 尾号 {c.tail}" + (f" · {c.note or c.relation}" if c.note or c.relation else ""),
+                "selection": {"type": "contact", "contact_id": c.id, "question_id": question_id}} for c in candidates]
+    card = clarify_card(prompt + question + "可以按序号、备注或尾号回答，也可以点选。", options)
+    if not prompt:
+        # 在同一会话发起重选时，原候选相关的确认卡和核身随原交易作废。
+        old = [a for a in pending_transfers(ctx) if a.args.get("contact_id") in ids]
+        for action in old:
+            void_transfer(ctx, action, "payee_reselect")
+        if old:
+            card.update(void_action_ids=[a.id for a in old], void_reason="已重新选择收款人，原确认卡作废")
+    return ToolResult({"status": "need_clarification", "candidates": [_contact_view(c) for c in candidates]}, card)
+
+
+def answer_payee_question(ctx: ToolContext, text: str = "", *, selection: dict | None = None,
+                          redisplay: bool = False) -> ToolResult | None:
+    """文字与点选共用本会话最近出示的快照，名单变化时先出新卡，再接受下一次选择。"""
+    phrase = _payee_reply_text(text)
+    ordinal = _PAYEE_ORDINAL.fullmatch(phrase)
+    decline = phrase in _PAYEE_DECLINE
+    if selection is None and not (ordinal or decline or redisplay) and rule_intent(text).intent != "unknown":
+        return None
+    if ((ctx.session.state or {}).get("pending_question") or {}).get("kind") != "payee":
+        return None
+    # 序号和点选只能消费一次追问。刷新并锁住会话状态，避免两次并发回答使用同一份快照。
+    ctx.db.refresh(ctx.session, attribute_names=["state"], with_for_update={"key_share": True})
+    question = (ctx.session.state or {}).get("pending_question") or {}
+    if question.get("kind") != "payee":
+        return None
+    if decline and selection is None:
+        _set_question(ctx, None)
+        return ToolResult({"status": "payee_declined"}, notice_card("已取消这次选择。请补充收款人的手机号、备注或账户尾号。"))
+
+    ids = question["contact_ids"]
+    contact_id = selection.get("contact_id") if selection is not None else None
+    if selection is not None and (type(contact_id) is not int or contact_id not in ids):
+        return ToolResult({"status": "pick_expired"}, notice_card(_PAYEE_EXPIRED, "warning"))
+    lookup = question.get("lookup")
+    if lookup is None:
+        if selection is None and not (ordinal or redisplay):
+            return None
+        _set_question(ctx, None)
+        return ToolResult({"status": "pick_expired"}, notice_card("原选择已经失效，请重新发起转账，核对最新的收款人名单。", "warning"))
+
+    candidates = _phone_contacts(ctx, lookup["phone"]) if "phone" in lookup else resolve_payee(ctx.db, ctx.user_id, lookup["hint"])
+    by_id = {c.id: c for c in candidates}
+    displayed = [by_id[i] for i in ids if i in by_id]
+    changed = set(ids) != by_id.keys() or [_payee_snapshot(c) for c in displayed] != question.get("contact_snapshots")
+    if selection is None and not (ordinal or redisplay):
+        if re.search(r"不是|不要|不选|排除", phrase):
+            return None
+        previous = displayed
+        if changed:
+            previous = list(ctx.db.scalars(select(Contact).where(Contact.user_id == ctx.user_id, Contact.id.in_(ids))))
+        matches = narrow_payees(previous, phrase, keep_unmatched=False)
+        if len(matches) != 1:
+            return None
+        contact_id = matches[0].id
+
+    params = {"amount_fen": question["amount_fen"], "memo": question.get("memo", ""), "lookup": lookup}
+    if changed:
+        if candidates:
+            return _show_payee_question(ctx, candidates, **params, prompt="收款人名单或资料已更新，请重新选择。")
+        _set_question(ctx, None)
+        return ToolResult({"status": "payee_changed"}, notice_card("收款人名单已更新，请补充手机号或备注后重新发起转账。", "warning"))
+    if selection is not None and selection.get("question_id") != question.get("question_id"):
+        return _show_payee_question(ctx, displayed, **params, prompt="原选择已失效，请在最新名单里重新选择。")
+    if ordinal:
+        number = ordinal[1]
+        rank = (parse_amount(number) or 0) // 100 if number else len(ids)
+        if not 1 <= rank <= len(ids):
+            return _show_payee_question(ctx, displayed, **params, prompt=f"请选第 1 到第 {len(ids)} 位。")
+        contact_id = ids[rank - 1]
+    if contact_id is None:
+        return _show_payee_question(ctx, displayed, **params, prompt="请核对收款人。")
+
+    _set_question(ctx, None)
+    result = _propose_to(ctx, amount_fen=params["amount_fen"], memo=params["memo"], contact=by_id[contact_id])
+    result.data["contact_id"] = contact_id
+    return result
 
 
 def _rule(rule_id: str) -> dict | None:
@@ -99,6 +215,14 @@ def search_contacts(ctx: ToolContext, hint: str) -> ToolResult:
     }, "required": ["payee_hint", "amount_text"]},
 )
 def propose_transfer(ctx: ToolContext, payee_hint: str, amount_text: str, memo: str | None = None) -> ToolResult:
+    # 模型可以理解新转账。对上一次追问的回答只使用用户原话和服务端快照。
+    text = ctx.user_texts[0] if ctx.user_texts else ""
+    if rule_intent(text).intent == "unknown":
+        if result := answer_payee_question(ctx, text, redisplay=True):
+            return result
+        phrase = _payee_reply_text(text)
+        if _PAYEE_ORDINAL.fullmatch(phrase) or phrase in _PAYEE_DECLINE:
+            return ToolResult({"status": "pick_expired"}, notice_card(_PAYEE_EXPIRED, "warning"))
     return propose(ctx, payee_hint=payee_hint, amount_text=amount_text, memo=memo)
 
 
@@ -122,10 +246,6 @@ def propose(ctx: ToolContext, *, payee_hint: str = "", amount_text: str = "", me
         candidates = [c] if c and c.user_id == ctx.user_id and c.status == "active" else []
     else:
         candidates = resolve_payee(db, ctx.user_id, payee_hint)
-    pq = (ctx.session.state or {}).get("pending_question") or {}
-    if len(candidates) > 1 and pq.get("kind") == "payee" and {c.id for c in candidates} == set(pq["contact_ids"]):
-        # 打字回答同名选择卡（「同事那个」「尾号0921的」）而模型只传了「张伟」：按用户这句原话再筛
-        candidates = narrow_payees(candidates, ctx.user_texts[0] if ctx.user_texts else "")
     if not candidates:
         return ToolResult({"status": "payee_not_found", "hint": payee_hint},
                           notice_card(f"没有在你的收款人里找到「{payee_hint}」。可以换个称呼，或者直接说对方的手机号。", "warning"))
@@ -133,13 +253,7 @@ def propose(ctx: ToolContext, *, payee_hint: str = "", amount_text: str = "", me
         _set_question(ctx, {"kind": "amount", "contact_ids": [c.id for c in candidates], "memo": memo})
         return ToolResult({"status": "need_amount", "candidates": [_contact_view(c) for c in candidates]})
     if len(candidates) > 1:
-        _set_question(ctx, {"kind": "payee", "contact_ids": [c.id for c in candidates], "amount_fen": amount_fen, "memo": memo})
-        options = [{"label": c.name, "detail": f"{c.bank} 尾号 {c.tail}" + (f" · {c.note or c.relation}" if c.note or c.relation else ""),
-                    "selection": {"type": "contact", "contact_id": c.id}} for c in candidates]
-        return ToolResult(
-            {"status": "need_clarification", "candidates": [_contact_view(c) for c in candidates]},
-            clarify_card(f"你有 {len(candidates)} 位收款人符合「{payee_hint or candidates[0].name}」，要转给哪一位？", options),
-        )
+        return _show_payee_question(ctx, candidates, amount_fen=amount_fen, memo=memo, lookup={"hint": payee_hint})
     _set_question(ctx, None)
     return _propose_to(ctx, amount_fen=amount_fen, memo=memo, contact=candidates[0])
 
@@ -155,17 +269,12 @@ def _propose_by_phone(ctx: ToolContext, hint: str, amount_fen: int | None, memo:
         return ToolResult({"status": "phone_not_from_user", "message": "手机号必须来自用户原话，请让用户再说一遍完整号码"},
                           notice_card("请再说一遍收款人的完整手机号。", "warning"))
     phone = phones[0]
-    contacts = list(ctx.db.scalars(select(Contact).where(Contact.user_id == ctx.user_id,
-                                                       Contact.status == "active", Contact.phone == phone)))
+    contacts = _phone_contacts(ctx, phone)
     if len(contacts) > 1 and amount_fen is None:
         _set_question(ctx, {"kind": "amount", "contact_ids": [], "phone": mask_phone(phone), "memo": memo})
         return ToolResult({"status": "need_amount", "phone": mask_phone(phone)})
     if len(contacts) > 1:
-        _set_question(ctx, {"kind": "payee",
-                            "contact_ids": [c.id for c in contacts], "amount_fen": amount_fen, "memo": memo})
-        return ToolResult({"status": "need_clarification"}, clarify_card("这个手机号对应多位联系人，请按姓名和尾号选择。", [
-            {"label": c.masked_name, "detail": f"{c.bank} 尾号 {c.tail}",
-             "selection": {"type": "contact", "contact_id": c.id}} for c in contacts]))
+        return _show_payee_question(ctx, contacts, amount_fen=amount_fen, memo=memo, lookup={"phone": phone})
     if contacts:
         contact = contacts[0]
         if amount_fen is None:

@@ -348,6 +348,7 @@ def test_forged_selection_rejected(client, before, selection):
 
 def test_selection_cannot_override_amount(client):
     """选项里夹带金额无效：金额只认出澄清卡时服务端记下的那一笔。"""
-    sid = say(client, "给张伟转200")["session_id"]
-    card = say(client, "", sid, selection={"type": "contact", "contact_id": 4, "amount_fen": 1})["cards"][0]
+    first = say(client, "给张伟转200")
+    pick = first["cards"][0]["options"][1]["selection"]
+    card = say(client, "", first["session_id"], selection={**pick, "amount_fen": 1})["cards"][0]
     assert card["type"] == "confirm" and card["amount"] == "200.00"
