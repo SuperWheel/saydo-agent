@@ -32,12 +32,24 @@ let memo = null
 let loginLost = () => {}
 export function onLoginLost(fn) { loginLost = fn }
 
-async function request(method, url, body) {
+// timeoutMs：可选，到时间还没拿到响应就中断请求，抛出 err.timeout = true（status 0）。不传时和原来一样一直等
+async function request(method, url, body, { timeoutMs } = {}) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' }
   if ((url.startsWith('/admin') || url.startsWith('/dev')) && adminPassword.get()) headers['X-Admin-Password'] = adminPassword.get()
   if (url.startsWith('/api') && entryPass.token()) headers['X-Entry-Token'] = entryPass.token()
-  const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
-  const data = await res.json().catch(() => ({}))
+  const ctrl = timeoutMs ? new AbortController() : null
+  const timer = ctrl && setTimeout(() => ctrl.abort(), timeoutMs)
+  let res, data
+  try {
+    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl?.signal })
+    data = await res.json().catch(() => ({}))
+    if (ctrl?.signal.aborted) throw new Error('aborted') // 响应头到了、正文读到一半超时：同样按超时处理
+  } catch (e) {
+    if (ctrl?.signal.aborted) throw Object.assign(new Error('请求超时'), { status: 0, timeout: true })
+    throw e // 网络错误：照旧抛出 fetch 的 TypeError（没有 status）
+  } finally {
+    clearTimeout(timer)
+  }
   const loginRequired = res.status === 401 && !!res.headers.get('X-Login-Required')
   if (loginRequired) {
     entryPass.clear() // 进入凭证按用户签发，会话没了它也跟着作废
@@ -56,7 +68,7 @@ async function request(method, url, body) {
   return data
 }
 
-const get = (url) => request('GET', url)
+const get = (url, opts) => request('GET', url, undefined, opts)
 const post = (url, body = {}) => request('POST', url, body)
 
 // 演示用 /dev 接口：设了运营后台口令时要带口令。收到 401 先让用户输口令（由 App.vue 注册已有的口令弹窗），
@@ -84,7 +96,7 @@ const enc = encodeURIComponent
 export const api = {
   health: () => get('/api/health'),
   // 账号：手机号 + 模拟验证码登录（演示环境验证码回显在页面上），本人重置演示数据
-  me: () => get('/api/me'),
+  me: (opts) => get('/api/me', opts), // 启动时传 { timeoutMs }
   authSms: (phone) => post('/api/auth/sms', { phone }),
   login: (phone, code) => post('/api/auth/login', { phone, code }),
   logout: () => post('/api/auth/logout'),
