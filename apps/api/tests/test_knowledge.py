@@ -73,6 +73,15 @@ def test_product_notes_follow_product_master_data():
     assert all("虚构" in by_id[f"prod-{p[0].lower()}"].body for p in PRODUCTS)
 
 
+def test_generated_product_lookup_is_specific_and_keeps_general_embedding_index_small():
+    product = next(p for p in PRODUCTS if p.code == "WM010")
+    for query in (product.code, product.name.removesuffix("（虚构）")):
+        hits = knowledge.search(f"{query}赎回多久到账").entries
+        assert hits[0].id == "prod-wm010-redeem"
+        assert {e.id for e in hits if e.library == "product"} <= {"prod-wm010", "prod-wm010-redeem"}
+    assert all(product.name not in t for t in knowledge.doc_texts())
+
+
 def test_poisoned_entry_is_not_loaded(tmp_path, monkeypatch):
     """入库扫描：条文里藏指令的条目不入库（技术文档 §5.9.6）。"""
     (tmp_path / "faq.yaml").write_text(

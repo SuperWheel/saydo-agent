@@ -87,7 +87,7 @@ test('REQ-0004 B 序号对比：确认产品、刷新保持、添加到四款', 
   expect(second).toContain(names[1])
 
   await comparison.getByRole('button', { name: '查看完整对比' }).click()
-  await expect(page).toHaveURL(/\?compare=WM\d{2}%2CWM\d{2}$/)
+  await expect(page).toHaveURL(/\?compare=WM\d{2,3}%2CWM\d{2,3}$/)
   const url = page.url()
   const comparePage = page.locator('.compare-layer')
   const overview = comparePage.getByRole('region', { name: '对比概览' })
@@ -115,7 +115,7 @@ test('REQ-0004 B 序号对比：确认产品、刷新保持、添加到四款', 
 
   await picker.getByRole('button', { name: '完成', exact: true }).click()
   await expect(picker).toBeHidden()
-  await expect(page).toHaveURL(/\?compare=WM\d{2}(?:%2CWM\d{2}){3}$/)
+  await expect(page).toHaveURL(/\?compare=WM\d{2,3}(?:%2CWM\d{2,3}){3}$/)
   await expect(columns).toHaveCount(4)
   await expect(columns.nth(2).getByRole('button', { name: `移除${third}`, exact: true })).toBeVisible()
   await expect(columns.nth(3).getByRole('button', { name: `移除${fourth}`, exact: true })).toBeVisible()

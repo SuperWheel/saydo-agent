@@ -18,7 +18,7 @@ from app.analytics.periods import parse_period
 from app.clock import now
 from app.core_mock.ledger import post
 from app.core_mock.seed import seed
-from app.db import Base, init_engine, new_session
+from app.db import Base, dispose_engines, init_engine, new_session
 from app.models import Account, Transaction
 from app.money import fmt_yuan
 from app.nlu import rule_intent
@@ -144,6 +144,7 @@ def test_anomaly_recall_is_stable_across_seed_dates(tmp_path, monkeypatch, offse
             txns = engine.load(db, 1, start, now())
             found = engine.detect(txns, start, now(), start)
     finally:
+        dispose_engines()
         clock.reset()
     assert sorted(a.txn.display for a in found) == [GE, "瑞幸咖啡"]
 

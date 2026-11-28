@@ -35,29 +35,41 @@ describe('authLoss', () => {
   })
 })
 
-// 假响应：json() 等到 release 才给结果；signal 中止时像浏览器一样以 AbortError 失败
+// 假响应：text() 等到 release 才给结果；signal 中止时像浏览器一样以 AbortError 失败
 function stalledRes(signal) {
   let release
   const body = new Promise((resolve, reject) => {
     release = resolve
     signal?.addEventListener('abort', () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })), { once: true })
   })
-  return { res: { json: () => body }, release }
+  return { res: { ok: true, text: () => body }, release }
 }
 
 describe('readBody', () => {
-  test('正常 JSON 原样返回', async () => {
-    assert.deepEqual(await readBody({ json: async () => ({ detail: 'x' }) }), { detail: 'x' })
+  const ok = (text) => ({ ok: true, text: async () => text })
+  const fail = (text) => ({ ok: false, text: async () => text })
+
+  test('正常 JSON 原样返回；空正文当空对象', async () => {
+    assert.deepEqual(await readBody(ok('{"detail":"x"}')), { detail: 'x' })
+    assert.deepEqual(await readBody(ok('')), {})
   })
 
-  test('响应体不是 JSON：当空对象（状态码和鉴权头照常处理）', async () => {
-    assert.deepEqual(await readBody({ json: async () => { throw new SyntaxError('Unexpected token <') } }, new AbortController().signal), {})
+  test('错误响应的正文不是 JSON（网关错误页）：当空对象，状态码和鉴权头照常处理', async () => {
+    assert.deepEqual(await readBody(fail('<html>502</html>'), { signal: new AbortController().signal }), {})
+  })
+
+  test('成功响应的正文不是 JSON 或读不完：抛 badResponse；bodyOptional 时按成功返回空对象', async () => {
+    await assert.rejects(readBody(ok('<html>')), (e) => e.badResponse === true && e.status === undefined)
+    const broken = { ok: true, text: async () => { throw new TypeError('network') } }
+    await assert.rejects(readBody(broken), { badResponse: true })
+    assert.deepEqual(await readBody(ok('<html>'), { bodyOptional: true }), {})
+    assert.deepEqual(await readBody(broken, { bodyOptional: true }), {})
   })
 
   test('响应头到了、响应体读到一半被中止：抛 AbortError，不当成格式错', async () => {
     const ctrl = new AbortController()
     const { res } = stalledRes(ctrl.signal)
-    const p = readBody(res, ctrl.signal)
+    const p = readBody(res, { signal: ctrl.signal })
     ctrl.abort(new Error('timeout'))
     await assert.rejects(p, (e) => e.name === 'AbortError' && e.aborted === true && /timeout/.test(e.cause?.message))
   })
@@ -66,13 +78,13 @@ describe('readBody', () => {
     const ctrl = new AbortController()
     ctrl.abort()
     let read = false
-    await assert.rejects(readBody({ json: async () => { read = true; return {} } }, ctrl.signal), { name: 'AbortError' })
+    await assert.rejects(readBody({ ok: true, text: async () => { read = true; return '{}' } }, { signal: ctrl.signal }), { name: 'AbortError' })
     assert.equal(read, false)
   })
 
-  test('json() 自己以 AbortError 失败（signal 没传进来）也按中止处理', async () => {
+  test('text() 自己以 AbortError 失败（signal 没传进来）也按中止处理', async () => {
     const err = Object.assign(new Error('aborted'), { name: 'AbortError' })
-    await assert.rejects(readBody({ json: async () => { throw err } }), { name: 'AbortError' })
+    await assert.rejects(readBody({ ok: true, text: async () => { throw err } }), { name: 'AbortError' })
   })
 })
 

@@ -2,6 +2,7 @@
 
 from ..auth.tokens import TokenError, compute_digest, verify_execution_token
 from ..core_mock.ledger import LedgerError
+from ..db import is_database_busy
 from ..flags import kill_switch_on
 from ..models import PendingAction
 from ..security import breaker, ownership
@@ -43,6 +44,9 @@ def run_read_tool(spec: ToolSpec, ctx: ToolContext, args: dict) -> ToolResult:
     except GatewayError:
         raise
     except Exception as e:
+        # 本地等锁超时交给请求层处理，到期计划可在下次扫描时继续。
+        if is_database_busy(e):
+            raise
         breaker.tool_failed(ctx.db, spec, e, trace_id=ctx.trace_id)
         raise GatewayError("服务暂时不可用，请稍后再试") from e
     breaker.tool_ok(ctx.db, spec)
@@ -80,6 +84,8 @@ def execute_write(action: PendingAction, token: str, db) -> dict:
     except LedgerError as e:
         raise GatewayError(str(e)) from e
     except Exception as e:
+        if is_database_busy(e):
+            raise
         breaker.tool_failed(db, spec, e, trace_id=action.trace_id)
         raise GatewayError("核心系统暂时不可用，本次没有执行") from e
     breaker.tool_ok(db, spec)

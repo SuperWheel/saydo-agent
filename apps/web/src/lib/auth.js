@@ -20,16 +20,31 @@ export function abortError(signal) {
   return err
 }
 
-// 读响应体（JSON）。401 的响应头可能已经到了、响应体还没到时请求被中止，这时 res.json() 会抛错：
-//   被中止（signal 已中止或错误本身是 AbortError）→ 抛 abortError，调用方不能再看响应头去回登录页 / 人脸页
-//   响应体不是 JSON（空响应体、网关错误页）→ 当空对象，状态码和鉴权头照常处理
-export async function readBody(res, signal) {
+// 读响应正文（JSON）。
+//   被中止（signal 已中止或读正文时以 AbortError 失败）→ 抛 abortError，调用方不能再看响应头去回登录 / 人脸页
+//   正文为空（如 204）→ {}
+//   成功响应（2xx）的正文读不完（断网）或不是 JSON → 抛错（err.badResponse = true，没有 status），不能当成空对象往下走
+//   错误响应（非 2xx）的正文不是 JSON（网关的 HTML 错误页）→ {}，由调用方按 HTTP 状态处理
+// bodyOptional：只看是否成功、不用成功正文的接口（退出登录、重置、运营后台的解除和开关）。2xx 响应头到了就说明服务端已经做完，
+// 正文坏了也按成功返回 {}，不能让界面提示失败、留在旧状态
+export async function readBody(res, { signal, bodyOptional } = {}) {
   if (signal?.aborted) throw abortError(signal)
+  const bad = (msg, cause) => {
+    if (!res.ok || bodyOptional) return {}
+    throw Object.assign(new Error(msg), { badResponse: true, cause })
+  }
+  let text
   try {
-    return await res.json()
+    text = await res.text()
   } catch (e) {
     if (signal?.aborted || e?.name === 'AbortError') throw abortError(signal)
-    return {}
+    return bad('响应没有读完整', e)
+  }
+  if (!text) return {}
+  try {
+    return JSON.parse(text)
+  } catch (e) {
+    return bad('响应格式不对', e)
   }
 }
 

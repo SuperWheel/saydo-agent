@@ -6,6 +6,7 @@ import { icon } from './icons'
 import { normalizeWelcome, placeWelcome, timedRequest, welcomeText } from './lib/welcome'
 import { createConversation } from './lib/conversation'
 import AuditTimeline from './components/AuditTimeline.vue'
+import BootScreen from './components/BootScreen.vue'
 import CardHost from './components/CardHost.vue'
 import EntryFace from './components/EntryFace.vue'
 import LoginPhone from './components/LoginPhone.vue'
@@ -60,8 +61,13 @@ let entryTimer
 let faceOptional = false // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
 
 // 登录（决定 4）：启动时 GET /api/me。401 + X-Login-Required → 登录页；200 → 已登录，auth_mode=demo 是本机演示模式；
-// 404、其他错误或网络错误也按演示模式处理（后端还没有账号接口时照原流程走）
+// 404 也按演示模式处理（后端还没有账号接口时照原流程走）。
+// 启动（REQ-0015 决定 5）只等 /api/me，最多 8 秒；超时、5xx（含 503）、网络错误、200 但正文读不完或缺字段显示「网络较慢或服务繁忙」和「重试」（bootError），
+// 不退回演示模式。/api/health 在后台取，返回后再显示模型状态
 const booting = ref(true)
+const bootError = ref(null) // { message }：启动时读不到登录信息
+const ME_TIMEOUT_MS = 8000
+let bootRetry = null // 出错页「重试」要做的事：默认重新启动；办理链接已兑换、只差确认账号时只重试身份查询
 const authMode = ref('demo') // session | demo
 const loggedIn = ref(false)
 const me = ref(null) // { id, display_name, phone_tail }
@@ -170,17 +176,80 @@ onLoginLost(() => {
   if (booted) loginNotice.value = '登录已过期，请重新登录。'
 })
 
+// 超时、5xx、网络错误、正文读不完或缺字段原样抛出，由调用方处理（启动时进 bootError），登录状态不变
 async function loadMe() {
   try {
-    const r = await api.me()
+    const r = await api.me({ timeoutMs: ME_TIMEOUT_MS })
+    // 先校验再改状态。200 但缺 auth_mode、user 不是 null 也不是带有效 id 的账号（接口契约：{ id, display_name, phone_tail }）：
+    // 不能当成演示模式或已登录（会把线上用户带进演示流程、显示空账号），按读取失败处理
+    const userOk = r?.user === null || (typeof r?.user === 'object' && Number.isInteger(r.user.id) && r.user.id > 0)
+    if (!r || typeof r !== 'object' || !['session', 'demo'].includes(r.auth_mode) || !userOk) {
+      throw Object.assign(new Error('登录信息不完整'), { badResponse: true })
+    }
     me.value = r.user || null
     authMode.value = r.auth_mode === 'session' ? 'session' : 'demo'
     loggedIn.value = authMode.value === 'session' && !!r.user
   } catch (e) {
     if (e.loginRequired) { authMode.value = 'session'; loggedIn.value = false; me.value = null; return }
-    authMode.value = 'demo' // 404（后端还没有账号接口）、其他错误、网络错误：按本机演示模式走原流程
+    if (e.status !== 404 || e.badResponse) throw e
+    authMode.value = 'demo' // 404：后端还没有账号接口，按本机演示模式走原流程
     me.value = null
   }
+}
+
+function bootErrorView(e) {
+  if (e.status === 503) return { message: `${(e.message || '服务繁忙，请稍后重试').replace(/[。.]$/, '')}。` } // 后端锁等待超时的 detail
+  if (e.timeout) return { message: '8 秒内没有连上服务。请检查网络后重试。' }
+  return { message: '暂时连不上服务。请稍后重试。' }
+}
+
+// /api/health：只决定模型状态和是否先过人脸页，不挡启动；失败了下次重试启动时再取
+let healthOk = false
+let healthTask = null
+function fetchHealth() {
+  if (!healthOk && !healthTask) {
+    healthTask = api.health().then(applyHealth, () => {}).finally(() => { healthTask = null })
+  }
+  return healthTask || Promise.resolve()
+}
+
+function applyHealth(h) {
+  healthOk = true
+  llm.value = h?.llm ?? null
+  if (h?.entry_face_required !== false || faceOptional) return
+  faceOptional = true // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
+  if (entered.value) return
+  entered.value = true
+  // 登录信息先到、已经显示了人脸页：这时直接进聊天页，补上原话带入（还在启动或确认账号时，由那边接着处理）
+  if (booted && !booting.value && !linkView.value && !showLogin.value) { loadWelcome(); takeHandoff() }
+}
+
+function retryBoot() {
+  fetchHealth()
+  return bootRetry ? bootRetry() : boot()
+}
+
+// 登录信息一到就结束加载：没有进入凭证时先显示人脸页（后端默认要核身），health 晚到且关了核身时由 applyHealth 切到聊天页
+async function boot() {
+  bootRetry = null
+  bootError.value = null
+  booting.value = true
+  fetchHealth()
+  try {
+    await loadMe()
+  } catch (e) {
+    bootError.value = bootErrorView(e) // 链接令牌还在地址栏里，重试成功后照常打开
+    return
+  }
+  convUserId = me.value?.id ?? null
+  booting.value = false
+  booted = true
+  const token = linkToken()
+  if (token) { await openLink(token); return }
+  if (!entered.value || showLogin.value) return
+  armEntryExpiry()
+  loadWelcome()
+  await takeHandoff()
 }
 
 async function onLoggedIn(user) {
@@ -272,7 +341,8 @@ async function bindLink(token) {
     const r = await api.linkBind(token)
     pendingBind.value = null
     leaveLinkUrl()
-    linkView.value = { state: 'bound', displayName: r.display_name || me.value?.display_name }
+    // 账号名只用服务端回执里的：正文截断时不拿本页缓存的账号名猜（cookie 可能已换成别的账号），落地页显示「当前账号」
+    linkView.value = { state: 'bound', displayName: r?.display_name || null }
   } catch (e) {
     if (e.loginRequired) { pendingBind.value = token; linkView.value = null; return } // 已回到登录页
     pendingBind.value = null
@@ -289,6 +359,12 @@ async function openLinkPost(token) {
   try {
     r = await api.linkOpen(token)
   } catch (e) {
+    if (e.badResponse) { // 2xx 但正文没读完：令牌可能已经用掉、会话 cookie 可能已经换成链接所属账号，按已兑换处理
+      leaveLinkUrl()
+      welcomeCard = false
+      await confirmLinkAccount(before, null)
+      return
+    }
     if (e.status === 409 && e.data?.pending) { linkView.value = { state: 'pending', token }; return }
     if (e.status === 410) return linkInvalid()
     if (e.loginRequired) { pendingOpen = token; linkView.value = null; return }
@@ -301,15 +377,58 @@ async function openLinkPost(token) {
     linkView.value = { state: 'result', text: r.reply?.text || '' }
     return
   }
-  await loadMe() // 服务端刚写了会话 cookie
-  if (!before || me.value?.id !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
-    if (convUserId !== me.value?.id) resetConversation({ keepLinkEntry: true })
-    convUserId = me.value?.id ?? null
+  // user_id：链接所属账号。后端 open 响应目前不带这个字段，带了就按它核对
+  await confirmLinkAccount(before, { text: r.text || '', owner: Number.isInteger(r.user_id) ? r.user_id : null })
+}
+
+const LINK_NOTICE = {
+  other: '这条办理链接属于另一个账号，原话没有带入。请用该账号登录后，回到公众号重新获取链接。',
+  unsure: '没能确认这条办理链接属于当前账号，原话没有带入。请回到公众号重新获取链接。',
+  broken: '这条链接的内容没有完整收到，链接只能打开一次。请回到公众号重新获取链接。',
+}
+
+// 办理链接已兑换：服务端把会话 cookie 换成了链接所属账号，界面上的账号和进入凭证可能是别人的。
+// 先确认现在是谁：读不到登录信息就停在出错页，「重试」只重查身份（不再兑换链接），确认之前不回到原来的界面。
+// handoff：{ text, owner }，兑换响应正文没收到时为 null。原话只带给链接所属账号：
+// - open 响应带了 owner（user_id）：当前账号等于它才带入；
+// - 没带 owner：兑换后第一次身份查询就成功时，cookie 刚由 open 写入，查到的就是链接所属账号；
+//   查询失败、重试过之后，期间可能在别的标签页换了账号，判断不了，不带入
+async function confirmLinkAccount(before, handoff, retried = false) {
+  try {
+    await loadMe()
+  } catch (e) {
+    closeSheets()
+    linkView.value = null
+    bootError.value = bootErrorView(e)
+    booting.value = true
+    bootRetry = async () => {
+      bootError.value = null // 重试期间显示加载页
+      await confirmLinkAccount(before, handoff, true)
+    }
+    return
+  }
+  bootRetry = null
+  bootError.value = null
+  booting.value = false
+  const now = me.value?.id ?? null
+  if (!before || now !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
+    if (convUserId !== now) resetConversation({ keepLinkEntry: true })
+    convUserId = now
     dropEntry()
   }
-  pendingHandoff.value = r.text || ''
-  fromHandoff.value = 'link'
   linkView.value = null
+  let notice = ''
+  if (!handoff) notice = LINK_NOTICE.broken
+  else if (handoff.owner !== null ? now !== handoff.owner : retried) notice = handoff.owner !== null ? LINK_NOTICE.other : LINK_NOTICE.unsure
+  else {
+    pendingHandoff.value = handoff.text
+    fromHandoff.value = 'link'
+  }
+  if (notice) {
+    if (showLogin.value) loginNotice.value = notice
+    else if (!entered.value) entryNotice.value = notice
+    else showToast(notice)
+  }
   if (entered.value && !showLogin.value) { armEntryExpiry(); loadWelcome(); await takeHandoff() }
 }
 
@@ -321,11 +440,13 @@ function leaveLink() {
 
 async function onEntered() {
   // 人脸页期间别的标签页可能换了账号（会话 cookie 共用）：过人脸后核对账号，换了就清空对话、按新账号重取欢迎数据
+  // 这次身份查询失败（超时、5xx、网络错误）：查不到就不核对，按原账号进入，不挡住刚过人脸的用户
   if (authMode.value === 'session') {
-    await loadMe()
+    let checked = true
+    try { await loadMe() } catch { checked = false }
     const uid = me.value?.id ?? null
-    if (convUserId !== null && uid !== convUserId) resetConversation()
-    convUserId = uid
+    if (checked && convUserId !== null && uid !== convUserId) resetConversation()
+    if (checked) convUserId = uid
   }
   entered.value = true
   entryNotice.value = ''
@@ -460,20 +581,7 @@ const waitText = computed(() => {
 })
 onUnmounted(() => { clearInterval(waitTimer); clearTimeout(entryTimer); window.removeEventListener('popstate', onPopState) })
 
-onMounted(async () => {
-  const [, h] = await Promise.all([loadMe(), api.health().catch(() => null)])
-  llm.value = h?.llm ?? null
-  if (h?.entry_face_required === false) { faceOptional = true; entered.value = true } // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
-  convUserId = me.value?.id ?? null
-  booting.value = false
-  booted = true
-  const token = linkToken()
-  if (token) { await openLink(token); return }
-  if (!entered.value || showLogin.value) return
-  armEntryExpiry()
-  loadWelcome()
-  await takeHandoff()
-})
+onMounted(boot)
 
 // 新办理链接和旧转交码都只填入草稿，核身后由用户自行发送。
 async function takeHandoff() {
@@ -705,7 +813,7 @@ const tagKind = (m) => (m.how || m.workflow || m.source === 'rule' ? 'det' : m.s
 
 <template>
   <div class="phone">
-    <div v-if="booting" class="boot" aria-busy="true" />
+    <BootScreen v-if="booting" :error="bootError" @retry="retryBoot" />
     <LinkLanding v-else-if="linkView" :view="linkView" @home="leaveLink" @refresh="openLink(linkView.token)" />
     <LoginPhone v-else-if="showLogin" :notice="loginNotice" :purpose="pendingBind ? 'bind' : 'login'" @logged-in="onLoggedIn" />
     <EntryFace v-else-if="!entered" :notice="entryNotice" :handoff="fromHandoff" @passed="onEntered" />
@@ -827,7 +935,6 @@ const tagKind = (m) => (m.how || m.workflow || m.source === 'rule' ? 'det' : m.s
 .name small { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; margin-left: 6px; letter-spacing: 0; }
 .sub { grid-area: sub; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sub .van-tag { flex-shrink: 0; }
-.boot { flex: 1; background: var(--surface); }
 .who { flex-shrink: 0; font-size: var(--fs-xs); color: var(--ink-2); white-space: nowrap; }
 .model { font-size: var(--fs-2xs); color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { grid-area: tools; display: flex; gap: 6px; }
