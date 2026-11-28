@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .. import agentic_setup, audit, clock, embedding_setup, llm_setup, payments, rerank_setup, wecom_setup
 from ..agent.loop import handle_turn
@@ -16,7 +17,7 @@ from ..channels import take_handoff, wecom
 from ..config import get_settings
 from ..core_mock.ledger import is_balanced, ledger_balance
 from ..core_mock.seed import catch_up, seed
-from ..db import Base, get_db, get_engine, new_session
+from ..db import Base, get_db, get_engine, get_read_db, new_session
 from ..flags import kill_switch_on, set_flag
 from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User, new_session_ver
 from ..money import fmt_yuan
@@ -68,6 +69,16 @@ def require_entry(x_entry_token: str = Header(default=""), db: Session = Depends
         raise HTTPException(401, str(e), headers={"X-Entry-Required": "1"}) from e  # 前端据此回到人脸页
 
 
+# 鉴权与业务共用一次事务：查询读同一快照，写操作持锁校验到提交为止。
+def read_user_id(request: Request, db: Session = Depends(get_read_db)) -> int:
+    return current_user_id(request, db)
+
+
+def require_read_entry(x_entry_token: str = Header(default=""), db: Session = Depends(get_read_db),
+                       user_id: int = Depends(read_user_id)) -> None:
+    require_entry(x_entry_token, db, user_id)
+
+
 def _demo_only() -> None:
     if not get_settings().demo_mode:
         raise HTTPException(404)
@@ -75,6 +86,7 @@ def _demo_only() -> None:
 
 public = APIRouter(prefix="/api")  # 不需要进入凭证：健康检查、进入前人脸核身本身
 api = APIRouter(prefix="/api", dependencies=[Depends(require_entry)])
+read_api = APIRouter(prefix="/api", dependencies=[Depends(require_read_entry)])
 admin = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
 dev = APIRouter(prefix="/dev", dependencies=[Depends(_demo_only), Depends(require_admin)])
 
@@ -136,8 +148,8 @@ def verify(challenge_id: str, body: VerifyIn, db: Session = Depends(get_db), use
                     user_id=user_id)
 
 
-@api.get("/accounts")
-def accounts(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+@read_api.get("/accounts")
+def accounts(db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     rows = db.scalars(select(Account).where(Account.user_id == user_id)).all()
     return [{"id": a.id, "name": a.name, "tail": a.card_tail, "balance": fmt_yuan(a.balance_fen)} for a in rows]
 
@@ -159,8 +171,8 @@ def original_transfer(action_id: str, db: Session = Depends(get_db), user_id: in
         raise HTTPException(404, str(e)) from e
 
 
-@api.get("/wealth/products/{code}")
-def wealth_product(code: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+@read_api.get("/wealth/products/{code}")
+def wealth_product(code: str, db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     """理财产品详情（只读）。申购不在这里：详情页的「申购」按钮走 /chat 的 selection，和对话里说「买」是同一条路。"""
     detail = product_detail(db, user_id, code[:8])
     if detail is None:
@@ -202,12 +214,12 @@ def card_reveal_verify(challenge_id: str, body: RevealIn, db: Session = Depends(
     return _card_call(card_tools.reveal_number, db, user_id, challenge_id[:32], body.value)
 
 
-@api.get("/bill/txns")
+@read_api.get("/bill/txns")
 def bill_txns(start: datetime, end: datetime, kind: str | None = None, category: str | None = None,
               keyword: str | None = Query(default=None, max_length=100), min_amount: str | None = Query(default=None, max_length=20),
               max_amount: str | None = Query(default=None, max_length=20), offset: int = Query(default=0, ge=0),
               limit: int = Query(default=100, ge=1, le=200),
-              db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+              db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     """消费分类卡 / 交易明细卡点开后的完整明细（只读）。参数照抄卡片上的 detail，口径和对话里查到的一致。"""
     start, end = start.replace(tzinfo=None), end.replace(tzinfo=None)  # 卡片给的是不带时区的北京时间
     if end <= start or end - start > timedelta(days=DETAIL_MAX_DAYS):
@@ -293,6 +305,14 @@ class WecomConfigIn(BaseModel):
     disable: bool = False
 
 
+def _audit_wecom_config(body: WecomConfigIn) -> None:
+    with new_session() as db:  # 审计只记改了什么，不记 Secret
+        audit.record(db, "admin", "wecom_config", {"disable": body.disable, "bot_id_updated": bool(body.bot_id.strip()),
+                                                   "secret_updated": bool(body.secret.strip()),
+                                                   "app_h5_url": body.app_h5_url.strip()})
+        db.commit()
+
+
 @admin.get("/wecom-config")
 def wecom_config():
     return wecom_setup.status()
@@ -306,11 +326,7 @@ async def wecom_config_save(body: WecomConfigIn):
     except llm_setup.ConfigError as e:
         raise HTTPException(400, str(e)) from e
     await wecom.restart(get_settings())
-    with new_session() as db:  # 审计只记改了什么，不记 Secret
-        audit.record(db, "admin", "wecom_config", {"disable": body.disable, "bot_id_updated": bool(body.bot_id.strip()),
-                                                   "secret_updated": bool(body.secret.strip()),
-                                                   "app_h5_url": body.app_h5_url.strip()})
-        db.commit()
+    await run_in_threadpool(_audit_wecom_config, body)
     return wecom_setup.status()
 
 
@@ -390,7 +406,7 @@ def agentic_config_save(body: AgenticIn, db: Session = Depends(get_db)):
 
 
 @admin.get("/audit")
-def audit_list(trace_id: str | None = None, limit: int = 100, db: Session = Depends(get_db)):
+def audit_list(trace_id: str | None = None, limit: int = 100, db: Session = Depends(get_read_db)):
     q = select(AuditLog).order_by(AuditLog.id.desc()).limit(min(limit, 500))
     if trace_id:
         q = select(AuditLog).where(AuditLog.trace_id == trace_id).order_by(AuditLog.id)
@@ -404,7 +420,7 @@ def audit_verify(db: Session = Depends(get_db)):
 
 
 @admin.get("/ledger/check")
-def ledger_check(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+def ledger_check(db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     accts = db.scalars(select(Account).where(Account.user_id == user_id)).all()
     return {"balanced": is_balanced(db),
             "accounts": [{"id": a.id, "balance_fen": a.balance_fen, "ledger_fen": ledger_balance(db, a.id)} for a in accts]}
@@ -424,7 +440,7 @@ def kill_switch(body: KillSwitchIn, db: Session = Depends(get_db)):
 
 
 @admin.get("/actions")
-def action_list(db: Session = Depends(get_db)):
+def action_list(db: Session = Depends(get_read_db)):
     rows = db.scalars(select(PendingAction).order_by(PendingAction.created_at.desc()).limit(50)).all()
     return [{"id": a.id, "level": a.level, "status": a.status, "display": a.display, "reasons": a.reasons,
              "trace_id": a.trace_id, "created_at": a.created_at.isoformat()} for a in rows]
@@ -467,7 +483,7 @@ def _trace_summary(trace_id: str, events: list[AuditLog]) -> dict:
 
 
 @admin.get("/traces")
-def trace_list(limit: int = 20, db: Session = Depends(get_db)):
+def trace_list(limit: int = 20, db: Session = Depends(get_read_db)):
     """最近的对话轮次（不含运营操作），每条带用户原话、风险等级和最终结果，供运营后台选择回放。"""
     rows = db.execute(select(AuditLog.trace_id).where(AuditLog.trace_id.not_in(("admin", "system")))
                       .group_by(AuditLog.trace_id).order_by(func.max(AuditLog.id).desc()).limit(min(limit, 100))).all()
@@ -481,7 +497,7 @@ def trace_list(limit: int = 20, db: Session = Depends(get_db)):
 # ---------- 熔断（技术文档 §5.7） ----------
 
 @admin.get("/risk-events")
-def risk_events(limit: int = 50, db: Session = Depends(get_db)):
+def risk_events(limit: int = 50, db: Session = Depends(get_read_db)):
     """熔断处置记录、最近的安全事件、工具断路器状态和当前阈值。"""
     return breaker.overview(db, min(limit, 200))
 
@@ -679,7 +695,7 @@ def account_logout(request: Request, response: Response, db: Session = Depends(g
 
 
 @public.get("/me")
-def account_me(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+def account_me(db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     return {"user": _account_view(db.get(User, user_id)), "auth_mode": get_settings().auth_mode}
 
 

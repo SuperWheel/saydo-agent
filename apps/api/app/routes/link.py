@@ -12,7 +12,7 @@ from .. import audit, netinfo
 from ..auth import links, session
 from ..channels import bind
 from ..config import get_settings
-from ..db import get_db
+from ..db import get_db, get_read_db
 from ..models import ImBinding, User
 
 router = APIRouter(prefix="/api")
@@ -33,7 +33,7 @@ def same_origin(request: Request) -> None:
 
 
 @router.get("/link/{token}")
-def inspect_link(token: str, request: Request, db: Session = Depends(get_db)):
+def inspect_link(token: str, request: Request, db: Session = Depends(get_read_db)):
     link = links.find(db, token)
     if link is None and links.reserved(token):  # 「查看结果」卡片已发出，后台任务还没写库
         return {"purpose": "result", "status": "pending", "needs_login": False}
