@@ -6,6 +6,8 @@
 import re
 from dataclasses import dataclass, field
 
+from .fraud_context import risk_evidence
+
 # 类型、给用户的提示、话术特征
 _SCRIPTS = [
     ("冒充公检法", "公检法机关不会通过电话办案，更没有所谓的「安全账户」",
@@ -40,6 +42,7 @@ class FraudScan:
 
 def scan(texts: list[str]) -> FraudScan:
     """逐条检查用户原话；特征不跨消息拼接。"""
+    texts = [part for text in texts for part in risk_evidence(text)]
     hits = [label for label, _, pat in _SCRIPTS if any(pat.search(t) for t in texts)]
     return FraudScan(hits, any(_URGENT.search(t) for t in texts))
 
