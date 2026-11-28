@@ -1,12 +1,31 @@
 <script setup>
 // 理财推荐（F-WM-02）：只列风险等级不高于客户等级的产品。分数、收益参考、过滤原因都来自后端，这里只负责排版。
 // 点产品打开详情，详情里填金额申购：转成 selection 回到对话，和说「买第一个，1万」走同一条申购流程。
+// 每款可勾「加入对比」（最多 4 款），选够 2 款出现「对比所选」，只改网址里的 ?compare=，对比页由 App.vue 打开。
 import { ref } from 'vue'
+import { showToast } from 'vant'
 import WealthProductSheet from './WealthProductSheet.vue'
+
+const MAX_COMPARE = 4
 
 defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['select'])
 const open = ref('')
+const picked = ref([]) // 按勾选先后保存 code，这个顺序决定对比页的产品颜色
+
+function togglePick(code) {
+  const i = picked.value.indexOf(code)
+  if (i >= 0) { picked.value.splice(i, 1); return }
+  if (picked.value.length >= MAX_COMPARE) { showToast('最多对比 4 款，先取消一款再选'); return }
+  picked.value.push(code)
+}
+
+function openCompare() {
+  const u = new URL(location.href)
+  u.searchParams.set('compare', picked.value.join(','))
+  history.pushState({}, '', u)
+  window.dispatchEvent(new PopStateEvent('popstate'))
+}
 
 function buy(b) {
   open.value = ''
@@ -35,9 +54,21 @@ function buy(b) {
       <div class="row"><span class="k">起购金额</span><span class="v">¥{{ p.min_purchase }}</span></div>
       <ul class="why"><li v-for="r in p.reasons" :key="r">{{ r }}</li></ul>
       <div class="risk">{{ p.risk_note }}</div>
-      <div class="more">查看详情 · 申购 ›</div>
+      <div class="foot">
+        <span class="pick" role="checkbox" tabindex="0" data-testid="wealth-compare-pick"
+              :class="{ on: picked.includes(p.code), off: !picked.includes(p.code) && picked.length >= MAX_COMPARE }"
+              :aria-checked="picked.includes(p.code) ? 'true' : 'false'"
+              :aria-disabled="!picked.includes(p.code) && picked.length >= MAX_COMPARE ? 'true' : undefined"
+              :aria-label="`${p.name}加入对比`"
+              @click.stop="togglePick(p.code)"
+              @keydown.space.prevent.stop="togglePick(p.code)" @keydown.enter.prevent.stop="togglePick(p.code)">
+          <i class="ring"><van-icon v-if="picked.includes(p.code)" name="success" /></i>{{ picked.includes(p.code) ? '已加入对比' : '加入对比' }}
+        </span>
+        <span class="more">查看详情 · 申购 ›</span>
+      </div>
     </div>
-    <div v-if="card.items.length" class="how">点产品查看详情并申购，也可以直接说「买第一个，1万」。</div>
+    <button v-if="picked.length >= 2" type="button" class="cmp-btn" data-testid="wealth-compare-go" @click="openCompare">对比所选（{{ picked.length }} 款）</button>
+    <div v-if="card.items.length" class="how">点产品查看详情并申购，也可以直接说「买第一个，1万」。勾选两款以上可以对比。</div>
     <div v-if="card.diff" class="diff">{{ card.diff }}</div>
     <template v-if="card.filtered.length">
       <div class="sec">没有推荐的产品</div>
@@ -57,9 +88,23 @@ function buy(b) {
 .cond { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 8px; }
 .cond b { color: var(--ink); }
 .item { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 12px; cursor: pointer; transition: border-color .15s, background .15s; }
-.item:active { border-color: var(--brand); background: var(--brand-soft); }
+.item:active:not(:has(.pick:active)) { border-color: var(--brand); background: var(--brand-soft); }
 .item + .item { margin-top: 8px; }
-.more { font-size: var(--fs-xs); color: var(--brand); text-align: right; margin-top: 6px; }
+.foot { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+.more { font-size: var(--fs-xs); color: var(--brand); text-align: right; }
+/* 「加入对比」：视觉只有 16 圆圈 + 13 字，用上下 padding 把点击区撑到 32 高，负 margin 抵掉，行高不变 */
+.pick { display: inline-flex; align-items: center; gap: 6px; padding: 8px 8px 8px 0; margin: -8px 0;
+  font-size: var(--fs-sm); font-weight: 500; line-height: 16px; color: var(--ink-2); cursor: pointer; user-select: none; }
+.pick:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: var(--radius-xs); }
+.ring { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 16px; height: 16px;
+  border-radius: 50%; border: 1px solid var(--line); background: var(--surface); font-style: normal; font-size: var(--fs-2xs); color: var(--on-brand); }
+.pick.on { color: var(--brand); }
+.pick.on .ring { border-color: var(--brand); background: var(--brand); }
+.pick.off { color: var(--faint); }
+.pick.off .ring { background: var(--surface-2); }
+.cmp-btn { display: block; width: 100%; height: 38px; margin-top: 10px; border: 0; border-radius: var(--radius-sm);
+  background: var(--brand-soft); color: var(--brand); font: inherit; font-size: var(--fs-body); font-weight: 500; cursor: pointer; }
+.cmp-btn:active { background: var(--brand-soft); color: var(--brand-strong); }
 .how { font-size: var(--fs-xs); color: var(--muted); margin-top: 8px; }
 .top { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: var(--fs-body); }
 .score { color: var(--brand); font-variant-numeric: tabular-nums; }

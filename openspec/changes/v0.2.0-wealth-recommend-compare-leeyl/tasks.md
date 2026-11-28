@@ -20,10 +20,25 @@
 - [ ] 3.4 后端测试覆盖「对比数据接口」的 3 个场景和产品列表接口，并断言接口调用后没有新增 PendingAction
 
 ## 4. 对话对比卡改版与推荐卡入口 〔前端｜8h〕
-- [ ] 4.1 `theme.css` 增加 `--cmp-1..4`；按设计规范 §5 改版 `WealthCompareCard.vue`：概览行、基本信息（标题行 + 表头行）、近 3 个月走势（图例可点、十字线浮框）、对比结论、按钮
-- [ ] 4.2 测评过期时追加「是否适合你」行，按钮变为「做风险测评」+「查看完整对比」
-- [ ] 4.3 `WealthRecommendCard.vue` 每款增加「加入对比」勾选，选够 2 款出「对比所选」；「查看完整对比」和「对比所选」按 design.md 契约改写网址 `?compare=` 打开对比页
-- [ ] 4.4 `npm run build` 通过；在预览台 390 宽截图，与设计稿画板「对话 · 口头对比生成对比卡」「对话 · 追问与测评过期」逐项对照
+- [x] 4.1 `theme.css` 增加 `--cmp-1..4`；按设计规范 §5 改版 `WealthCompareCard.vue`：概览行、基本信息（标题行 + 表头行）、近 3 个月走势（图例可点、十字线浮框）、对比结论、按钮
+  - 改动：`theme.css` 只加 `--cmp-1..4`；`WealthCompareCard.vue` 改版；新建 `CompareTrendMini.vue`（手写 SVG，渐变面积、十字线浮框、点按固定、方向键移动一天、`aria-live`）。
+  - 降级：没有 `trend` 或数据不完整（长度不符、含非数字）时不画走势图；`codes` 与产品数不一致时不出「查看完整对比」；`short`、`audience` 缺失时逐列回退到全称和 rows 的「适合人群」行。
+  - 契约样例：`apps/web/e2e/fixtures/compare-card.contract.json`（three、expired_two、no_trend）。
+- [x] 4.2 测评过期时追加「是否适合你」行，按钮变为「做风险测评」+「查看完整对比」
+  - 截图 `card-expired_two.png`：「是否适合你」两列都是「完成风险测评后可知」；「做风险测评」用 `say` 事件发出这句话。
+- [x] 4.3 `WealthRecommendCard.vue` 每款增加「加入对比」勾选，选够 2 款出「对比所选」；「查看完整对比」和「对比所选」按 design.md 契约改写网址 `?compare=` 打开对比页
+  - 勾选按先后顺序记代码，最多 4 款，满了提示「最多对比 4 款，先取消一款再选」；点勾选不会打开详情。两个按钮都只执行 `pushState` 加派发 `popstate`，没有改 `App.vue`。
+  - 截图用例断言：点击后网址变成 `?compare=WM01%2CWM05%2CWM06`、`?compare=WM06%2CWM04`（`searchParams` 会把逗号编码）。
+- [x] 4.4 `npm run build` 通过；在预览台 390 宽截图，与设计稿画板「对话 · 口头对比生成对比卡」「对话 · 追问与测评过期」逐项对照
+  - `cd apps/web && npm run build`：通过。`apps/web` 没有类型检查、lint、单元测试脚本，四项检查只能跑构建这一项。
+  - 原有 Playwright 用例 `npx playwright test`：24 passed（2.1m），在 Codex 修复之后又跑了一次。
+  - 截图：独立的 Playwright 配置，端口 8781/5191，390 宽。用契约样例拦截 `/api/chat`，推荐卡用真实后端。4 个用例全部通过，控制台无报错。截图存在共享笔记目录 `fe-card-shots/`：`card-three.png`、`card-three-hover.png`、`card-expired_two.png`、`card-no_trend.png`、`rec-selected.png`。
+  - 对照结果：和画板有三处不同，都是有意保留的。
+    - 收益口径照后端原文显示「（示例）」，3 款时会换成两行。
+    - 卡片多了一行风险揭示，对应设计规范 §12。
+    - 卡头沿用应用里现有的「🟢 自动查询」徽章；画板左侧的图标位是占位。
+  - 修复的差异：「期限与赎回」原来只显示流动性，现在封闭产品写成「封闭 30 天，封闭期内不能赎回，到期后 T+1 到账」，与画板一致。
+  - Codex 审查：P1 0 条，P2 5 条，P3 3 条，全部已修。
 
 ## 5. 对比页 〔前端｜14h〕
 - [ ] 5.1 新增 `WealthComparePage.vue`：渐变顶栏、概览卡（移除、结论、适合人群）、模块顺序按设计规范 §6
