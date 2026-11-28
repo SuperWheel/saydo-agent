@@ -10,7 +10,7 @@ const props = defineProps({ trace: { type: String, default: null } })
 
 const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认', RED: '🔴 需要强验证' }
 const BREAKER = { readonly: '会话只读', freeze: '暂停办理', handoff: '转人工' }
-const FACTOR = { face: '人脸', sms: '短信验证码' }
+const FACTOR = { face: '人脸', sms: '短信验证码', pay_password: '支付密码' }
 const SOURCE = { llm: 'AI 生成', rule: '规则引擎', template: '系统模板' }
 const OUTCOME = {
   succeeded: ['执行成功', 'success'], failed: ['执行失败', 'danger'], cancelled: ['已取消', 'default'],
@@ -55,7 +55,7 @@ const EVENTS = {
   action_cancelled: ['用户取消', () => '已释放预占额度'],
   action_expired: ['确认卡过期', () => '已释放预占额度'],
   action_invalidated: ['授权作废', (p) => p.reason],
-  auth_challenge: ['发起强验证', (p) => p.factors.map((f) => FACTOR[f] || f).join(' + ')],
+  auth_challenge: ['发起核身', (p) => p.factors.map((f) => FACTOR[f] || f).join('、')],
   auth_failed: ['验证未通过', (p) => `${FACTOR[p.factor] || p.factor} · 第 ${p.attempts} 次`],
   auth_passed: ['验证通过', (p) => FACTOR[p.factor] || p.factor],
   card_number_viewed: ['查看完整卡号', (p) => `尾号 ${p.card_tail} · 人脸验证通过后返回一次，卡号不入审计`],
