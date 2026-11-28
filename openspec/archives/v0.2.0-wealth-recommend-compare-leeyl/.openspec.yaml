@@ -1,0 +1,11 @@
+pm:
+  title: 【需求】场景3 理财操作：金融产品推荐和对比增强，首次申购完成风险测评后自动接回原申购
+  version: 0.2.0
+  creator: leeyl
+  creator_name: Leeyl
+  requirement: REQ-0004
+  prd: docs/prd/2026-11-28-v0.2.0-REQ-0004.md
+  previous_names: []
+  archived: 2026-11-28
+schema: pmspec
+created: 2026-11-28

@@ -10,6 +10,7 @@ const LOAD = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)
 let seq = 0
 const hist = [] // { id, live, close, pushed }
 let expect = null // 正在等的那次 go 落到哪条记录（saydoSheet id，0 表示弹层以外的记录）
+let keepUrl = '' // 发起那次 go 时的网址：弹层开着时页面可能改过网址（如对比页加产品），退记录后要保留，不能回到旧网址
 let queued = [] // go 进行中时打开的弹层，等 popstate 到了再压记录
 
 const curId = (state) => (state && state.saydoLoad === LOAD ? state.saydoSheet : 0)
@@ -28,6 +29,7 @@ function trim() {
   if (!k) return flush()
   hist.length -= k
   expect = hist.length ? hist[hist.length - 1].id : 0
+  keepUrl = location.href
   history.go(-k)
 }
 
@@ -42,7 +44,11 @@ function onPopState(ev) {
   if (expect !== null) {
     const mine = cur === expect
     expect = null
-    if (mine) { trim(); return } // 我们自己退的那一次
+    if (mine) { // 我们自己退的那一次：网址保持发起时的样子。本监听先于 App 注册，App 随后读到的就是这个网址
+      if (keepUrl && location.href !== keepUrl) history.replaceState(history.state, '', keepUrl)
+      trim()
+      return
+    }
   }
   // 用户按了返回（或浏览器前进 / 后退）：关掉落点以上所有还开着的弹层
   const i = cur ? hist.findIndex((e) => e.id === cur) : -1
