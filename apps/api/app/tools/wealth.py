@@ -159,11 +159,11 @@ def latest_profile(db: Session, user_id: int) -> RiskProfile | None:
 
 
 def _valid(profile: RiskProfile | None) -> bool:
-    return profile is not None and profile.expires_at > now()
+    return profile is not None and profile.level in LEVEL_LABEL and profile.expires_at > now()
 
 
 def _profile_view(profile: RiskProfile | None) -> dict | None:
-    if profile is None:
+    if profile is None or profile.level not in LEVEL_LABEL:
         return None
     return {"level": LEVEL_LABEL[profile.level], "level_n": profile.level, "level_num": profile.level, "score": profile.score,
             "assessed_on": f"{profile.assessed_at:%Y-%m-%d}", "expires_on": f"{profile.expires_at:%Y-%m-%d}",
@@ -176,7 +176,7 @@ def _range(level: int) -> str:
 
 def suitability_problem(p: WealthProduct, profile: RiskProfile | None) -> str | None:
     """适当性硬过滤：没测评、测评过期、产品风险等级高于客户承受能力，都不能申购。"""
-    if profile is None:
+    if profile is None or profile.level not in LEVEL_LABEL:
         return "你还没有做风险测评，申购理财前需要先完成测评"
     if not _valid(profile):
         return f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，申购理财前需要重新测评"
@@ -360,7 +360,7 @@ def submit_quiz(ctx: ToolContext, selection: dict) -> ToolResult:
     if capped:
         by_score = min(5, max(1, math.ceil(score / 20)))
         rows.append(["说明", f"按得分为 {LEVEL_LABEL[by_score]}；「最大可承受亏损」一题是保守约束，按 {LEVEL_LABEL[level]} 确定"])
-    if prev:
+    if prev and prev.level in LEVEL_LABEL:
         rows.append(["上次测评", f"{LEVEL_LABEL[prev.level]}（{prev.assessed_at:%Y-%m-%d}，{'有效' if _valid(prev) else '已过期'}）"])
     display = action_display(title="风险测评结果确认", verb="保存测评结果", summary=f"保存风险测评结果：{LEVEL_LABEL[level]}",
                              rows=rows, fields={"op": "assess", "level": level, "score": score})
@@ -415,8 +415,9 @@ def _assess_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     except wm.QuizError as e:
         level, problem = 0, str(e)
     prev = latest_profile(db, env.user_id)
+    raises = prev is not None and prev.level in LEVEL_LABEL and level > prev.level
     return base_context(db, env, tool="wealth.assess_save", block_reason=problem,
-                        facts={"op": "assess", "raises": prev is not None and level > prev.level})
+                        facts={"op": "assess", "raises": raises})
 
 
 @bank_tool(
@@ -496,6 +497,9 @@ _BUDGET_NUMBER = r"([\d一二两三四五六七八九十百千万零点.,]+)"
 _KEEP = re.compile(r"(?:保留|预留|须留|需留|留足|留出|留)\s*" + _BUDGET_NUMBER)
 _INVEST = re.compile(r"(?:拟投(?:入)?|打算投(?:入)?|计划投(?:入)?|投入|预算)\s*" + _BUDGET_NUMBER)
 _DATE_TEXT = re.compile(r"(?<!\d)(\d{4}[-/]\d{1,2}[-/]\d{1,2})(?!\d)")
+_BUDGET_INVEST_SHARE = {1: 20, 2: 30, 3: 40, 4: 50, 5: 60}
+# 当前问卷 q3 的选项顺序：随时、半年以内、半年到 1 年、1 到 3 年、3 年以上。
+_BUDGET_HORIZON_DAYS = {"a": 30, "b": 180, "c": 365, "d": 730, "e": 1095}
 
 
 def _budget_amount(raw: str, allow_zero=False) -> int | None:
@@ -608,20 +612,60 @@ def budget_from_card(ctx: ToolContext, selection: dict) -> ToolResult:
     return _recommend(ctx, budget)
 
 
+def _suggest_budget(db: Session, profile: RiskProfile, budget: dict, available: int, risk_limit: int, today: date) -> dict | None:
+    """只估算预算卡的空白项，建议值由用户提交后才进入预算。"""
+    suggestion, reasons = {}, []
+    retain = budget.get("retain_fen")
+    if retain is None:
+        step = 10_000  # 100 元，以整数分四舍五入
+        retain = (available * 30 + step * 50) // (step * 100) * step
+        suggestion["retain_fen"] = retain
+        reasons.append("预留约 30% 作备用金并取整到百元")
+    if budget.get("amount_fen") is None:
+        minimum = db.scalar(select(WealthProduct.min_purchase_fen).where(
+            WealthProduct.status == "on_sale", WealthProduct.risk_level <= risk_limit,
+        ).order_by(WealthProduct.min_purchase_fen).limit(1))
+        remaining = available - retain
+        if minimum is None or remaining < minimum:
+            return None
+        share = _BUDGET_INVEST_SHARE[profile.level]
+        step = 100_000  # 1,000 元
+        rounded = remaining * share // (100 * step) * step
+        suggestion["amount_fen"] = max(rounded, minimum)
+        if rounded < minimum:
+            reasons.append("拟投额按在售适当产品的最低起购额估算")
+        else:
+            reasons.append(f"拟投额按扣除保留额后余额的 {share}% 向下取整到千元")
+    source = f"按你的测评（{LEVEL_LABEL[profile.level]}）"
+    if reasons:
+        source += f"和可支配余额 {fmt_yuan(available)} 元"
+    if "need_on" not in budget:
+        answers = profile.answers
+        answer = answers.get("q3") if profile.version == wm.QUIZ_VERSION and isinstance(answers, dict) else None
+        days = _BUDGET_HORIZON_DAYS.get(answer) if isinstance(answer, str) else None
+        reasons.append(f"按问卷的资金期限将最早用款日估为 {days} 天后" if days else "最早用款日暂按 365 天后估算")
+        suggestion["need_on"] = (today + timedelta(days=days or 365)).isoformat()
+    if not suggestion:
+        return None
+    return {**suggestion, "basis": f"{source}估算，{'，'.join(reasons)}，可按实际需要修改。"}
+
+
 def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
     db = ctx.db
     profile = latest_profile(db, ctx.user_id)
     if not _valid(profile):
-        reason = (f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，推荐理财前需要重新测评" if profile
+        reason = (f"你的风险测评已于 {profile.expires_at:%Y-%m-%d} 过期，推荐理财前需要重新测评"
+                  if profile and profile.level in LEVEL_LABEL
                   else "推荐理财前需要先完成风险测评")
         return _quiz(ctx, reason)
     pref = (ctx.session.state or {}).get("wealth_pref") or {}
     prefers_steady, purpose = bool(pref.get("steady")), pref.get("purpose", "")  # REQ-0004：偏好只往下收风险上限
     risk_limit = min(profile.level, _STEADY_RISK_LIMIT) if prefers_steady else profile.level
     amount, retain = budget.get("amount_fen"), budget.get("retain_fen")
+    today = _today()
     try:
         due = date.fromisoformat(budget.get("need_on") or "")
-        horizon = (due - _today()).days
+        horizon = (due - today).days
         if horizon < 0:
             raise ValueError
     except ValueError:
@@ -630,10 +674,12 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
     available = _spendable(db, _debit(db, ctx.user_id))
     ctx.session.state = {**(ctx.session.state or {}), "wealth_budget": budget, "wealth_picks": []}
     common = {"type": "wealth_recommend", "profile": _profile_view(profile), "budget": budget,
-              "available_fen": available, "today": _today().isoformat(), **_meta()}
+              "available_fen": available, "today": today.isoformat(), **_meta()}
     if not amount or retain is None or due is None:
         _set_question(ctx, {"kind": "wealth", "op": "recommend"})
         ask = "请填写本笔拟投金额、必须保留金额（可填 0）和最早用款日（今天或以后），再筛选产品。"
+        if suggestion := _suggest_budget(db, profile, budget, available, risk_limit, today):
+            common["suggested_budget"] = suggestion
         return ToolResult({"status": "need_budget", "message": ask},
                           scrub({**common, "needs_budget": True, "items": [], "filtered": [], "reply": ask}))
     _set_question(ctx, None)
@@ -652,7 +698,7 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
         elif p.term_days > horizon:
             filtered.append({"code": p.code, "name": p.name, "reason": f"封闭 {p.term_days} 天，超过你的资金使用期限（约 {horizon} 天）"})
         elif p.term_days + p.settle_days > horizon:
-            earliest = _today() + timedelta(days=p.term_days + p.settle_days)
+            earliest = today + timedelta(days=p.term_days + p.settle_days)
             filtered.append({"code": p.code, "name": p.name, "reason": f"预计最早 {earliest} 到账，晚于用款日 {due}"})
         elif p.redeem_fee_bp and p.redeem_fee_days > horizon - p.settle_days:
             filtered.append({"code": p.code, "name": p.name, "reason": f"持有不足 {p.redeem_fee_days} 天赎回要收 {wm.pct(p.redeem_fee_bp)} "
