@@ -7,7 +7,7 @@ async function submitBudget(page, form) {
   return cards.find((card) => card.type === 'wealth_recommend')
 }
 
-test('本人填写理财预算、查看超档公开资料、调整到空集', async ({ page }) => {
+test('本人填写理财预算、有推荐时只列推荐、调整到空集后查看超档公开资料', async ({ page }) => {
   await say(page, '风险测评')
   for (const label of ['31–45 岁', '买过银行理财或货币基金', '半年到 1 年', '收入稳定，每月有较多结余', '5%–15%']) {
     await page.getByRole('button', { name: label, exact: true }).click()
@@ -33,14 +33,9 @@ test('本人填写理财预算、查看超档公开资料、调整到空集', as
   await expect(result).toContainText('按 500.00 元筛选')
   expect(recommendation.items.length).toBeGreaterThan(0)
   await expect(result.getByTestId('wealth-item')).toHaveCount(recommendation.items.length)
-  const excluded = recommendation.filtered.find((p) => p.reason.includes('高于你的风险承受能力'))
-  const publicInfo = result.getByRole('button', { name: /公开资料/ })
-  await publicInfo.and(result.getByRole('button', { name: excluded.name.replace('（虚构）', '') })).click()
-  const detail = page.getByTestId('wealth-detail')
-  await expect(detail).toContainText('不能申购')
-  await expect(detail).toContainText('条款日期')
-  await expect(detail.getByTestId('wealth-buy')).toHaveCount(0)
-  await page.locator('.van-popup__close-icon:visible').click()
+  await expect(result).not.toContainText('没有推荐的产品')
+  await expect(result).not.toContainText('打分权重')
+  await expect(result.getByRole('button', { name: /公开资料/ })).toHaveCount(0)
   await result.getByRole('button', { name: '调整预算或用款日' }).click()
   await result.getByLabel('必须保留金额（元）').fill('28650.32')
   const empty = await submitBudget(page, result)
@@ -50,5 +45,12 @@ test('本人填写理财预算、查看超档公开资料、调整到空集', as
   expect(empty.filtered.length).toBeLessThanOrEqual(8)
   expect(empty.filtered_total).toBeGreaterThan(empty.filtered.length)
   await expect(result.getByRole('button', { name: /公开资料/ })).toHaveCount(empty.filtered.length)
+  const excluded = empty.filtered.find((p) => p.reason.includes('高于你的风险承受能力'))
+  await result.getByRole('button', { name: /公开资料/ }).and(result.getByRole('button', { name: excluded.name.replace('（虚构）', '') })).click()
+  const detail = page.getByTestId('wealth-detail')
+  await expect(detail).toContainText('不能申购')
+  await expect(detail).toContainText('条款日期')
+  await expect(detail.getByTestId('wealth-buy')).toHaveCount(0)
+  await page.locator('.van-popup__close-icon:visible').click()
   await expect(page.getByTestId('confirm-card')).toHaveCount(1) // 唯一确认卡用于保存测评
 })
