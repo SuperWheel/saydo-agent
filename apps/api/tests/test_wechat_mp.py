@@ -393,6 +393,34 @@ def test_lifespan_drains_pending_mp_result_before_dispose(tmp_path, monkeypatch)
         assert conn.execute("SELECT json_extract(payload, '$.text') FROM one_time_links").fetchall() == [("停服前回填",)]
 
 
+def test_lifespan_gives_both_channels_one_ten_second_deadline(tmp_path, monkeypatch):
+    import asyncio
+    from app.channels import wecom
+    from .conftest import _make_client
+
+    app = _make_client(tmp_path, monkeypatch, llm=False).app
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        deadlines = []
+        both_started = asyncio.Event()
+
+        async def drain(deadline):
+            deadlines.append(deadline)
+            if len(deadlines) == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=1)
+
+        async with app.router.lifespan_context(app):
+            monkeypatch.setattr(wechat_mp.window(), "shutdown", drain)
+            monkeypatch.setattr(wecom, "shutdown", drain)
+            before = loop.time()
+        assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+        assert before + 10 <= deadlines[0] <= loop.time() + 10
+
+    asyncio.run(run())
+
+
 def test_third_attempt_can_reply_while_turn_holds_sqlite_write_lock(mp, monkeypatch):
     _bind_user(mp)
     release = threading.Event()

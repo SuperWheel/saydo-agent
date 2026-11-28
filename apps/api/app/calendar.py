@@ -44,9 +44,11 @@ class Calendar:
     def advance_locked(self, db: Session, delta: timedelta, target: datetime | None = None) -> datetime:
         # 先拿写锁，按目标日期补账成功后才发布全局偏移。失败时同一增量可以直接重试。
         db.connection()
-        target = target if target is not None else clock.now() + delta
+        now = clock.now()
+        # 排队期间其他请求可能已推进时钟。仅扫描时保留原偏移（含小数秒）。
+        target = now + delta if target is None else max(now, target)
         self.check_locked(db, target.date())
-        return clock.set_time(target)
+        return now if target == now else clock.set_time(target)
 
     def start_if_due(self) -> asyncio.Task | None:
         # 只在事件循环中创建任务。同一日期的并发请求复用正在运行的任务。

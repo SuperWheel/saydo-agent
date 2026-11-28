@@ -434,6 +434,67 @@ def test_fast_forward_publishes_the_date_it_booked(client, monkeypatch, absolute
     assert client.get("/api/accounts").status_code == 200 and len(booked) == 1
 
 
+def test_queued_absolute_fast_forward_cannot_rewind_clock(client, monkeypatch):
+    cal = client.app.state.calendar
+    later = clock.now().replace(month=12, day=3)
+    earlier = later.replace(month=11, day=30)
+    checking_later, second_arrived, release = Event(), Event(), Event()
+    booked = []
+    real_check, changing = calendar.catch_up, cal.changing
+
+    def catch_up(db, day):
+        booked.append(day)
+        if day == later.date():
+            checking_later.set()
+            assert release.wait(3)
+        return real_check(db, day)
+
+    @contextmanager
+    def changing_in_order():
+        if checking_later.is_set():
+            second_arrived.set()
+        with changing():
+            yield
+
+    monkeypatch.setattr(calendar, "catch_up", catch_up)
+    monkeypatch.setattr(cal, "changing", changing_in_order)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(client.post, "/dev/fast-forward", json={"to": later.isoformat()})
+        try:
+            assert checking_later.wait(2)
+            second = pool.submit(client.post, "/dev/fast-forward", json={"to": earlier.isoformat()})
+            assert second_arrived.wait(2)
+        finally:
+            release.set()
+        for request in (first, second):
+            response = request.result()
+            assert response.status_code == 200 and response.json()["now"] == later.isoformat()
+    assert clock.now() == later and cal.checked_day == later.date()
+    assert booked == [later.date()]
+
+
+@pytest.mark.parametrize("mode", ["zero", "past", "equal"])
+def test_scan_only_fast_forward_preserves_fractional_offset(client, monkeypatch, mode):
+    clock.travel(timedelta(microseconds=750_000))
+    now, offset = clock.now(), clock._offset
+    body = {"days": 0}
+    if mode != "zero":
+        body = {"to": (now - timedelta(days=int(mode == "past"))).isoformat()}
+    scans = []
+    from app.agent import planner
+
+    def tick(db, *, user_id):
+        scans.append(clock.now())
+        return []
+
+    monkeypatch.setattr(planner, "tick", tick)
+    client.app.state.calendar.checked_day = None
+    response = client.post("/dev/fast-forward", json=body)
+    assert response.status_code == 200 and response.json()["now"] == now.isoformat()
+    assert scans == [now] and client.app.state.calendar.checked_day == now.date()
+    assert clock._offset == offset
+
+
 def test_read_routes_use_one_deferred_transaction(client):
     routes = [
         ("GET", "/api/me"), ("GET", "/api/accounts"), ("GET", "/api/bill/txns?start=2026-10-01&end=2026-10-30"),

@@ -71,7 +71,7 @@ class ReplyWindow[T]:
                 return None
             now = self._clock()
             expired = [k for k, e in self._entries.items()
-                       if now - e.created_at > self._ttl_s and e.work.done()]
+                       if now - e.created_at > self._ttl_s and e.work.done() and (e.late is None or e.late.done())]
             for k in expired:
                 del self._entries[k]
             entry = self._entries.get(key)
@@ -103,7 +103,7 @@ class ReplyWindow[T]:
             await _wait(late)
         return late.result()
 
-    async def shutdown(self, timeout: float = 15) -> None:
+    async def shutdown(self, deadline: float) -> None:
         """原子地停止接单，等已接单的工作（含排队回填与兜底回复）实际结束。"""
         with self._lock:
             self._closed = True
@@ -113,7 +113,7 @@ class ReplyWindow[T]:
             self._executor.shutdown(wait=False)
         if pending:
             joined = asyncio.gather(*(asyncio.wrap_future(f) for f in pending), return_exceptions=True)
-            _, waiting = await asyncio.wait({joined}, timeout=timeout)
+            _, waiting = await asyncio.wait({joined}, timeout=max(0, deadline - asyncio.get_running_loop().time()))
             if waiting:
                 logging.getLogger("saydo.wechat_mp").warning("公众号停服等候超时，仍有 %d 项工作", sum(not f.done() for f in pending))
 

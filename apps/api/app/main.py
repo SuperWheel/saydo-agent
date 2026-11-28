@@ -65,11 +65,12 @@ def create_app() -> FastAPI:
             with new_session() as db:
                 seed(db)
             await run_in_threadpool(calendar.check)
-            await wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
+            wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
             warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
             yield
         finally:
-            await asyncio.gather(wechat_mp.window().shutdown(), wecom.shutdown())
+            deadline = asyncio.get_running_loop().time() + 10
+            await asyncio.gather(wechat_mp.window().shutdown(deadline), wecom.shutdown(deadline))
             if calendar.task is not None:
                 await asyncio.gather(calendar.task, return_exceptions=True)
             dispose_engines()

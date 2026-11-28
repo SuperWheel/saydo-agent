@@ -327,7 +327,7 @@ async def wecom_config_save(body: WecomConfigIn):
         wecom_setup.save(body.bot_id, body.secret, body.app_h5_url, body.disable)
     except llm_setup.ConfigError as e:
         raise HTTPException(400, str(e)) from e
-    await wecom.restart(get_settings())
+    wecom.restart(get_settings())
     await run_in_threadpool(_audit_wecom_config, body)
     return wecom_setup.status()
 
@@ -631,7 +631,6 @@ def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(ge
     """时间快进 + 定时扫描：到期的定时转账、心愿罐、到了临期时间的计划立即执行，返回要推送给用户的消息。"""
     from ..agent import planner
 
-    received_at = clock.now()
     calendar = request.app.state.calendar
     with calendar.changing():
         user_id = current_user_id(request, db)
@@ -639,12 +638,9 @@ def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(ge
         delta = timedelta(days=body.days, hours=body.hours)
         if body.to:
             try:
-                requested = datetime.fromisoformat(body.to).replace(tzinfo=None, microsecond=0)
+                target = datetime.fromisoformat(body.to).replace(tzinfo=None, microsecond=0)
             except ValueError as e:
                 raise HTTPException(400, "时间格式不对") from e
-            # 收到已过去的目标只重新扫描。未来的绝对目标在等锁和补账期间保持不变。
-            target = requested if requested >= received_at else None
-            delta = timedelta(0)
         at = calendar.advance_locked(db, delta, target)
     events = planner.tick(db, user_id=user_id)
     db.commit()

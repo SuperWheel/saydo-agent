@@ -14,10 +14,11 @@ Environment=PYTHONUNBUFFERED=1
 # 公众号 MsgId 去重表保存在进程内存中，必须使用单个 worker。
 # 关闭 uvicorn 访问日志，避免 /api/link/<token> 的令牌写入 journald。
 # 虚拟环境归构建用户 saydo-build，运行用户 saydo 只能读不能改。
-ExecStart=/var/lib/saydo-build/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log
+# 停服预算共 30 秒：HTTP 收尾 10 秒，两个微信渠道并行排空 10 秒，余下 10 秒供数据库和进程退出。
+ExecStart=/var/lib/saydo-build/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-access-log --timeout-graceful-shutdown 10
 Restart=always
 RestartSec=3
-TimeoutStopSec=15
+TimeoutStopSec=30
 UMask=0027
 
 NoNewPrivileges=true

@@ -221,14 +221,48 @@ def test_shutdown_times_out_logs_and_keeps_admission_closed(caplog):
         window = ReplyWindow(hang_s=0)
         try:
             assert await window.reply("已接单", work, on_late=Mock()) is None
-            await asyncio.wait_for(window.shutdown(timeout=0.02), timeout=1)
+            await asyncio.wait_for(window.shutdown(asyncio.get_running_loop().time() + 0.02), timeout=1)
             assert "公众号停服等候超时" in caplog.text
             rejected = Mock()
             assert await window.reply("新消息", rejected, on_late=Mock()) is None
             rejected.assert_not_called()
         finally:
             gate.set()
-            await window.shutdown(timeout=2)
+            await window.shutdown(asyncio.get_running_loop().time() + 2)
         work.assert_called_once_with()
+
+    asyncio.run(run())
+
+
+def test_ttl_keeps_pending_late_reply_until_shutdown():
+    async def run():
+        now = 0
+        loop = asyncio.get_running_loop()
+        window = ReplyWindow(wait_s=0, ttl_s=1, max_attempts=1, clock=lambda: now)
+        work_gate, late_gate = threading.Event(), threading.Event()
+        late_started = asyncio.Event()
+
+        def late():
+            loop.call_soon_threadsafe(late_started.set)
+            assert late_gate.wait(3)
+            return "兜底回复"
+
+        work = gated_work(work_gate)
+        request = asyncio.create_task(window.reply("消息", work, on_late=late))
+        try:
+            await asyncio.wait_for(late_started.wait(), 1)
+            work_gate.set()
+            await asyncio.wrap_future(window._entries["消息"].work)
+            now = 2
+            assert await window.reply("消息", work, on_late=late) == "真实结果"
+            work.assert_called_once_with()
+            closing = asyncio.create_task(window.shutdown(loop.time() + 2))
+            await asyncio.sleep(0.02)
+            assert not closing.done()
+        finally:
+            work_gate.set()
+            late_gate.set()
+        assert await request == "兜底回复"
+        await closing
 
     asyncio.run(run())

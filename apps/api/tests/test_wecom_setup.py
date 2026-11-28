@@ -1,14 +1,16 @@
 """企业微信配置页：Bot ID / Secret 写入 .env、保存后当场重连；连接状态；Secret 不回传、不进审计。"""
 
+import asyncio
 import time
 
+import httpx
 import pytest
 
-from app import config
+from app import config, routes
 from app.channels import wecom
 from app.config import get_settings
 
-from .test_wecom import FakeServer, FakeWS, msg
+from .test_wecom import FakeServer, FakeWS, msg, until
 
 BOT = "aibTestBot0123456789"
 SECRET = "S3cretForLongConnection_abcdef"
@@ -103,6 +105,45 @@ def test_wrong_secret_shows_auth_failed(client, env_file, monkeypatch):
     client.post("/admin/wecom-config", json={"bot_id": BOT, "secret": SECRET})
     st = wait_state(client, "auth_failed")
     assert st["state"] == "auth_failed" and "40001" in st["last_error"] and "不对" in st["state_text"]
+
+
+def test_cancelled_config_request_keeps_new_subscription_and_closes_old(client, env_file, monkeypatch):
+    closing, finish_close, auditing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class ClosingWS(FakeWS):
+        async def close(self):
+            closing.set()
+            await finish_close.wait()
+            await super().close()
+
+    old, new = ClosingWS(), FakeWS()
+    use_server(monkeypatch, old, new)
+    assert client.post("/admin/wecom-config", json={"bot_id": BOT, "secret": SECRET}).is_success
+    assert wait_state(client, "connected")["state"] == "connected"
+
+    async def delayed_audit(fn, *args):
+        assert fn is routes._audit_wecom_config
+        auditing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(routes, "run_in_threadpool", delayed_audit)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url="http://testserver") as ac:
+            request = asyncio.create_task(ac.post("/admin/wecom-config", json={"app_h5_url": "http://testserver"}))
+            try:
+                await asyncio.wait_for(asyncio.gather(auditing.wait(), closing.wait()), timeout=2)
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+            finally:
+                finish_close.set()
+            await until(lambda: old.closed and wecom.runtime_status()["state"] == "connected")
+            new.push(msg(chattype="group", req_id="after-cancel"))
+            await until(lambda: new.of("aibot_respond_msg"))
+            assert new.of("aibot_respond_msg")[0]["headers"]["req_id"] == "after-cancel"
+
+    client.portal.call(run)
 
 
 def test_resave_reconnects_and_keeps_secret(client, env_file, monkeypatch):

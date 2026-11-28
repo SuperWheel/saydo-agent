@@ -79,6 +79,7 @@ class WecomBot:
         self._stop = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._handlers: set[asyncio.Task] = set()
+        self._reply_deadline: float | None = None
         self._send_lock = asyncio.Lock()
         self._pending_pings: set[str] = set()
         self.subscribed = 0  # 订阅成功的次数（首次连接 + 每次重连）
@@ -93,22 +94,17 @@ class WecomBot:
         self._task = asyncio.create_task(self.run(), name="wecom-bot", context=Context())
         return self._task
 
-    async def stop(self, timeout: float = 15) -> None:
-        until = asyncio.get_running_loop().time() + timeout
+    def disconnect(self, reply_deadline: float | None = None) -> None:
+        """取消接收循环，已收消息继续处理。仅停服时给当前连接留出发送回复的时间。"""
         self._stop.set()
         self.state = "stopped"
-        if self._handlers:
-            _, pending = await asyncio.wait(self._handlers, timeout=timeout)
-            if pending:
-                log.warning("企业微信停服等候超时，仍有 %d 条消息", len(pending))
-        if self._task:
+        self._reply_deadline = reply_deadline
+        if self._task is not None:
             self._task.cancel()
-            done, _ = await asyncio.wait({self._task}, timeout=max(0, until - asyncio.get_running_loop().time()))
-            if done:
-                with contextlib.suppress(asyncio.CancelledError):
-                    self._task.result()
-            else:
-                log.warning("企业微信停服等候超时，长连接仍在关闭")
+            # 事件循环内无 await：取消接收后，所有已经读出的消息都已登记。
+            for task in (self._task, *self._handlers):
+                _in_flight.add(task)
+                task.add_done_callback(_in_flight.discard)
 
     async def run(self) -> None:
         delay = self.backoff_min_s
@@ -171,7 +167,7 @@ class WecomBot:
             async for raw in ws:
                 frame = json.loads(raw)
                 cmd = frame.get("cmd")
-                if cmd == "aibot_msg_callback" and not self._stop.is_set():
+                if cmd == "aibot_msg_callback":
                     t = asyncio.create_task(self._on_message(ws, frame))  # agent 可能要几秒，不阻塞收消息和心跳
                     self._handlers.add(t)
                     t.add_done_callback(self._message_done)
@@ -191,7 +187,9 @@ class WecomBot:
                         log.info("企业微信回执：%s", rid)
         finally:
             heartbeat.cancel()
-            # 断线不取消消息：取消 to_thread 的等待者并不能停止正在落库的线程。
+            if self._reply_deadline is not None and self._handlers:
+                left = self._reply_deadline - asyncio.get_running_loop().time()
+                await asyncio.wait(self._handlers, timeout=max(0, left))
 
     def _message_done(self, task: asyncio.Task) -> None:
         self._handlers.discard(task)
@@ -259,33 +257,30 @@ def from_settings(settings: Settings, **kwargs) -> WecomBot | None:
 # ---------- 进程里唯一的一个机器人：启动时按配置建，配置页保存后重建 ----------
 
 _bot: WecomBot | None = None
-_retiring: set[WecomBot] = set()
+_in_flight: set[asyncio.Task] = set()
 
 
-async def _replace(next_bot: WecomBot | None) -> None:
+def restart(settings: Settings) -> WecomBot | None:
+    """在事件循环的同一轮切换接收方；消息处理、连接关闭均独立于配置请求。"""
     global _bot
+    next_bot = from_settings(settings)
     if _bot is not None:
-        _retiring.add(_bot)
+        _bot.disconnect()
     _bot = next_bot
-    # 配置切换的宽限期过后，旧机器人的消息线程可能仍在写库。停服也要等这些线程。
-    retiring = tuple(_retiring)
-    if retiring:
-        await asyncio.gather(*(bot.stop() for bot in retiring))
-        _retiring.difference_update(bot for bot in retiring if not bot._handlers and
-                                    (bot._task is None or bot._task.done()))
-    # 等待期间可能又有配置更新或停服，只启动仍然生效的连接。
-    if next_bot is not None and _bot is next_bot:
+    if next_bot is not None:
         next_bot.start()
-
-
-async def restart(settings: Settings) -> WecomBot | None:
-    """停掉旧连接，按当前配置重新连接；没配凭证就只停不连。"""
-    await _replace(from_settings(settings))
     return _bot
 
 
-async def shutdown() -> None:
-    await _replace(None)
+async def shutdown(deadline: float) -> None:
+    global _bot
+    if _bot is not None:
+        _bot.disconnect(reply_deadline=deadline)
+        _bot = None
+    if _in_flight:
+        _, pending = await asyncio.wait(_in_flight, timeout=max(0, deadline - asyncio.get_running_loop().time()))
+        if pending:
+            log.warning("企业微信停服等候超时，仍有 %d 项工作", len(pending))
 
 
 def runtime_status() -> dict:
