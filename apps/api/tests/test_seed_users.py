@@ -3,12 +3,14 @@
 from datetime import timedelta
 from time import perf_counter
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from app import clock, models
 from app.audit import record
 from app.core_mock.ledger import is_balanced, ledger_balance
-from app.core_mock.seed import CALENDAR_FLAG, TARGET_BALANCE_FEN, calendar_flag, catch_up, reset_user, seed_global, seed_user
+from app.core_mock.seed import (CALENDAR_FLAG, TARGET_BALANCE_FEN, calendar_flag, catch_up, reset_user, seed,
+                                seed_global, seed_user)
+from app.core_mock.wealth import ORIGINAL_PRODUCTS, PRODUCTS
 from app.db import new_session
 from app.flags import get_flag, set_flag
 
@@ -76,6 +78,23 @@ def test_seed_user_matches_demo_and_balances_ledger(client):
         _assert_ledger(db)
 
 
+def test_startup_backfills_legacy_catalog_without_resetting_existing_rows(client):
+    old_codes = [p.code for p in ORIGINAL_PRODUCTS]
+    with new_session() as db:
+        db.execute(delete(models.WealthProduct).where(models.WealthProduct.code.not_in(old_codes)))
+        original = db.get(models.WealthProduct, "WM03")
+        original.status = "closed"
+        inception = original.inception_on
+        db.commit()
+        clock.travel(timedelta(days=3))
+        seed(db)
+    with new_session() as db:
+        original = db.get(models.WealthProduct, "WM03")
+        assert (original.status, original.inception_on) == ("closed", inception)
+        assert db.scalar(select(func.count(models.WealthProduct.code))) == len(PRODUCTS)
+        assert _account(db, 1).balance_fen == TARGET_BALANCE_FEN
+
+
 def test_three_more_users_share_only_global_products(client):
     with new_session() as db:
         products = db.execute(select(models.WealthProduct.code, models.WealthProduct.inception_on)
@@ -85,7 +104,7 @@ def test_three_more_users_share_only_global_products(client):
             db.commit()
         clock.travel(timedelta(days=3))
         seed_global(db)
-        assert len(products) == 7
+        assert {code for code, _ in products} == {p.code for p in PRODUCTS}
         assert db.execute(select(models.WealthProduct.code, models.WealthProduct.inception_on)
                           .order_by(models.WealthProduct.code)).all() == products
         assert db.scalar(select(func.count(models.Card.card_no.distinct()))) == 8

@@ -13,9 +13,10 @@ from app import audit
 from app.auth import login
 from app.config import get_settings
 from app.core_mock import ledger
+from app.core_mock.wealth import PRODUCTS
 from app.db import new_session
 from app.models import (Account, AuditLog, Card, Contact, DebitAgreement, ImBinding, PaymentConsent,
-                        SmsLogin, Transaction, User, WealthHolding)
+                        SmsLogin, Transaction, User, WealthHolding, WealthProduct)
 
 from .conftest import _make_client, enter
 
@@ -263,6 +264,7 @@ def test_personal_reset_preserves_sessions_and_only_revokes_own_entry(browser):
         spend(b["id"], 20_000)
         assert balance(browser) == "28,150.32"
         with new_session() as db:
+            db.delete(db.get(WealthProduct, PRODUCTS[-1].code))  # 模拟旧演示库缺产品
             db.add(ImBinding(channel="wecom", external_id="test-reset", user_id=a["id"]))
             db.commit()
         del browser.headers["X-Entry-Token"]
@@ -274,6 +276,7 @@ def test_personal_reset_preserves_sessions_and_only_revokes_own_entry(browser):
         assert rejected.json()["detail"] == "演示数据已重置，请重新完成人脸验证"
         enter(browser)
         assert balance(browser) == "28,650.32" and balance(b_browser) == "28,450.32"
+        assert len(browser.get("/api/wealth/products").json()["items"]) == len(PRODUCTS)
         with new_session() as db:
             assert db.scalars(select(ImBinding.user_id).where(ImBinding.external_id == "test-reset")).one() == a["id"]
             assert db.scalars(select(AuditLog.payload).where(AuditLog.event_type == "account_reset")).one() == {"user_id": a["id"]}

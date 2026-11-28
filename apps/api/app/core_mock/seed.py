@@ -217,8 +217,9 @@ def _seed_posts(db: Session, account: Account, events: list[dict], *, skip_unfun
 
 def seed(db: Session) -> None:
     if db.scalar(select(User.id).limit(1)) is not None:
+        seed_global(db)  # 已有演示库也补齐新版目录
+        db.commit()
         return
-    seed_global(db)
     db.add(User(id=1, name="李明", phone_masked="138****6688"))
     db.flush()
     seed_user(db, 1)
@@ -232,6 +233,7 @@ def calendar_flag(user_id: int) -> str:
 
 def seed_user(db: Session, user_id: int) -> None:
     """为已建的用户生成演示数据，由调用方统一提交事务。"""
+    seed_global(db)
     today = now()
     acct = Account(user_id=user_id, kind="debit", name="Ⅰ类借记卡", card_tail="6688", balance_fen=0)
     db.add(acct)
@@ -395,7 +397,7 @@ def _seed_cards(db: Session, acct: Account) -> None:
                     credit_limit_fen=credit, available_fen=available, account_id=acct.id if kind == "debit" else None))
 
 
-# ---------- 理财（WS5）：7 款虚构产品覆盖 R1–R5；一条已过期的 C4 测评；3 笔持仓 ----------
+# ---------- 理财（WS5）：R1–R5 各 100 款虚构产品；一条已过期的 C4 测评；3 笔持仓 ----------
 # 演示用：测评已过期，推荐 / 申购前先引导重新测评；持仓里的均衡配置混合（R4）买入不满 30 天且净值回落，赎回会上浮 🔴
 
 WEALTH_HOLDINGS = [  # 产品、买入金额（分）、几天前买入
@@ -409,26 +411,25 @@ def seed_global(db: Session) -> None:
     """补齐全局理财产品，已存在的产品保留原成立日与参数。"""
     inception = (now() - timedelta(days=wm.INCEPTION_DAYS_AGO)).date()
     existing = set(db.scalars(select(WealthProduct.code)))
-    for (code, name, kind, risk, term, settle, min_fen, bench, sub_fee, red_fee, red_days, model, aliases,
-         intro) in wm.PRODUCTS:
-        if code in existing:
-            continue
-        db.add(WealthProduct(
-            code=code, name=name, kind=kind, risk_level=risk, term_days=term, settle_days=settle,
-            min_purchase_fen=min_fen, benchmark_low_bp=bench and bench[0], benchmark_high_bp=bench and bench[1],
-            sub_fee_bp=sub_fee, redeem_fee_bp=red_fee, redeem_fee_days=red_days, nav_model=model,
-            inception_on=inception, aliases=list(aliases), intro=intro))
-    db.flush()  # 持仓外键指向产品，先落产品
+    rows = [
+        dict(code=p.code, name=p.name, kind=p.kind, risk_level=p.risk, term_days=p.term, settle_days=p.settle,
+             min_purchase_fen=p.min_fen, benchmark_low_bp=p.benchmark and p.benchmark[0],
+             benchmark_high_bp=p.benchmark and p.benchmark[1], sub_fee_bp=p.buy_bp, redeem_fee_bp=p.redeem_bp,
+             redeem_fee_days=p.redeem_days, nav_model=p.model, inception_on=inception, aliases=list(p.aliases),
+             intro=p.intro, status=p.status)
+        for p in wm.PRODUCTS if p.code not in existing
+    ]
+    if rows:
+        db.execute(insert(WealthProduct).execution_options(render_nulls=True), rows)
 
 
 def _seed_wealth(db: Session, user_id: int, today: datetime) -> None:
-    products = {p.code: p for p in db.scalars(select(WealthProduct))}
     assessed = today - timedelta(days=400)
     db.add(RiskProfile(user_id=user_id, level=4, score=79, version=wm.QUIZ_VERSION, assessed_at=assessed,
                        expires_at=assessed + timedelta(days=wm.PROFILE_VALID_DAYS),
                        answers={"q1": "b", "q2": "c", "q3": "d", "q4": "c", "q5": "d"}))
     for code, amount, days_ago in WEALTH_HOLDINGS:
-        p, at = products[code], today - timedelta(days=days_ago)
+        p, at = db.get(WealthProduct, code), today - timedelta(days=days_ago)
         fee = wm.bp_of(amount, p.sub_fee_bp)
         db.add(WealthHolding(
             user_id=user_id, product_code=code, principal_fen=amount, purchased_at=at,
