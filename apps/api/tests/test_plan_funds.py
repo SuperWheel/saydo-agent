@@ -14,7 +14,7 @@ from app.models import Account, MerchantOrder, PendingAction, TaskPlan, User
 from .conftest import confirm, say
 from .helpers import events, pass_auth
 from .test_mandate import enable
-from .test_plan import card, fast_forward, op, plan_of, sync
+from .test_plan import card, fast_forward, ok, op, plan_of, sync
 from .test_pot_detail import deposit
 
 REQUEST = '后天给妈妈买双鞋'
@@ -69,6 +69,9 @@ def test_lock_budget_then_due_pays_from_pot(client, draft):
     assert not any(c['type'] == 'confirm' for c in op(client, sid, p, 'lock_budget')['cards'])
     if draft:
         p = plan_of(op(client, sid, p, 'confirm'))
+    else:
+        ok(client, p['sign_action'])
+        p = plan_of(sync(client, sid))
     assert_unpaid()
     evs = fast_forward(client, p['due_at'])
     assert plan_of(evs[0])['status'] == 'done'
@@ -238,13 +241,13 @@ def test_pending_lock_pauses_due_orders_and_is_cancelled_with_plan(client):
 def test_run_authorized_balance_recheck_awaits_funds(client, monkeypatch):
     enable(client)
     sid, p = start(client)
-    original = planner.auto.run_authorized
+    original = planner.plan_signing.pay
 
-    def run(db, **kwargs):
+    def run(db, *args):
         planner.auto._debit(db, 1).balance_fen = 0
-        return original(db, **kwargs)
+        return original(db, *args)
 
-    monkeypatch.setattr(planner.auto, 'run_authorized', run)
+    monkeypatch.setattr(planner.plan_signing, 'pay', run)
     p = plan_of(scan(p['due_at'])[0])
     assert p['steps'][-1]['status'] == 'awaiting_funds'
     assert_unpaid()
@@ -276,5 +279,5 @@ def test_cancel_draft_after_budget_deposited_offers_release(client):
     c = card(r)
     with new_session() as db:
         assert db.get(PendingAction, c['action_id']).tool == 'pot.release'
-    assert confirm(client, c).json()['status'] == 'succeeded'
+    ok(client, c)
     assert sync(client, sid)['cards'][0]['status'] == 'cancelled'
