@@ -35,6 +35,7 @@ import FoodSceneCard from './scenes/food-shop/FoodSceneCard.vue'
 import ShopSceneCard from './scenes/food-shop/ShopSceneCard.vue'
 import LifeOrderCard from './scenes/food-shop/LifeOrderCard.vue'
 import CheckoutShim from './scenes/food-shop/_pending5/CheckoutShim.vue' // 临时：合并 5 号包后删
+import UtilityHomeCard from './cards/UtilityHomeCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -72,6 +73,7 @@ const CARDS = {
   shop_scene: ShopSceneCard,
   life_order: LifeOrderCard,
   scene_checkout: CheckoutShim, // 临时：合并 5 号包后删
+  utility_home: UtilityHomeCard,
 }
 
 defineProps({ card: { type: Object, required: true } })

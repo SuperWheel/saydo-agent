@@ -34,12 +34,12 @@
 
 ## 7. 前端 · 家庭水电与提醒管理 〔前端｜10h｜前置 5〕
 
-- [ ] 7.1 接 D06、D07，列本人水电户、账期与逐笔金额；选 E11 只办理电费，改版提示新金额，已有代扣显示机构状态。〔A10、A11〕
-  - （未执行：待本地开发及验证）
-- [ ] 7.2 接 D08、D09，展示表号、采集时间、面额、预计余额与实际读数；受理中保留原单，错表或硬限说明原因。〔A12〕
-  - （未执行：待本地开发及验证）
-- [ ] 7.3 接 D10、D11、D12，提供定时查账、低余额提醒及修改／暂停／恢复；关联关闭时引导去设置，并保留历史回执。〔A13〕
-  - （未执行：待本地开发及验证）
+- [x] 7.1 接 D06、D07，列本人水电户、账期与逐笔金额；选 E11 只办理电费，改版提示新金额，已有代扣显示机构状态。〔A10、A11〕
+  - 已完成 2026-11-28（未提交，分支 `claude/req07-fe-7-utility-a2eb91`）：设计规范 `apps/web/design/req-0007-utility.md`，画布 https://claude.ai/artifact/EgzCPSoGRkLaZBqBPVNtSL；`npx vite build` 通过；Playwright `utility`、`mcp-settings`、`account`、`back` 共 29 例通过（`account` a 在机器高负载下超时一次，单独重跑通过）；Codex 审查 15 条，修 14 条，1 条（两张水电卡对同一报价各推一张付款卡）交后端按报价去重。付款推 5 号公共层 `scene_checkout`，查原单和去设置用 `inject('scene')`，5 号包合并前这三处为占位。本项用例 a、a2、b、c、c2（D06/D07、只办所选、更正 ¥85→¥92、已销账与原代扣不可付）。
+- [x] 7.2 接 D08、D09，展示表号、采集时间、面额、预计余额与实际读数；受理中保留原单，错表或硬限说明原因。〔A12〕
+  - 已完成 2026-11-28（未提交，分支 `claude/req07-fe-7-utility-a2eb91`）：设计规范 `apps/web/design/req-0007-utility.md`，画布 https://claude.ai/artifact/EgzCPSoGRkLaZBqBPVNtSL；`npx vite build` 通过；Playwright `utility`、`mcp-settings`、`account`、`back` 共 29 例通过（`account` a 在机器高负载下超时一次，单独重跑通过）；Codex 审查 15 条，修 14 条，1 条（两张水电卡对同一报价各推一张付款卡）交后端按报价去重。付款推 5 号公共层 `scene_checkout`，查原单和去设置用 `inject('scene')`，5 号包合并前这三处为占位。本项用例 d、d2、e（D08/D09、预计 ¥66、受理中保留原单、错表与超上限停止、到账后实际读数）。
+- [x] 7.3 接 D10、D11、D12，提供定时查账、低余额提醒及修改／暂停／恢复；关联关闭时引导去设置，并保留历史回执。〔A13〕
+  - 已完成 2026-11-28（未提交，分支 `claude/req07-fe-7-utility-a2eb91`）：设计规范 `apps/web/design/req-0007-utility.md`，画布 https://claude.ai/artifact/EgzCPSoGRkLaZBqBPVNtSL；`npx vite build` 通过；Playwright `utility`、`mcp-settings`、`account`、`back` 共 29 例通过（`account` a 在机器高负载下超时一次，单独重跑通过）；Codex 审查 15 条，修 14 条，1 条（两张水电卡对同一报价各推一张付款卡）交后端按报价去重。付款推 5 号公共层 `scene_checkout`，查原单和去设置用 `inject('scene')`，5 号包合并前这三处为占位。本项用例 f、f2、h、g（D10–D12 暂停／恢复／修改、版本冲突、只设提醒不扣款、公共支付断开引导去设置）。
 - [ ] 7.4 人工复演两期查账以及低余额充值，核对 ¥85→¥92 重新确认、¥16＋¥50 的预计值与到账后实际值，保留用例和订单证据。〔A10、A11、A12、A13〕
   - （未执行：待实现后在固定种子上验收并记录结果）
 
