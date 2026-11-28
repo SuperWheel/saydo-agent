@@ -26,7 +26,11 @@
 
 ### 安卓 App
 
-进入 GitHub 仓库的「Actions」，打开 `android-apk` 工作流的一次成功运行，在页面底部的「Artifacts」下载 `saydo-android-debug-apk`，解压后安装 APK。Capacitor 安卓壳只加载线上体验页，网页更新后无需重装。项目未提供 iPhone 安装包。 [安卓工程](apps/android-shell/) · [构建工作流](.github/workflows/android-apk.yml)
+用手机浏览器或相机扫描下面的二维码，或打开 [言行安卓 App 下载](https://lcnk1jsaxw70.feishu.cn/docx/HqJ2dx4UUoINqMxuHKVcSoznnje)（飞书文档，不用登录），点「下载」获取安装包。也可以在 GitHub Release [android-v0.2.0](https://github.com/SuperWheel/saydo-agent/releases/tag/android-v0.2.0) 下载 `saydo-android-0.2.0.apk`。在微信里扫码时，要点右上角「…」选择「在浏览器打开」才能下载。
+
+<img src="apps/android-shell/download-qr.png" alt="言行安卓 App 下载二维码" width="200">
+
+App 是 Capacitor 安卓壳，只加载线上体验页，网页更新后无需重装。安装包用 debug 证书签名，安装时要允许「未知来源」。项目未提供 iPhone 安装包。 [安卓工程](apps/android-shell/) · [构建工作流](.github/workflows/android-apk.yml)
 
 ## 六个场景与扩展能力
 
