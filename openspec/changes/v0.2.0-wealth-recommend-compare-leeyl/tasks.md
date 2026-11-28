@@ -90,11 +90,24 @@
   - 与设计稿不同：弹层高按规范 90%（画板约 92%）；已选满提示用 Vant Toast（画板为弹层内深色提示条），位置放在底部
 
 ## 7. 端到端联调与验收 〔测试｜4h｜前置 1, 2, 3, 4, 5, 6, 8〕
-- [ ] 7.1 合并各分支后，Playwright 新增用例：测评过期用户申购 → 问卷 → 保存 → 直接出申购确认卡；推荐 → 「第一个和第二个哪个好」→ 产品确认卡 → 对比卡 → 查看完整对比 → 刷新保持 → 添加第 4 款
-- [ ] 7.2 全量检查：`npm run spec:check`、`make test`、`apps/web` 的 `npm run build` 和 Playwright 全部通过
-- [ ] 7.3 Codex 审查后端和前端改动，处理有效意见
-- [ ] 7.4 真实模型回归：用 DeepSeek 跑理财相关的对话回归集，记录通过数（未执行：等实现完成）
-- [ ] 7.5 用户在预览台验收对比卡、对比页和测评接回（未执行：等实现完成）
+- [x] 7.1 合并各分支后，Playwright 新增用例：测评过期用户申购 → 问卷 → 保存 → 直接出申购确认卡；推荐 → 「第一个和第二个哪个好」→ 产品确认卡 → 对比卡 → 查看完整对比 → 刷新保持 → 添加第 4 款
+  - 证据：四个分支合并进 `design/req04-wealth-compare`（d6498a1、b62b741、0a36257、691c09b），冲突只在 `tools/wealth.py` 的 `compare` 开头和 docs/02，已手工合并
+  - 证据：`apps/web/e2e/wealth-flow.spec.js` 两条用例连真实后端：A「测评过期申购：问卷保存后直接接回原申购」4.1s，B「序号对比：确认产品、刷新保持、添加到四款」8.7s
+  - 证据：联调中发现刷新对比页时 SQLite 锁等待 15 秒、健康检查 500（main 2884f3b 上同样可复现），已在 260ce92 修复，新增 `test_compare_and_health_complete_concurrently`
+  - 证据：前端契约样例与后端真实样例逐字段比对，前端用到的字段接口都有、类型一致
+- [x] 7.2 全量检查：`npm run spec:check`、`make test`、`apps/web` 的 `npm run build` 和 Playwright 全部通过
+  - 证据：`pmspec validate --all --strict --no-interactive` 4 passed, 0 failed
+  - 证据：`make test` 2134 passed（2026-11-28，提交 260ce92）
+  - 证据：`apps/web` 下 `npm run build` 通过（仅有包体积提示）
+  - 证据：`npx playwright test` 35 passed（默认端口被其他工作树占用，用临时配置换到 38765/35174 运行，配置已删除）
+- [x] 7.3 Codex 审查后端和前端改动，处理有效意见
+  - 证据：Codex 内置审查（base main）提出 P1 2 条、P2 7 条，全部修复并各配失败先行的测试，见提交 2934510
+  - 证据：P1 为测评接回金额取错分句、旧序号待确认覆盖新申购；未发现绕过确认卡或强验证的路径
+- [x] 7.4 真实模型回归：用 DeepSeek 跑理财相关的对话回归集，记录通过数
+  - 证据：`LLM_PROVIDER=deepseek uv run python scripts/llm_eval.py`（SAYDO_ENV_FILE 指向主仓库 .env）全量 164 条：意图 99%（162/164）、出卡 98%（161/164）；新增 wealth-18（4 款对比）、wealth-19（半年内稳一点）通过
+  - 证据：审查修复后复跑 wealth 19 条 18/19、多轮 22 条 21/22
+  - 证据：失败项对照 main：wealth-10（要求代填问卷）在 main 和本分支都时过时不过，回复均拒绝代填；mt-clarify-3（转账追问金额）main 9/9、本分支 8/10，与理财代码无关，判为模型波动
+- [ ] 7.5 用户在预览台验收对比卡、对比页和测评接回（未执行：等用户验收）
 
 ## 8. 序号指代产品的确认卡 〔后端｜4h〕
 - [x] 8.1 对比和申购里出现序号时，按 `wealth_picks` 解析产品，暂存到会话 `wealth_pick_pending`，返回 `clarify` 产品确认卡（选项「是这几款」和「不是，我重新说」），说产品名时不出卡
