@@ -22,7 +22,7 @@ from ..config import get_settings
 from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
 from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in
-from ..security import breaker, guardrails, inspect, mask_pii
+from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
 from ..tools.bank import get_balance
 from ..tools.bill import rule_turn as bill_rule_turn, workflow_args as bill_workflow_args
@@ -58,6 +58,7 @@ class TurnResult:
     cards: list[dict] = field(default_factory=list)
     workflow: bool = False  # 这一轮走了确定性工作流（不调模型）
     elapsed_ms: int = 0  # 服务端处理这一轮用的时间，气泡下方显示，和模型路径对比
+    hide_user_text: bool = False
 
     @property
     def ai_generated(self) -> bool:
@@ -84,6 +85,15 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     started = time.perf_counter()
     session = _session(db, user_id, session_id, channel)
     trace_id = secrets.token_hex(8)
+    previous_guidance = (session.state or {}).get("password_channel_guidance")
+    if password_service.needs_secure_channel(text) or previous_guidance and password_service.is_code_reply(text):
+        session.state = {**(session.state or {}), "password_channel_guidance": True}
+        audit.record(db, trace_id, "secure_channel_guidance", {"service": "password", "channel": channel}, session.id)
+        db.commit()
+        return TurnResult(session.id, trace_id, password_service.GUIDE, "template", hide_user_text=True,
+                          elapsed_ms=round((time.perf_counter() - started) * 1000))
+    if previous_guidance:
+        session.state = {k: v for k, v in session.state.items() if k != "password_channel_guidance"}
     guard = inspect(text or "")
     if confidentiality.is_request(guard.text):
         confidentiality.record_block(db, trace_id, session.id, "refuse_request")

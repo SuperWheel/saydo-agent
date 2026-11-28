@@ -143,7 +143,10 @@ function voidStaleCards(cards) {
 async function send(text, selection) {
   const t = (text ?? input.value).trim()
   if ((!t && !selection) || sending.value) return
-  if (t) push({ role: 'user', text: t })
+  const compact = t.normalize('NFKC').replace(/\s+/g, '')
+  const mayContainCredential = /密码|验证码|口令|pin/i.test(compact)
+    || /^(是|是这个)?[0-9零一二三四五六七八九两]{4,8}[。.]?$/.test(compact)
+  if (t && !mayContainCredential) push({ role: 'user', text: t })
   const wasHandoffDraft = handoffDraft.value
   handoffDraft.value = false
   input.value = ''
@@ -153,11 +156,17 @@ async function send(text, selection) {
   try {
     const r = await api.chat({ session_id: sessionId.value, text: t, selection })
     sessionId.value = r.session_id
+    if (t && mayContainCredential) {
+      push({ role: 'user', text: r.hide_user_text ? '已隐藏涉及密码或验证码的消息' : t })
+    }
     push({ role: 'assistant', text: r.reply.text, source: r.reply.source, workflow: r.reply.workflow,
            ms: r.reply.elapsed_ms, cards: r.cards, trace: r.trace_id })
   } catch (e) {
     if (!entered.value) { // 核身过期 / 演示数据重置，已回到人脸页：撤回这句，验证后原话还在输入框里
-      if (t) { messages.value.pop(); input.value = t; handoffDraft.value = wasHandoffDraft }
+      if (t) {
+        if (!mayContainCredential) messages.value.pop()
+        input.value = t
+      }
       return
     }
     push({ role: 'assistant', text: `出错了：${e.message}`, source: 'template' })
