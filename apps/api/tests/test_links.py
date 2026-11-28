@@ -3,13 +3,13 @@
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
-from app import clock
+from app import calendar, clock
 from app.auth import links, session
 from app.channels import im_turn
 from app.db import new_session
@@ -54,6 +54,32 @@ def test_bind_survives_prefetch_and_only_stores_hash(client):
         assert event.payload == {"channel": "wechat_mp", "user_id": 1, "rebound": False}
 
 
+def test_bind_and_open_consume_once_while_calendar_is_paused(client, monkeypatch):
+    clock.travel(timedelta(days=1))
+    bind = issue("bind", external_id="o_calendar")
+    handoff = issue("handoff", user_id=1, payload={"text": "查看余额"})
+    started, release = Event(), Event()
+    catch_up = calendar.catch_up
+
+    def paused(db, today):
+        started.set()
+        assert release.wait(5)
+        return catch_up(db, today)
+
+    monkeypatch.setattr(calendar, "catch_up", paused)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        ledger = pool.submit(client.get, "/api/accounts")
+        try:
+            assert started.wait(2)
+            for path in (f"/api/link/{bind}/bind", f"/api/link/{handoff}/open"):
+                assert client.post(path).status_code == 200
+                assert_gone(client.post(path))
+            assert not ledger.done()
+        finally:
+            release.set()
+        assert ledger.result().status_code == 200
+
+
 def test_expired_bind_does_not_create_binding(client):
     token = issue("bind", external_id="o_expired")
     clock.travel(timedelta(minutes=11))
@@ -95,7 +121,7 @@ def test_handoff_logs_in_bound_user_once(client):
     token = issue("handoff", user_id=2, payload={"text": "给我妈转500"})
     path = f"/api/link/{token}/open"
     response = client.post(path)
-    assert response.json() == {"purpose": "handoff", "text": "给我妈转500"}
+    assert response.json() == {"purpose": "handoff", "text": "给我妈转500", "user_id": 2}
     assert session.decode(response.cookies["saydo_session"])["uid"] == 2
     client.cookies.clear()
     assert_gone(client.post(path))
@@ -118,6 +144,26 @@ def test_result_can_be_polled_until_ready(client):
     assert result.json() == {"purpose": "result", "reply": {"text": "完整回复"}}
     assert "set-cookie" not in result.headers
     assert_gone(client.post(f"{path}/open"))
+
+
+def test_restart_only_fills_unfinished_public_account_results(client):
+    ready = issue("result")
+    pending = issue("result")
+    bind_token = issue("bind", external_id="wx-user")
+    handoff = issue("handoff", user_id=1, payload={"text": "办理原话"})
+    with new_session() as db:
+        other = links.issue(db, purpose="result", channel="wecom")
+        links.fill_result(db, ready, "完整回复")
+        db.commit()
+        links.interrupt_results(db, "wechat_mp", [], "重启提示")
+        db.commit()
+        links.fill_result(db, ready, "重复提交")
+        links.fill_result(db, pending, "迟到的结果")
+        db.commit()
+        assert links.find(db, ready).payload == {"text": "完整回复"}
+        assert links.find(db, pending).payload == {"text": "重启提示"}
+        assert links.find(db, other).payload is None and links.find(db, bind_token).payload is None
+        assert links.find(db, handoff).payload == {"text": "办理原话"}
 
 
 @pytest.mark.parametrize("token", ["absent", "x" * 65])

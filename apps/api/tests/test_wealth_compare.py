@@ -11,7 +11,6 @@ from time import monotonic
 import pytest
 from sqlalchemy import delete, func, select
 
-from app import main
 from app.auth import entry
 from app.clock import now
 from app.core_mock.wealth import PRODUCTS
@@ -301,28 +300,23 @@ def test_compare_api_requires_entry(client):
 
 
 def test_compare_and_health_complete_concurrently(client, monkeypatch):
-    authenticated, health_in_calendar = Event(), Event()
-    check_entry, catch_up = entry.check, main.catch_up
+    authenticated, health_done = Event(), Event()
+    check_entry = entry.check
 
     def check_then_wait(*args, **kwargs):
         result = check_entry(*args, **kwargs)
         authenticated.set()  # 对比请求已经读取核身批次，此时持有事务。
-        assert health_in_calendar.wait(3)
+        assert health_done.wait(3)  # 健康检查不碰数据库、不等补账，必须在对比请求提交前返回
         return result
 
-    def calendar(db):
-        if authenticated.is_set():
-            health_in_calendar.set()
-        return catch_up(db)
-
     monkeypatch.setattr(entry, "check", check_then_wait)
-    monkeypatch.setattr(main, "catch_up", calendar)
     started = monotonic()
     codes = ["WM01", "WM02", "WM05", "WM06"]
     with ThreadPoolExecutor(max_workers=1) as pool:
         comparing = pool.submit(client.get, URL, params={"codes": ",".join(codes)})
         assert authenticated.wait(3)
         health = client.get("/api/health")
+        health_done.set()
         response = comparing.result(timeout=3)
     assert monotonic() - started < 3
     assert health.status_code == response.status_code == 200

@@ -1,6 +1,8 @@
 """言行 SayDo Agent 后端入口。启动：uv run uvicorn app.main:app --reload"""
 
+import asyncio
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -8,14 +10,16 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from starlette.concurrency import run_in_threadpool
 
+from .calendar import Calendar
 from .channels import wechat_mp, wecom
 from .config import get_settings
-from .core_mock.seed import catch_up, seed
-from .db import Base, init_engine, new_session
+from .core_mock.seed import seed
+from .db import BUSY_DETAIL, Base, dispose_engines, init_engine, is_database_busy, new_session, write_wait_budget
 from .knowledge import warm_embeddings
-from .routes import admin, api, dev, public
+from .routes import admin, api, dev, entry_api, public, read_api
 from .routes.link import router as link_router
 from .security.password_service import needs_secure_channel
 from .tools import bank  # noqa: F401  注册银行工具
@@ -26,6 +30,9 @@ from .tools import wealth  # noqa: F401  注册理财工具
 from .tools import subscription  # noqa: F401  注册订阅代扣工具
 from .tools import bill_analysis  # noqa: F401  注册自由分析（沙箱）工具
 from .tools import knowledge  # noqa: F401  注册知识问答工具
+
+
+CHANNEL_DRAIN_SECONDS = 10
 
 
 def _log_to_console() -> None:
@@ -45,29 +52,49 @@ def _schema_outdated(engine) -> bool:
                for t in Base.metadata.sorted_tables)
 
 
-def _catch_up_calendar() -> None:
-    with new_session() as db:
-        catch_up(db)
-
-
 def create_app() -> FastAPI:
     _log_to_console()
+    calendar = Calendar()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         engine = init_engine(get_settings().database_url)
-        if _schema_outdated(engine):
-            logging.getLogger("saydo").warning("演示库结构是旧版本的，按种子数据重建（等同「重置演示数据」）")
-            Base.metadata.drop_all(engine)
-        Base.metadata.create_all(engine)
-        with new_session() as db:
-            seed(db)
-            catch_up(db)
-        await wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
-        warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
-        yield
-        await wecom.shutdown()
+        wechat_mp.startup()
+        try:
+            if _schema_outdated(engine):
+                logging.getLogger("saydo").warning("演示库结构是旧版本的，按种子数据重建（等同「重置演示数据」）")
+                Base.metadata.drop_all(engine)
+            Base.metadata.create_all(engine)
+            with new_session() as db:
+                seed(db)
+            await run_in_threadpool(calendar.check)
+            wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
+            warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
+            yield
+        finally:
+            deadline = asyncio.get_running_loop().time() + CHANNEL_DRAIN_SECONDS
+            mp_pending, wecom_pending = await asyncio.gather(wechat_mp.window().shutdown(deadline), wecom.shutdown(deadline))
+            if mp_pending:
+                await wechat_mp.persist_interrupted_results()
+            pending = mp_pending + wecom_pending
+            if calendar.task is not None:
+                await asyncio.gather(calendar.task, return_exceptions=True)
+            if pending:
+                logging.getLogger("saydo").warning("渠道排空超时，仍有 %d 项在途任务，数据库连接保留至进程退出", pending)
+            else:
+                dispose_engines()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
+    app.state.calendar = calendar
+
+    @app.exception_handler(sqlite3.OperationalError)
+    @app.exception_handler(PoolTimeout)
+    @app.exception_handler(OperationalError)
+    async def _operational_error(request: Request, exc: Exception):
+        if is_database_busy(exc):
+            return JSONResponse(status_code=503, content={"detail": BUSY_DETAIL})
+        raise exc
+
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
         if request.url.path.startswith("/api/auth/challenges/"):
@@ -80,18 +107,19 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
-        # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记。
-        # SQLite 可能要等上一个请求释放写锁；放到线程里等，事件循环才能继续调度那个请求。
-        # 公众号回调不在这里补：验签前不碰数据库，免得等 SQLite 写锁错过微信的 5 秒窗口；处理消息的工作线程会补
-        # 放到线程池里跑：BEGIN IMMEDIATE 等写锁会阻塞线程，在事件循环里等会卡住持锁请求的收尾（关会话释放锁），互相等到超时
-        if not request.url.path.startswith("/wx/"):
-            await run_in_threadpool(_catch_up_calendar)
-        return await call_next(request)
+        with write_wait_budget():
+            # 微信验签前不碰库；改时钟的接口自行补账。其他请求触发检查，依赖账本的路由才等待。
+            if not request.url.path.startswith("/wx/") and request.url.path not in (
+                    "/dev/time-travel", "/dev/fast-forward", "/dev/seed"):
+                request.state.calendar_task = calendar.start_if_due()
+            return await call_next(request)
 
     app.include_router(public)
     app.include_router(link_router)
     app.include_router(wechat_mp.router)
+    app.include_router(entry_api)
     app.include_router(api)
+    app.include_router(read_api)
     app.include_router(admin)
     if get_settings().dev_routes:
         app.include_router(dev)

@@ -24,9 +24,9 @@ def _fixed_clock(monkeypatch):
     clock.reset()
 
 
-def _make_client(tmp_path, monkeypatch, *, llm: bool):
+def _make_client(tmp_path, monkeypatch, *, llm: bool, database_url: str | None = None):
     monkeypatch.setenv("PAYMENT_AGREEMENT_PRESIGNED", "true")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
+    monkeypatch.setenv("DATABASE_URL", database_url or f"sqlite:///{tmp_path / 'test.db'}")
     monkeypatch.setenv("LLM_ENABLED", "true" if llm else "false")
     monkeypatch.setenv("LLM_API_KEY", "sk-test" if llm else "")
     monkeypatch.setenv("ADMIN_PASSWORD", "")  # 不受开发者本机 .env 里口令的影响
