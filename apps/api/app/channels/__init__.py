@@ -55,10 +55,10 @@ def app_guide(db: Session | None = None, user_id: int | None = None, text: str =
     """引导回 App 的话。给了原话就生成一个转交码：链接打开 App 时这句话自动填进输入框，用户核对后自己点发送。"""
     url = netinfo.phone_url(get_settings().app_h5_url.rstrip("/"))
     if db is None or not text:
-        return f"这项操作需要在言行 App 内确认，请打开言行 App 办理：{url}"
+        return f"这项操作需在言行银行网页确认和核身，请打开网页办理：{url}"
     code = secrets.token_urlsafe(6)
     db.add(ImHandoff(code=code, user_id=user_id, text=text[:500]))
-    return f"这项操作需要在言行 App 内确认。点开链接，这句话会自动带进言行 App，核对后点发送：{url}/?r={code}"
+    return f"这项操作需在言行银行网页确认和核身。打开网页后核对带入的请求，再点发送：{url}/?r={code}"
 
 
 def take_handoff(db: Session, code: str, user_id: int) -> str | None:

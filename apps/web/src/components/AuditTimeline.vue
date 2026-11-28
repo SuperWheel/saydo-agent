@@ -8,9 +8,9 @@ import { api } from '../api'
 
 const props = defineProps({ trace: { type: String, default: null } })
 
-const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认', RED: '🔴 需要强验证' }
+const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认和核身', RED: '🔴 需要强验证' }
 const BREAKER = { readonly: '会话只读', freeze: '暂停办理', handoff: '转人工' }
-const FACTOR = { face: '人脸', sms: '短信验证码' }
+const FACTOR = { face: '人脸', sms: '短信验证码', pay_password: '支付密码' }
 const SOURCE = { llm: 'AI 生成', rule: '规则引擎', template: '系统模板' }
 const OUTCOME = {
   succeeded: ['执行成功', 'success'], failed: ['执行失败', 'danger'], cancelled: ['已取消', 'default'],
@@ -50,12 +50,13 @@ const EVENTS = {
   scope_refused: ['超出办理范围，已拒绝', (p) => [SCOPE[p.category] || p.category, SCOPE_RULE[p.rule] || p.rule].join(' · ') + ' · 不调用工具'],
   breaker_blocked: ['熔断拦截', (p) => `${p.reason}${p.level in BREAKER ? ' · ' + BREAKER[p.level] : ''}`],
   action_created: ['出示确认卡', (p) => `${p.summary} · ${LEVEL[p.level]} · digest ${p.digest?.slice(0, 8)}`],
-  action_confirmed: ['用户点击确认', () => '提交的 digest 与确认卡一致'],
+  action_confirmed: ['用户点击确认', (p) =>
+    [p.source === 'bank_app' && '银行网页', '提交的 digest 与确认卡一致'].filter(Boolean).join(' · ')],
   digest_mismatch: ['确认内容与原动作不一致，已拒绝', () => ''],
   action_cancelled: ['用户取消', () => '已释放预占额度'],
   action_expired: ['确认卡过期', () => '已释放预占额度'],
   action_invalidated: ['授权作废', (p) => p.reason],
-  auth_challenge: ['发起强验证', (p) => p.factors.map((f) => FACTOR[f] || f).join(' + ')],
+  auth_challenge: ['发起核身', (p) => p.factors.map((f) => FACTOR[f] || f).join('、')],
   auth_failed: ['验证未通过', (p) => `${FACTOR[p.factor] || p.factor} · 第 ${p.attempts} 次`],
   auth_passed: ['验证通过', (p) => FACTOR[p.factor] || p.factor],
   card_number_viewed: ['查看完整卡号', (p) => `尾号 ${p.card_tail} · 人脸验证通过后返回一次，卡号不入审计`],
@@ -112,11 +113,9 @@ function bad(e) {
 }
 
 function emptyHint(key) {
-  const level = rows.value.find((e) => e.event === 'action_created')?.payload.level
   const hasAction = rows.value.some((e) => e.event === 'policy_decision' || e.event === 'breaker_blocked')
   if (rows.value.some((e) => e.event.startsWith('entry_face'))) return key === 'input' ? '进入 App 前核身，没有对话' : '不涉及'
   if (key === 'policy' && !hasAction) return '本轮没有资金或账户变更'
-  if (key === 'auth' && level === 'YELLOW') return '🟡 只需确认，无需强验证'
   return '未发生'
 }
 

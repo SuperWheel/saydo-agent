@@ -1,8 +1,9 @@
 // 支付服务协议、免密支付授权、联系人管理、心愿罐明细的演示主线（规则模式，不调模型）。
 // 测试后端默认预签协议（PAYMENT_AGREEMENT_PRESIGNED），走协议流程的用例先撤回签署。
 import { cards, chip, expect, say, settled, test } from './helpers.js'
+import { demoPayPassword } from './demo-pay-password.js'
 
-async function passFaceAndSms(page, auth) {
+async function passFaceAndSms(auth) {
   await auth.getByRole('button', { name: '模拟人脸识别' }).click()
   const sms = await auth.getByText(/验证码\d{6}/).textContent()
   await auth.getByPlaceholder('输入 6 位验证码').fill(sms.match(/验证码(\d{6})/)[1])
@@ -26,7 +27,15 @@ test('14 首次付款先签《支付服务协议》→ 原交易继续 → 回�
   await expect(confirm).toContainText('🟡')
   await expect(confirm).toContainText('¥500.00')
   await confirm.getByRole('button', { name: '确认' }).click()
+  const auth = cards(page, 'auth-card').last()
+  await expect(auth.getByRole('button', { name: '模拟人脸识别' })).toBeVisible()
+  await expect(cards(page, 'receipt-card')).toHaveCount(0)
+  await auth.getByRole('button', { name: '改用支付密码' }).click()
+  await auth.getByLabel('支付密码', { exact: true }).fill(demoPayPassword)
+  await auth.getByRole('button', { name: '验证支付密码' }).click()
   await expect(cards(page, 'receipt-card')).toContainText('转账成功')
+  await expect(cards(page, 'receipt-card').getByTestId('receipt-authorization')).toContainText('支付密码（演示）')
+  await expect(cards(page, 'receipt-card')).not.toContainText(demoPayPassword)
 
   const invite = cards(page, 'mandate-invite')
   await expect(invite).toContainText('要开通吗')
@@ -52,15 +61,20 @@ test('14 首次付款先签《支付服务协议》→ 原交易继续 → 回�
   await expect(open).toContainText('开通免密支付确认')
   await expect(open).toContainText('🔴')
   await open.getByRole('button', { name: '确认' }).click()
-  await passFaceAndSms(page, cards(page, 'auth-card'))
+  const redAuth = cards(page, 'auth-card').last()
+  await expect(redAuth.getByRole('button', { name: '改用支付密码' })).toHaveCount(0)
+  await passFaceAndSms(redAuth)
   await expect(cards(page, 'receipt-card').nth(1)).toContainText('开通免密支付成功')
 
   await say(page, '给我妹转300')
   const nopwd = cards(page, 'confirm-card').nth(2)
   await expect(nopwd).toContainText('🟡')
   await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('免密支付 · 今日已用 0.00 / 2,000.00 元')
+  await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('本笔仍需确认并核身')
   await nopwd.getByRole('button', { name: '确认' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(2)).toContainText('转账成功')
+  await expect(cards(page, 'receipt-card').nth(2).getByTestId('receipt-authorization')).toContainText('人脸识别（模拟）')
 
   await say(page, '给我爱人转600')
   const over = cards(page, 'confirm-card').nth(3)
@@ -81,6 +95,7 @@ test('15 联系人管理：解除妈妈的亲密关系 → 免密对她失效 �
   await expect(unbind).toContainText('解除亲密关系确认')
   await expect(unbind).toContainText('🟡')
   await unbind.getByRole('button', { name: '确认' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card')).toContainText('解除亲密关系成功')
 
   await chip(page, '我的联系人')
@@ -94,7 +109,7 @@ test('15 联系人管理：解除妈妈的亲密关系 → 免密对她失效 �
   await expect(bind).toContainText('绑定亲密关系确认')
   await expect(bind).toContainText('确认后完成人脸识别即可，也可改用短信验证码')
   await bind.getByRole('button', { name: '确认' }).click()
-  await cards(page, 'auth-card').getByRole('button', { name: '模拟人脸识别' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(1)).toContainText('绑定亲密关系成功')
 
   await chip(page, '我的联系人')
@@ -113,6 +128,7 @@ test('15 联系人管理：解除妈妈的亲密关系 → 免密对她失效 �
   await expect(add).toContainText('尾号 2233')
   await expect(add).not.toContainText('6222020200112233') // 完整卡号不上确认卡
   await add.getByRole('button', { name: '确认' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(2)).toContainText('成功')
 
   await chip(page, '我的联系人')
@@ -123,6 +139,7 @@ test('15 联系人管理：解除妈妈的亲密关系 → 免密对她失效 �
   await page.getByRole('dialog').getByRole('button', { name: '删除' }).click()
   await settled(page)
   await cards(page, 'confirm-card').nth(3).getByRole('button', { name: '确认' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(3)).toContainText('删除联系人成功')
 })
 
@@ -147,6 +164,7 @@ test('16 心愿罐管理卡：转入任选人脸或短信（🔴）→ 部分转
   const out = cards(page, 'confirm-card').nth(1)
   await expect(out).toContainText('🟡')
   await out.getByRole('button', { name: '确认' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(1)).toContainText('成功')
 
   await say(page, '我的心愿罐')
