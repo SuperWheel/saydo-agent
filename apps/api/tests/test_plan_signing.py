@@ -59,7 +59,7 @@ def test_bank_signature_and_quote_cap(client, monkeypatch, due_fen, expected):
             order = db.query(MerchantOrder).one()
             assert order.amount_fen == due_fen
             payment = db.query(PendingAction).filter_by(tool="order.pay", status="succeeded").one()
-            assert payment.display["authorization"]["signature_id"] == sign["action_id"]
+            assert payment.display["authorization"]["signing_action_id"] == sign["action_id"]
             assert db.query(AuthChallenge).filter_by(action_id=payment.id).count() == 0
 
 
