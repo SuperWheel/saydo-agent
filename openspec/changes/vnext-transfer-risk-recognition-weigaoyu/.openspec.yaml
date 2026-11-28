@@ -1,0 +1,10 @@
+pm:
+  title: 智能转账风险识别、上下文消歧和收款人澄清
+  version: next
+  creator: weigaoyu
+  creator_name: 卫高钰
+  requirement: REQ-0003
+  prd: docs/prd/2026-11-28-REQ-0003.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-28
