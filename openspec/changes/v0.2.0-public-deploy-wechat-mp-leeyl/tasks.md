@@ -13,10 +13,16 @@
 - [ ] 2.5 `AUTH_MODE=demo` 下现有后端测试、`make smoke-llm` 规则模式与评测脚本全部通过
 
 ## 3. 登录、绑定与重置页面 〔前端｜5h｜前置 2〕
-- [ ] 3.1 新增手机号登录页（回显模拟验证码），登录后进入现有进入人脸；未登录 401 时回到登录页；页面显示「用户 + 手机尾号」
-- [ ] 3.2 新增绑定落地页与办理落地页：处理一次性链接、失效提示，办理链接把原话填进输入框
-- [ ] 3.3 设置里新增「重置我的演示数据」与退出登录
-- [ ] 3.4 Playwright 覆盖登录、重置、链接失效三条路径，`npm run build` 通过
+- [x] 3.1 新增手机号登录页（回显模拟验证码），登录后进入现有进入人脸；未登录 401 时回到登录页；页面显示「用户 + 手机尾号」
+  - 证据：`apps/web/src/components/LoginPhone.vue`、`App.vue` 启动调 `GET /api/me`、`api.js` 统一处理 401 + `X-Login-Required`；`cd apps/web && npx playwright test e2e/account.spec.js` → 用例 a 通过（接口用 `page.route` 模拟，后端账号接口在任务 2 分支）
+- [x] 3.2 新增绑定落地页与办理落地页：处理一次性链接、失效提示，办理链接把原话填进输入框
+  - 证据：`apps/web/src/components/LinkLanding.vue`、`App.vue` 按 `/l/<token>` 路径处理绑定、办理、查看结果与失效；`npx playwright test e2e/account.spec.js` → 用例 c、d、e、f 通过（模拟接口）
+- [x] 3.3 设置里新增「重置我的演示数据」与退出登录
+  - 证据：`apps/web/src/components/AccountSettings.vue`，设置弹层新增「账号」页签，切到模型等后台页签才要运营口令；`npx playwright test e2e/account.spec.js` → 用例 b、b2、b3 通过（模拟接口）
+- [x] 3.4 Playwright 覆盖登录、重置、链接失效三条路径，`npm run build` 通过
+  - 证据：`cd apps/web && npx playwright test` → 32 passed（原有 24 个加新增 8 个）；`npm run build` → built，`dist/` 含 manifest 与图标
+- [ ] 3.5 接上任务 2、4 的真实后端，在 `AUTH_MODE=session` 下走一遍登录、重置与公众号链接（真实验收）
+  - （未执行：后端账号与链接接口在并行分支，待集成后验证）
 
 ## 4. 公众号通道与签名链接 〔后端｜8h｜前置 2〕
 - [ ] 4.1 新增 `/wx/callback`：GET 校验签名返回 echostr，POST 解析 XML，支持明文与安全模式；伪造签名与过期时间戳被拒绝；pytest 覆盖
@@ -33,9 +39,18 @@
 - [ ] 5.4 杀进程与重启服务器各验证一次自动恢复，企业微信「查余额」仍能回复；记录一轮模型对话的实测耗时
 
 ## 6. PWA 与安卓套壳 〔前端｜3h｜前置 5〕
-- [ ] 6.1 网页补 manifest、图标、standalone 显示与安全区样式；iPhone 添加到主屏幕后全屏打开（真机验收）
-- [ ] 6.2 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
-- [ ] 6.3 新增 GitHub Actions 工作流构建 debug APK；安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
+- [x] 6.1 网页补 manifest、图标、standalone 显示与安全区样式
+  - 证据：`apps/web/public/manifest.webmanifest`、`apps/web/public/icons/`（192、512、maskable 512、apple-touch-icon 180）、`index.html` 的 manifest 与 apple meta、`style.css` 末尾 standalone 安全区样式；`npm run build` → `dist/manifest.webmanifest` 与 `dist/icons/` 四个图标存在；`vite preview` 下 manifest 返回 200 `application/manifest+json`
+- [ ] 6.2 iPhone 添加到主屏幕后全屏打开（真机验收）
+  - （未执行：需真机与公网部署）
+- [x] 6.3 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
+  - 证据：`apps/android-shell/`（Capacitor 8.6.3，`capacitor.config.json` 的 `server.url` 与 `allowNavigation` 只含 saydo.leeyl.de）；`npx cap add android`、`npx cap sync android` 成功；`MainActivity.java` 用 `OnBackPressedDispatcher` 处理返回键；站外链接由 Capacitor `BridgeWebViewClient` 交给系统浏览器
+  - 本机没有 JDK 与 Android SDK，`./gradlew assembleDebug` 未在本机执行，首次编译在 6.4 的 CI
+- [x] 6.4 新增 GitHub Actions 工作流构建 debug APK
+  - 证据：`.github/workflows/android-apk.yml`（手动触发与 `apps/android-shell/**` 变更触发，JDK 21、Android SDK、上传 `app-debug.apk`）；PyYAML 解析通过，各 Action 主版本经 `gh api` 核对为最新发行版
+  - （未执行：工作流尚未在 GitHub 上运行，需推送后触发）
+- [ ] 6.5 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
+  - （未执行：需真机与 CI 构建）
 
 ## 7. 切换正式公众号、外网验收与文档 〔测试｜4h｜前置 3, 4, 5, 6〕
 - [ ] 7.1 回调切换到 saydo 公众号，复测关注、绑定与只读回复；核实自定义菜单接口权限并记录
