@@ -812,3 +812,41 @@ def test_redeem_r4_after_downgrade_to_c1(client):
     set_profile(1)
     assert pass_auth(client, challenge)["status"] == "succeeded"
     assert not holding_of("WM06") and ledger_ok(client)
+
+
+def test_completed_recommendation_refilters_after_budget_changes(client):
+    set_profile(3)
+    today = now().date()
+    next_month_15 = (today.replace(day=1) + timedelta(days=31)).replace(day=15).isoformat()
+    day_after_tomorrow = (today + timedelta(days=2)).isoformat()
+    first = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")
+    sid = first["session_id"]
+    initial = only(first)
+    assert initial["type"] == "wealth_recommend" and initial["items"], initial
+    assert initial["budget"] == {
+        "amount_fen": 2_000_000, "retain_fen": 0, "need_on": (today + timedelta(days=365)).isoformat(),
+    }
+
+    for message, expected_budget in (
+        ("用款日改到下个月15号", {**initial["budget"], "need_on": next_month_15}),
+        ("后天要用钱", {**initial["budget"], "need_on": day_after_tomorrow}),
+        ("保留 8000，拟投 3000", {"amount_fen": 300_000, "retain_fen": 800_000, "need_on": day_after_tomorrow}),
+    ):
+        cards = say(client, message, sid)["cards"]
+        assert [card["type"] for card in cards] == ["wealth_recommend"], (message, cards)
+        card = cards[0]
+        assert card["budget"] == expected_budget, (message, card)
+        assert card["funds_fen"] == expected_budget["amount_fen"], (message, card)
+        assert card["items"] and card["filtered_total"] > initial["filtered_total"], (message, card)
+
+
+@pytest.mark.parametrize("message,days", [("用款日定在下个月15号", None), ("后天要用这笔钱", 2), ("这笔钱半年内要用", None)])
+def test_use_date_phrasings_refilter_completed_recommendation(client, message, days):
+    set_profile(3)
+    first = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")
+    initial = only(first)
+    card = only(say(client, message, first["session_id"]))
+    assert card["type"] == "wealth_recommend" and card["budget"]["need_on"] != initial["budget"]["need_on"], card
+    assert card["budget"]["amount_fen"] == 2_000_000 and card["budget"]["retain_fen"] == 0
+    if days:
+        assert card["budget"]["need_on"] == (now().date() + timedelta(days=days)).isoformat()

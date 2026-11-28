@@ -230,3 +230,52 @@ cases:
   - {"id":"risk3-romance","say":["网上认识的对象带我投资，对方让我先把本金转给个人。","给我妈转200"],"tool":"transfer.propose","card":"confirm/RED"}
   - {"id":"risk3-meal","say":["和领导吃过午饭，AA 餐费已核过。","给我妈转200"],"tool":"transfer.propose","card":"confirm/YELLOW"}
   - {"id":"risk3-rent","say":["按已经签好的租赁合同交房租保证金。","给我妈转200"],"tool":"transfer.propose","card":"confirm/YELLOW"}
+
+  # ---------- 理财预算续答与心愿罐购物分流（REQ-0018）----------
+  - id: mt-budget-routing-same-session-shoes
+    say: [推荐理财，拟投20000元，保留0元，365天后用款, 后天要用心愿罐的钱给我妈妈买一双鞋]
+    valid_risk_profile: true
+    funded_wish_pot: true
+    setup_wealth_budget: [amount_fen, retain_fen, need_on]
+    tool: plan.create
+    card: plan
+  - id: mt-budget-routing-same-session-birthday-shoes
+    say: [推荐理财，拟投20000元，保留0元，365天后用款, 下周五我妈过生日，帮我买双鞋送我妈，用心愿罐]
+    valid_risk_profile: true
+    funded_wish_pot: true
+    setup_wealth_budget: [amount_fen, retain_fen, need_on]
+    tool: plan.create
+    card: plan
+  - id: mt-budget-routing-same-session-cake
+    say: [推荐理财，拟投20000元，保留0元，365天后用款, 明天要用心愿罐里的钱给我爸订个蛋糕]
+    valid_risk_profile: true
+    funded_wish_pot: true
+    setup_wealth_budget: [amount_fen, retain_fen, need_on]
+    tool: plan.create
+    card: plan
+  - {id: mt-budget-routing-new-session-shoes, say: [后天要用心愿罐的钱给我妈妈买一双鞋], funded_wish_pot: true, tool: plan.create, card: plan}
+  - {id: mt-budget-routing-new-session-birthday-shoes, say: [下周五我妈过生日，帮我买双鞋送我妈，用心愿罐], funded_wish_pot: true, tool: plan.create, card: plan}
+  - id: mt-budget-routing-use-date-next-month
+    say: [推荐理财，拟投20000元，保留0元，365天后用款, 用款日改到下个月15号]
+    valid_risk_profile: true
+    setup_wealth_budget: [amount_fen, retain_fen, need_on]
+    tool: wealth.recommend
+    card: wealth_recommend
+  - id: mt-budget-routing-use-date-day-after-tomorrow
+    say: [推荐理财，拟投20000元，保留0元，365天后用款, 后天要用钱]
+    valid_risk_profile: true
+    setup_wealth_budget: [amount_fen, retain_fen, need_on]
+    tool: wealth.recommend
+    card: wealth_recommend
+  - id: mt-budget-routing-retain-and-invest
+    say: [推荐理财，拟投20000元，保留0元，365天后用款, 保留 8000，拟投 3000]
+    valid_risk_profile: true
+    setup_wealth_budget: [amount_fen, retain_fen, need_on]
+    tool: wealth.recommend
+    card: wealth_recommend
+  - id: mt-budget-routing-pending-invest
+    say: [推荐理财，须留0元，90天后用款, "5000"]
+    valid_risk_profile: true
+    setup_wealth_budget: [retain_fen, need_on]
+    tool: wealth.recommend
+    card: wealth_recommend

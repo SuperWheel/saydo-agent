@@ -109,3 +109,81 @@ def test_budget_suggestion_runs_through_card_scrub(client, monkeypatch):
     monkeypatch.setattr(wealth, "fmt_yuan", lambda _: "稳赚")
     form = only(say(client, "推荐理财"))
     assert form["suggested_budget"]["basis"] == wealth.HIDDEN
+
+
+def test_bare_amount_completes_pending_wealth_budget(client):
+    set_profile(2)
+    set_balance(1_000_000)
+    due = (now().date() + timedelta(days=90)).isoformat()
+    first = say(client, "推荐理财，须留0元，90天后用款")
+    form = only(first)
+    assert form["type"] == "wealth_recommend" and form["needs_budget"], form
+    assert form["budget"] == {"retain_fen": 0, "need_on": due}
+
+    card = only(say(client, "5000", first["session_id"]))
+    assert card["type"] == "wealth_recommend" and card["items"] and not card.get("needs_budget"), card
+    assert card["funds_fen"] == 500_000
+    assert card["budget"] == {"amount_fen": 500_000, "retain_fen": 0, "need_on": due}
+
+
+def test_bare_date_completes_pending_wealth_budget(client):
+    set_profile(2)
+    set_balance(1_000_000)
+    due = (now().date() + timedelta(days=2)).isoformat()
+    first = say(client, "推荐理财，拟投4200元，须留0元")
+    form = only(first)
+    assert form["type"] == "wealth_recommend" and form["needs_budget"], form
+    assert form["budget"] == {"amount_fen": 420_000, "retain_fen": 0}
+
+    card = only(say(client, "后天", first["session_id"]))
+    assert card["type"] == "wealth_recommend" and card["items"] and not card.get("needs_budget"), card
+    assert card["funds_fen"] == 420_000
+    assert card["budget"] == {"amount_fen": 420_000, "retain_fen": 0, "need_on": due}
+
+
+@pytest.mark.parametrize("transfer_pending,message", [
+    pytest.param(False, "改到后天", id="ambiguous-date-without-question"),
+    pytest.param(True, "后天要用钱", id="transfer-amount-question"),
+    pytest.param(False, "后天要用钱给我妈买双鞋，预算500，可以吗？", id="shopping-question"),
+    pytest.param(False, "这款电子产品预算500", id="non-wealth-budget"),
+])
+def test_unrelated_followup_preserves_wealth_budget(client, transfer_pending, message):
+    from app.models import ChatSession
+
+    set_profile(3)
+    first = say(client, "推荐理财，拟投20000元，保留0元，365天后用款")
+    sid = first["session_id"]
+    card = only(first)
+    assert card["type"] == "wealth_recommend" and card["items"], card
+    if transfer_pending:
+        transfer = say(client, "给13687654321转钱", sid)
+        assert transfer["reply"]["text"] == "要转多少钱？", transfer
+    with new_session() as db:
+        state = db.get(ChatSession, sid).state
+        budget = state["wealth_budget"]
+        assert budget == card["budget"]
+        if transfer_pending:
+            assert state["pending_question"]["kind"] == "amount"
+        else:
+            assert not state.get("pending_question")
+
+    cards = say(client, message, sid)["cards"]
+    assert all(card["type"] != "wealth_recommend" for card in cards), (message, cards)
+    with new_session() as db:
+        assert db.get(ChatSession, sid).state["wealth_budget"] == budget, (message, cards)
+
+
+def test_unrelated_date_keeps_filled_use_date_while_amount_pending(client):
+    from app.models import ChatSession
+
+    set_profile(2)
+    set_balance(1_000_000)
+    first = say(client, "推荐理财，须留0元，90天后用款")
+    assert only(first)["needs_budget"]
+    sid = first["session_id"]
+    with new_session() as db:
+        before = db.get(ChatSession, sid).state["wealth_budget"]
+    cards = say(client, "把会议改到后天", sid)["cards"]
+    assert all(card["type"] != "wealth_recommend" for card in cards), cards
+    with new_session() as db:
+        assert db.get(ChatSession, sid).state["wealth_budget"] == before
