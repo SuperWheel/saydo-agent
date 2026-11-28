@@ -61,6 +61,42 @@ def test_auth_fail_same_tool_freezes_that_tool(client):
     assert trips(client) == [] and trips(client, "expired")[0]["trigger"] == "auth_fail_same_tool"
 
 
+def test_early_release_invalidates_unused_transfer_authorization(client):
+    pending = say(client, "给我妈转100")["cards"][0]
+    auth = red_auth_card(client)
+    for value in ("000000", "000001", "000002"):
+        out = verify(client, auth, "sms", value)
+    assert is_breaker(out["card"], "freeze")
+    trip_id = out["card"]["breaker"]["trip_id"]
+    assert release(client, trip_id).json()["status"] == "released"
+
+    with new_session() as db:
+        old = db.get(PendingAction, pending["action_id"])
+        assert old.status == "invalidated" and old.reserved_fen == 0
+    assert confirm(client, pending).status_code == 409
+    assert balance(client) == BALANCE
+    fresh = say(client, "给我妈转100")["cards"][0]
+    assert fresh["action_id"] != pending["action_id"]
+    assert confirm_transfer(client, fresh)["status"] == "succeeded" and ledger_ok(client)
+
+
+def test_automatic_recovery_does_not_revive_an_older_confirmation(client):
+    pending = say(client, "给我妈转100")["cards"][0]
+    with new_session() as db:
+        db.get(PendingAction, pending["action_id"]).expires_at = clock.now() + timedelta(hours=1)
+        db.commit()
+    auth = red_auth_card(client)
+    for value in ("000000", "000001", "000002"):
+        out = verify(client, auth, "sms", value)
+    assert is_breaker(out["card"], "freeze")
+
+    clock.travel(timedelta(minutes=30))
+    assert not trips(client)
+    out = confirm(client, pending).json()
+    assert out["status"] == "invalidated" and "重新发起" in out["card"]["text"]
+    assert balance(client) == BALANCE and ledger_ok(client)
+
+
 def test_auth_success_resets_consecutive_count(client):
     auth = red_auth_card(client)
     verify(client, auth, "sms", "000000")
@@ -279,6 +315,7 @@ def test_half_open_probe_failure_reopens(llm_client, fake, demo_tools):
 def test_write_tool_failure_rolls_back_and_opens_circuit(llm_client, fake, demo_tools):
     broken["demo.flaky_set"] = True
     sid = None
+    old = propose_via_llm(llm_client, fake, "demo.flaky_set", "unused")["cards"][0]
     for i in range(4):
         r = propose_via_llm(llm_client, fake, "demo.flaky_set", f"v{i}", sid)
         sid = r["session_id"]
@@ -289,6 +326,7 @@ def test_write_tool_failure_rolls_back_and_opens_circuit(llm_client, fake, demo_
     assert is_breaker(blocked) and blocked["breaker"]["level"] == "circuit"
     r = llm_client.post("/admin/breaker/circuits/demo.flaky_set/reset", json={"operator": "运维"})
     assert r.status_code == 200
+    assert confirm(llm_client, old).status_code == 409
     broken["demo.flaky_set"] = False
     card = propose_via_llm(llm_client, fake, "demo.flaky_set", "v6", sid)["cards"][0]
     assert confirm(llm_client, card).json()["status"] == "succeeded"

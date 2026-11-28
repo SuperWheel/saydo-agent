@@ -30,7 +30,7 @@ from .. import audit
 from ..cards import notice_card
 from ..clock import now
 from ..flags import get_flag, kill_switch_on, set_flag
-from ..models import BreakerTrip, SecurityEvent, SystemFlag
+from ..models import BreakerTrip, PendingAction, SecurityEvent, SystemFlag
 from ..tools import REGISTRY, ToolContext, ToolResult, ToolSpec
 
 CONFIG_PATH = Path(__file__).with_name("breaker.yaml")
@@ -145,6 +145,19 @@ def check(db: Session, *, user_id: int, tool: str, session_id: str | None, args:
     return circuit_block(db, spec)
 
 
+def expired_trip_for(db: Session, action: PendingAction) -> BreakerTrip | None:
+    """自动解除保护后，保护生效前的待办仍须重新发起。"""
+    spec = REGISTRY[action.tool]
+    if spec.is_stop_loss(action.args):
+        return None
+    rows = db.scalars(select(BreakerTrip).where(
+        BreakerTrip.user_id == action.user_id, BreakerTrip.released_at.is_(None),
+        BreakerTrip.created_at >= action.created_at, BreakerTrip.expires_at <= now(),
+        or_(BreakerTrip.session_id.is_(None), BreakerTrip.session_id == action.session_id),
+    ).order_by(BreakerTrip.created_at.desc()))
+    return next((trip for trip in rows if _blocks(trip, spec)), None)
+
+
 def check_propose(ctx: ToolContext, tool: str, args: dict, data: dict | None = None) -> ToolResult | None:
     """提议写操作前的熔断检查。返回 None 表示放行，否则是带熔断提示卡的拦截结果。
     出确认卡不计频率：资金转出在用户点确认时才算一笔（on_money_confirmed）。"""
@@ -187,6 +200,12 @@ def _evaluate(db: Session, t: dict, ev: SecurityEvent, trace_id: str | None) -> 
         return q.where(SecurityEvent.tool == tool) if tool else q
 
     since = last.watermark if last else 0  # 上次处置之后重新计数
+    if ev.kind == "auth_failed" and t.get("per_tool"):
+        reviewed = db.scalar(select(func.max(BreakerTrip.watermark)).where(
+            BreakerTrip.user_id == ev.user_id, BreakerTrip.trigger == "auth_fail_user",
+            BreakerTrip.released_at.is_not(None),
+        )) or 0
+        since = max(since, reviewed)
     if reset := t.get("reset_on"):
         since = max(since, db.scalar(same(select(func.max(SecurityEvent.id)).where(SecurityEvent.kind == reset))) or 0)
     q = same(select(func.count()).select_from(SecurityEvent).where(SecurityEvent.kind == t["event"], SecurityEvent.id > since))
@@ -313,6 +332,8 @@ def tool_failed(db: Session, spec: ToolSpec, error: Exception, *, trace_id: str 
         c |= {"state": "open", "opened_at": _ts()}
         audit.record(db, trace_id or "system", "circuit_open", {
             "tool": spec.name, "calls": len(calls), "failures": failures, "error": c["last_error"]})
+        if spec.side_effect:
+            _invalidate_pending(db, PendingAction.tool == spec.name, reason="下游服务已暂停，旧交易授权已失效")
     set_flag(db, key, c)
 
 
@@ -324,12 +345,28 @@ class BreakerError(Exception):
         self.status_code = status_code
 
 
+def _invalidate_pending(db: Session, *scope, reason: str, trip: BreakerTrip | None = None) -> None:
+    from ..auth import actions
+
+    pending = db.scalars(select(PendingAction).where(
+        PendingAction.status.in_(actions.ACTIVE), PendingAction.expires_at >= now(), *scope,
+    ).with_for_update()).all()
+    for action in pending:
+        spec = REGISTRY.get(action.tool)
+        if spec and not spec.is_stop_loss(action.args) and (trip is None or _blocks(trip, spec)):
+            actions._invalidate(db, action, reason)
+
+
 def release(db: Session, trip_id: str, *, operator: str, note: str) -> BreakerTrip:
-    trip = db.get(BreakerTrip, trip_id)
+    trip = db.get(BreakerTrip, trip_id, with_for_update=True)
     if trip is None:
         raise BreakerError(404, "熔断记录不存在")
     if not _active(trip):
         raise BreakerError(409, "该熔断已经失效，不需要解除")
+    scope = [PendingAction.user_id == trip.user_id]
+    if trip.session_id is not None:
+        scope.append(PendingAction.session_id == trip.session_id)
+    _invalidate_pending(db, *scope, reason="安全保护已解除，请核对最新信息，重新发起本次操作", trip=trip)
     trip.released_at, trip.released_by, trip.release_note = now(), operator, note
     trip.watermark = db.scalar(select(func.max(SecurityEvent.id))) or 0  # 解除后重新计数
     audit.record(db, "admin", "breaker_released", {"trip_id": trip.id, "trigger": trip.trigger, "level": trip.level,
