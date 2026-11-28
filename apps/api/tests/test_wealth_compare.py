@@ -3,11 +3,16 @@
 import json
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
+from time import monotonic
 
 import pytest
 from sqlalchemy import delete, func, select
 
+from app import main
+from app.auth import entry
 from app.clock import now
 from app.db import new_session
 from app.models import PendingAction, RiskProfile, WealthProduct
@@ -264,6 +269,35 @@ def test_compare_api_requires_entry(client):
     assert response.status_code == 401
     assert set(response.json()) == {"detail"}
     assert pending_count() == before
+
+
+def test_compare_and_health_complete_concurrently(client, monkeypatch):
+    authenticated, health_in_calendar = Event(), Event()
+    check_entry, catch_up = entry.check, main.catch_up
+
+    def check_then_wait(*args, **kwargs):
+        result = check_entry(*args, **kwargs)
+        authenticated.set()  # 对比请求已经读取核身批次，此时持有事务。
+        assert health_in_calendar.wait(3)
+        return result
+
+    def calendar(db):
+        if authenticated.is_set():
+            health_in_calendar.set()
+        return catch_up(db)
+
+    monkeypatch.setattr(entry, "check", check_then_wait)
+    monkeypatch.setattr(main, "catch_up", calendar)
+    started = monotonic()
+    codes = ["WM01", "WM02", "WM05", "WM06"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        comparing = pool.submit(client.get, URL, params={"codes": ",".join(codes)})
+        assert authenticated.wait(3)
+        health = client.get("/api/health")
+        response = comparing.result(timeout=3)
+    assert monotonic() - started < 3
+    assert health.status_code == response.status_code == 200
+    assert health.json()["ok"] and response.json()["codes"] == codes
 
 
 def test_compare_evaluates_each_product_day_once(client, monkeypatch):

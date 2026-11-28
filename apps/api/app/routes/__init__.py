@@ -23,7 +23,7 @@ from ..money import fmt_yuan
 from ..security import breaker, support
 from ..tools.bill import DETAIL_MAX_DAYS, txn_detail
 from ..tools import card as card_tools
-from ..tools.wealth import compare_data, product_detail, product_list, scrub
+from ..tools.wealth import all_products, compare_data, latest_profile, product_detail, product_list, scrub
 from ..tools.automation import pot_txns
 
 
@@ -132,7 +132,10 @@ def pot_transactions(pot_id: str, db: Session = Depends(get_db), user_id: int = 
 @api.get("/wealth/products")
 def wealth_products(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """理财产品列表（只读）：给对比页「添加产品」弹层用，筛选在前端做；适当性 fit 由后端判断。"""
-    return product_list(db, user_id)
+    with db:
+        products = all_products(db)
+        profile = latest_profile(db, user_id)
+    return product_list(products, profile)
 
 
 @api.get("/wealth/products/{code}")
@@ -156,11 +159,14 @@ def wealth_compare(codes: str = Query(default=""), db: Session = Depends(get_db)
         raise HTTPException(400, "产品代码不能为空")
     if len(set(requested)) != len(requested):
         raise HTTPException(400, "产品代码不能重复")
-    products = db.scalars(select(WealthProduct).where(WealthProduct.code.in_(requested)))
-    by_code = {p.code: p for p in products}
-    if len(by_code) != len(requested):
-        raise HTTPException(400, "有产品代码不存在，请核对后重新对比")
-    return scrub(compare_data(db, user_id, [by_code[code] for code in requested]))
+    # 产品和测评取自同一个事务。退出时释放读数据占用的写锁，再计算净值。
+    with db:
+        products = db.scalars(select(WealthProduct).where(WealthProduct.code.in_(requested)))
+        by_code = {p.code: p for p in products}
+        if len(by_code) != len(requested):
+            raise HTTPException(400, "有产品代码不存在，请核对后重新对比")
+        profile = latest_profile(db, user_id)
+    return scrub(compare_data([by_code[code] for code in requested], profile))
 
 
 def _card_call(fn, db: Session, *args):

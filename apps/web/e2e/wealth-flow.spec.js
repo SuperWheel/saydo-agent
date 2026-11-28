@@ -95,13 +95,11 @@ test('REQ-0004 B 序号对比：确认产品、刷新保持、添加到四款', 
   await expect(columns.locator('.short')).toHaveText(names)
   await page.reload()
   await expect(page).toHaveURL(url)
-  // 刷新会并发请求对比和健康接口，等待真实后端的 SQLite 锁等待窗口（15 秒）。
-  const loadTimeout = 25_000
-  await expect(columns.locator('.short')).toHaveText(names, { timeout: loadTimeout })
+  await expect(columns.locator('.short')).toHaveText(names)
 
   await comparePage.getByRole('button', { name: '添加', exact: true }).click()
   const picker = page.getByRole('dialog', { name: '添加对比产品' })
-  await expect(picker.getByRole('checkbox', { checked: true })).toHaveCount(2, { timeout: loadTimeout })
+  await expect(picker.getByRole('checkbox', { checked: true })).toHaveCount(2)
   const available = picker.getByRole('checkbox', { checked: false })
   await expect(available.nth(2)).toBeVisible()
   const [third, fourth, fifth] = (await available.locator('.name').allTextContents()).slice(0, 3)

@@ -1,5 +1,6 @@
 """言行 SayDo Agent 后端入口。启动：uv run uvicorn app.main:app --reload"""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -39,6 +40,11 @@ def _schema_outdated(engine) -> bool:
                for t in Base.metadata.sorted_tables)
 
 
+def _catch_up_calendar() -> None:
+    with new_session() as db:
+        catch_up(db)
+
+
 def create_app() -> FastAPI:
     _log_to_console()
     @asynccontextmanager
@@ -60,8 +66,8 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
         # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记
-        with new_session() as db:
-            catch_up(db)
+        # SQLite 可能要等上一个请求释放写锁；事件循环必须能继续调度那个请求。
+        await asyncio.to_thread(_catch_up_calendar)
         return await call_next(request)
 
     app.include_router(public)

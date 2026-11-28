@@ -58,7 +58,7 @@ def action_display(**kw) -> dict:
 
 # ---------- 查找 ----------
 
-def _products(db: Session) -> list[WealthProduct]:
+def all_products(db: Session) -> list[WealthProduct]:
     return list(db.scalars(select(WealthProduct).order_by(WealthProduct.code)))
 
 
@@ -68,7 +68,7 @@ def _names(p: WealthProduct) -> list[str]:
 
 def _named_mentions(db: Session, text: str | None) -> list[tuple[int, WealthProduct]]:
     hits = []
-    for p in _products(db):
+    for p in all_products(db):
         pos = min((i for n in _names(p) if (i := (text or "").find(n)) >= 0), default=-1)
         if pos >= 0:
             hits.append((pos, p))
@@ -82,7 +82,7 @@ def find_products(db: Session, text: str | None) -> list[WealthProduct]:
 
 def _clean(db: Session, text: str) -> str:
     """找金额前先去掉产品名（「安享90天」里的 90）并隔开期限（「5万一年内」不能读成 51000）。"""
-    names = sorted({n for p in _products(db) for n in _names(p)}, key=len, reverse=True)
+    names = sorted({n for p in all_products(db) for n in _names(p)}, key=len, reverse=True)
     for n in names:
         text = text.replace(n, " ")
     return _DURATION.sub(r" \1", strip_ordinal(text))
@@ -510,7 +510,7 @@ def recommend(ctx: ToolContext, horizon_text: str | None = None, amount_text: st
     balance = _debit(db, ctx.user_id).balance_fen
     funds = amount or balance
     cands, filtered = [], []
-    for p in _products(db):
+    for p in all_products(db):
         if p.status != "on_sale":
             filtered.append({"name": p.name, "reason": "暂停销售"})
         elif p.risk_level > profile.level:
@@ -597,9 +597,8 @@ def _compare_view(p: WealthProduct, values: list[Decimal], profile: RiskProfile 
             "liquidity": _liquidity_label(p), "min_purchase": fmt_yuan(p.min_purchase_fen), "fit": fit_of(p, profile)}
 
 
-def compare_data(db: Session, user_id: int, products: list[WealthProduct], *, include_trend: bool = False) -> dict:
+def compare_data(products: list[WealthProduct], profile: RiskProfile | None, *, include_trend: bool = False) -> dict:
     """共用对比数据。对话卡额外取近 3 月走势，两种区间均在净值取整前计算。"""
-    profile = latest_profile(db, user_id)
     today = _today()
     days = [today - timedelta(days=offset) for offset in range(365, -1, -1)]
     series = {"days": [d.isoformat() for d in days], "nav": {}, "cum_bp": {}, "yield7d_bp": {}, "per10k": {}}
@@ -675,10 +674,10 @@ def compare(ctx: ToolContext, products_text: str) -> ToolResult:
 def _compare_products(ctx: ToolContext, matches: list[WealthProduct], requested_count: int) -> ToolResult:
     db = ctx.db
     if len(matches) < 2:
-        names = "、".join(p.name for p in _products(db))
+        names = "、".join(p.name for p in all_products(db))
         return ToolResult({"status": "need_product", "ask": "要对比哪两款产品？可以说产品名，如「活钱宝和稳盈30天」。",
                            "products": names})
-    data = compare_data(db, ctx.user_id, matches, include_trend=True)
+    data = compare_data(matches, latest_profile(db, ctx.user_id), include_trend=True)
     views = data["products"]
     names = [v["name"] for v in views]
     reply = f"已对比{'、'.join(names)}，各项指标见对比卡。没有绝对的好坏，取决于这笔钱多久要用、能承受多大波动。"
@@ -845,7 +844,7 @@ def _pick_product(ctx: ToolContext, text: str | None, pool: list[WealthProduct] 
         found = [p for p in found if p.code in {q.code for q in pool}]
     if len(found) == 1:
         return found[0]
-    choices = pool if pool is not None else _products(ctx.db)
+    choices = pool if pool is not None else all_products(ctx.db)
     names = "、".join(p.name.removesuffix("（虚构）") for p in (found or choices))
     if found:
         return ToolResult({"status": "need_product", "ask": f"要{verb}哪一款？{names}。"})
@@ -1260,11 +1259,10 @@ def _rule_text(ctx: ToolContext, r: ToolResult) -> str:
     return (r.card or {}).get("reply") or r.data.get("message") or "好的。"
 
 
-def product_list(db: Session, user_id: int) -> dict:
+def product_list(products: list[WealthProduct], profile: RiskProfile | None) -> dict:
     """列出全部理财产品和当前用户的风险适当性。"""
-    profile = latest_profile(db, user_id)
     items = []
-    for p in _products(db):
+    for p in products:
         yield_label, yield_text, _ = yield_ref(p)
         items.append({"code": p.code, "name": p.name, "short": p.aliases[0] if p.aliases else p.name.removesuffix("（虚构）"),
                       "aliases": p.aliases, "kind": p.kind, "risk_level": p.risk_level, "risk": RISK_LABEL[p.risk_level],
