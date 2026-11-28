@@ -3,7 +3,7 @@
 import { cards, expect, say, test } from './helpers'
 
 const state = (page) => page.evaluate(() => ({ len: history.length, sheet: history.state?.saydoSheet ?? 0 }))
-const chatPage = (page) => expect(page.getByText('你好，我是言行')).toBeVisible()
+const chatPage = (page) => expect(page.getByText('我是言行')).toBeVisible()
 
 test('a 设置弹层：返回键关掉弹层，仍在聊天页', async ({ page }) => {
   await page.getByRole('button', { name: '设置' }).click()

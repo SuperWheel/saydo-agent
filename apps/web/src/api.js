@@ -1,3 +1,5 @@
+import { abortError, authLoss, changedAuth, readBody } from './lib/auth.js'
+
 // 运营后台口令只存在本标签页（关掉就要重新输），随 /admin 和 /dev 请求带上
 const ADMIN_KEY = 'saydo-admin-password'
 export const adminPassword = {
@@ -32,17 +34,41 @@ let memo = null
 let loginLost = () => {}
 export function onLoginLost(fn) { loginLost = fn }
 
-async function request(method, url, body) {
+// 登录代次：登录、退出、打开办理链接（后端写入新的会话 cookie）成功后加一。cookie 读不到，用代次判断
+// 「发请求时的会话」和「现在的会话」是不是同一个
+let authEpoch = 0
+
+// opts.signal：交给 fetch，用于中止；被中止时抛 AbortError，哪怕 401 的响应头已经到了也不回登录 / 人脸页。
+// opts.authChange：这个接口成功后会话 cookie 会变；给函数时按响应体判断这次是否真的变了
+async function request(method, url, body, opts = {}) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' }
   if ((url.startsWith('/admin') || url.startsWith('/dev')) && adminPassword.get()) headers['X-Admin-Password'] = adminPassword.get()
-  if (url.startsWith('/api') && entryPass.token()) headers['X-Entry-Token'] = entryPass.token()
-  const res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
-  const data = await res.json().catch(() => ({}))
-  const loginRequired = res.status === 401 && !!res.headers.get('X-Login-Required')
-  if (loginRequired) {
+  const entry = url.startsWith('/api') ? entryPass.token() : ''
+  if (entry) headers['X-Entry-Token'] = entry
+  const sent = { epoch: authEpoch, entry }
+  let res
+  try {
+    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: opts.signal })
+  } catch (e) {
+    // 响应头还没到就被中止：fetch 以中止原因（signal.reason）失败，统一换成 AbortError；网络错误原样抛出
+    if (opts.signal?.aborted) throw abortError(opts.signal)
+    throw e
+  }
+  const data = await readBody(res, opts.signal)
+  if (opts.signal?.aborted) throw abortError(opts.signal) // 响应体读完时已被中止：结果不再采用，也不看鉴权头
+  if (changedAuth({ ok: res.ok, authChange: opts.authChange, data })) authEpoch += 1
+  // 发请求时用的凭证已被替换（之后重新登录或重新过了人脸）：这个 401 说的是旧凭证，不清现在的凭证、不回登录 / 人脸页
+  const loss = authLoss({
+    status: res.status,
+    loginRequired: !!res.headers.get('X-Login-Required'),
+    entryRequired: !!res.headers.get('X-Entry-Required'),
+    sent,
+    now: { epoch: authEpoch, entry: url.startsWith('/api') ? entryPass.token() : '' },
+  })
+  if (loss === 'login') {
     entryPass.clear() // 进入凭证按用户签发，会话没了它也跟着作废
     loginLost(data.detail)
-  } else if (res.status === 401 && res.headers.get('X-Entry-Required')) {
+  } else if (loss === 'entry') {
     entryPass.clear()
     onEntryLost(data.detail)
   }
@@ -50,14 +76,15 @@ async function request(method, url, body) {
     const err = new Error(typeof data.detail === 'string' ? data.detail : `请求失败（${res.status}）`)
     err.status = res.status
     err.data = data
-    err.loginRequired = loginRequired
+    err.loginRequired = loss === 'login' // 已转去登录页
+    err.stale = loss === 'stale' // 旧凭证的鉴权失败，只当普通失败
     throw err
   }
   return data
 }
 
-const get = (url) => request('GET', url)
-const post = (url, body = {}) => request('POST', url, body)
+const get = (url, opts) => request('GET', url, undefined, opts)
+const post = (url, body = {}, opts) => request('POST', url, body, opts)
 
 // 演示用 /dev 接口：设了运营后台口令时要带口令。收到 401 先让用户输口令（由 App.vue 注册已有的口令弹窗），
 // 输完重试一次；用户取消或重试仍被拒，就抛错，调用方按失败处理，不会当成成功
@@ -68,13 +95,13 @@ async function devPost(url, body) {
   try {
     return await post(url, body)
   } catch (e) {
-    if (e.status !== 401 || e.loginRequired) throw e // 未登录的 401 交给回登录页，不当成口令错误
+    if (e.status !== 401 || e.loginRequired || e.stale) throw e // 未登录的 401 交给回登录页、旧凭证的 401 当普通失败，都不当成口令错误
   }
   if (!(await askAdminPassword())) throw needAdmin('需要运营后台口令，操作未执行')
   try {
     return await post(url, body)
   } catch (e) {
-    if (e.status === 401 && !e.loginRequired) throw needAdmin('运营后台口令不对，操作未执行')
+    if (e.status === 401 && !e.loginRequired && !e.stale) throw needAdmin('运营后台口令不对，操作未执行')
     throw e
   }
 }
@@ -86,21 +113,24 @@ export const api = {
   // 账号：手机号 + 模拟验证码登录（演示环境验证码回显在页面上），本人重置演示数据
   me: () => get('/api/me'),
   authSms: (phone) => post('/api/auth/sms', { phone }),
-  login: (phone, code) => post('/api/auth/login', { phone, code }),
-  logout: () => post('/api/auth/logout'),
+  login: (phone, code) => post('/api/auth/login', { phone, code }, { authChange: true }),
+  logout: () => post('/api/auth/logout', {}, { authChange: true }),
   resetMine: () => post('/api/me/reset'),
   // 公众号 / 企业微信发来的一次性链接 /l/<token>：GET 只查看不消耗，POST 才消耗
   linkInfo: (token) => get(`/api/link/${enc(token)}`),
   linkBind: (token) => post(`/api/link/${enc(token)}/bind`),
-  linkOpen: (token) => post(`/api/link/${enc(token)}/open`),
+  // 只有办理链接会写入会话 cookie（routes/link.py 的 open_link）；结果链接不动会话，不推进登录代次，
+  // 否则同时在途的 /api/me 返回的真实「请先登录」401 会被当成旧凭证忽略
+  linkOpen: (token) => post(`/api/link/${enc(token)}/open`, {}, { authChange: (d) => d?.purpose === 'handoff' }),
   entryFace: () => post('/api/auth/entry-face', { value: 'face-ok:entry' }), // 模拟活体检测通过
   billTxns: (params) => get(`/api/bill/txns?${new URLSearchParams(params)}`),
   wealthProduct: (code) => get(`/api/wealth/products/${encodeURIComponent(code)}`),
   cardDetail: (id) => get(`/api/cards/${encodeURIComponent(id)}`),
   cardReveal: (id) => post(`/api/cards/${encodeURIComponent(id)}/reveal`),
   cardRevealVerify: (challengeId, value) => post(`/api/cards/reveals/${encodeURIComponent(challengeId)}/verify`, { factor: 'face', value }),
+  welcome: (signal) => get('/api/welcome', { signal }), // 新对话欢迎卡：问候、猜你想了解、常用业务；signal 用于超时 / 对话作废时中止
   handoff: (code) => get(`/api/handoff/${encodeURIComponent(code)}`),
-  chat: (body) => post('/api/chat', body),
+  chat: (body, signal) => post('/api/chat', body, { signal }), // signal：开新对话（重置、换账号）时中止在途的那一轮
   confirm: (actionId, digest) => post(`/api/actions/${actionId}/confirm`, { digest }),
   cancel: (actionId) => post(`/api/actions/${actionId}/cancel`),
   verify: (challengeId, factor, value) => post(`/api/auth/challenges/${challengeId}/verify`, { factor, value }),
@@ -116,7 +146,7 @@ export const api = {
   reset: () => devPost('/dev/seed'),
   aaPay: (shareId) => devPost(`/dev/aa/shares/${shareId}/pay`),
   potTxns: (potId) => get(`/api/pots/${encodeURIComponent(potId)}/txns`),
-  planSync: (sessionId) => post('/api/plans/sync', { session_id: sessionId }),
+  planSync: (sessionId, signal) => post('/api/plans/sync', { session_id: sessionId }, { signal }),
   fastForward: (to) => devPost('/dev/fast-forward', { to }),
   llmConfig: () => get('/admin/llm-config'),
   saveLlmConfig: (body) => post('/admin/llm-config', body),

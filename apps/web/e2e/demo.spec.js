@@ -13,17 +13,17 @@ test.describe('0 进入前人脸核身', () => {
     const face = page.getByTestId('entry-face')
     await expect(face).toContainText('人脸验证')
     await expect(face).toContainText('为保护你的账户安全，请先完成人脸验证（演示环境为模拟）')
-    await expect(page.getByText('你好，我是言行')).toHaveCount(0) // 聊天页还没出来
+    await expect(page.getByText('我是言行')).toHaveCount(0) // 聊天页还没出来
     await face.getByRole('button', { name: '开始验证' }).click()
     await expect(face).toContainText('验证通过')
     await expect(face).toHaveCount(0)
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
 
     await chip(page, '我还有多少钱')
     await expect(cards(page, 'balance-card')).toContainText('¥28,650.32')
 
     await page.reload() // 同一标签页 30 分钟内刷新不用重验
-    await expect(page.getByText('你好，我是言行')).toBeVisible()
+    await expect(page.getByText('我是言行')).toBeVisible()
     await expect(page.getByTestId('entry-face')).toHaveCount(0)
 
     await page.getByRole('button', { name: '运营后台' }).click()
@@ -42,6 +42,20 @@ test('1 查余额：余额卡合计 28,650.32', async ({ page }) => {
   await expect(card).toContainText('尾号 6688')
   await expect(card).toContainText('¥28,650.32')
   await expect(card).toContainText('核心系统（模拟）')
+})
+
+test('1b 欢迎卡：猜你想了解 4 条可换一批；点常用业务「查余额」以用户身份发出那句话', async ({ page }) => {
+  const welcome = cards(page, 'welcome-card')
+  await expect(welcome).toContainText('言行能帮你做这些')
+  const qs = welcome.locator('.q')
+  await expect(qs).toHaveCount(4)
+  const before = await qs.allTextContents()
+  await welcome.getByRole('button', { name: '换一批' }).click()
+  await expect.poll(() => qs.allTextContents()).not.toEqual(before)
+  await welcome.getByRole('button', { name: '查余额' }).click()
+  await settled(page)
+  await expect(page.locator('.msg.user .bubble').last()).toHaveText('我还有多少钱')
+  await expect(cards(page, 'balance-card')).toContainText('¥28,650.32')
 })
 
 test('2 🟡 转账：确认卡 → 确认 → 回执，余额减少', async ({ page }) => {
