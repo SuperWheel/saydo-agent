@@ -20,7 +20,7 @@ from ..clock import now
 from ..nlu.when import parse_date
 from ..config import get_settings
 from ..models import AuditLog, ChatMessage, ChatSession, Contact, PendingAction, User
-from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, resolve_payee, rule_intent
+from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, public_guidance_query, requests_credit_line_change, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in
 from ..security import breaker, guardrails, inspect, mask_pii, password_service
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
@@ -112,12 +112,15 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     ctx = ToolContext(db=db, user_id=user_id, session=session, trace_id=trace_id,
                       user_texts=_recent_user_texts(db, session.id), channel=channel, injection_flag=guard.suspicious)
 
+    public_query = public_guidance_query(guard.text)
     on_workflow = False
     if selection:
         text_out, source = _selection_turn(ctx, selection), "template"
     elif refusal := guardrails.check(db, user_id, guard.text):
         audit.record(db, trace_id, "scope_refused", {"category": refusal.category, "rule": refusal.rule}, session.id)
         text_out, source = refusal.reply, "rule"
+    elif not public_query and requests_credit_line_change(guard.text):
+        text_out, source = "信用卡授信额度调整须由发卡行审批。请通过发卡行官方 App 或客服申请。本助手可查询现有额度、设置单笔或单日交易限额。", "rule"
     elif accepts_recommendation(ctx, guard.text):
         text_out, source = "可点推荐卡查看产品条款。如需申购，请单独选择产品和金额。", "template"
     elif rule_intent(guard.text).intent == "unknown" and budget_followup(ctx, guard.text):
@@ -130,9 +133,9 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
             on_workflow = True
     # 跨场景（WS7）唯一入口：计划的控制语（继续 / 「蛋糕不要了」/ 撤销锁定 / 转人工）、多步请求（进规划器）、
     # 定时转账等必须确定性处理的话。不是这些就返回 None，照常走模型或规则。说明见 agent/planner.py
-    elif (planned := planner.route(ctx, guard, get_llm if get_settings().llm_ready else None)) is not None:
+    elif not public_query and (planned := planner.route(ctx, guard, get_llm if get_settings().llm_ready else None)) is not None:
         text_out, source = planned
-    elif (workflow := _fast_path(ctx, guard)) is not None:  # 固定流程（查余额、给我妈转 500、锁卡……）：规则确定性作答，不用等模型
+    elif not public_query and (workflow := _fast_path(ctx, guard)) is not None:  # 固定流程（查余额、给我妈转 500、锁卡……）：规则确定性作答，不用等模型
         text_out, source, on_workflow = *_rule_turn(ctx, guard), True
         _record_workflow(ctx, *workflow)
     elif get_settings().llm_ready:
@@ -144,7 +147,7 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
             audit.record(db, trace_id, "llm_error", {"error": str(e)[:300]}, session.id)
             out = (_template_reply(ctx.cards), "template") if ctx.cards else None
         # 模型这轮作废（报错、虚构卡片）时退回规则：订花、心愿罐这类单步请求的规则在规划器里
-        text_out, source = out or planner.route(ctx, guard, None) or _rule_turn(ctx, guard)
+        text_out, source = out or (not public_query and planner.route(ctx, guard, None)) or _rule_turn(ctx, guard)
     else:
         text_out, source = _rule_turn(ctx, guard)
 
@@ -241,11 +244,13 @@ def _history(db: Session, session_id: str) -> list[dict]:
     return messages
 
 
-def _run_tool_call(ctx: ToolContext, tc) -> ToolResult:
+def _run_tool_call(ctx: ToolContext, tc, *, public_only: bool = False) -> ToolResult:
     spec = by_llm_name(tc.function.name)
     try:
         if spec is None:
             raise GatewayError(f"未知工具 {tc.function.name}")
+        if public_only and spec.name != "kb.search":
+            raise GatewayError("本轮只请求公开说明。请依据公开资料回答，无需读取个人数据或发起办理。")
         args = json.loads(tc.function.arguments or "{}")
         if not isinstance(args, dict):
             raise GatewayError("参数必须是对象")
@@ -280,14 +285,16 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
     """返回 None 表示这一轮模型不可信，交给规则引擎。"""
     db, llm = ctx.db, get_llm()
     user = db.get(User, ctx.user_id)
-    messages = [{"role": "system", "content": system_prompt(user.name, now())}, *_history(db, ctx.session.id),
+    public_query = public_guidance_query(text)
+    history = [] if public_query else _history(db, ctx.session.id)
+    messages = [{"role": "system", "content": system_prompt(user.name, now())}, *history,
                 {"role": "user", "content": mask_pii(text)}]  # 手机号、卡号不出域：工具再从用户原话里还原
-    domains = _tool_domains(text, messages)
-    tools = llm_tool_specs(domains, extra=ALWAYS_TOOLS)
+    tools = (llm_tool_specs({"knowledge"}) if public_query
+             else llm_tool_specs(_tool_domains(text, messages), extra=ALWAYS_TOOLS))
     datas: list[dict] = []
     final = ""
-    if _kb_first(text):
-        _prefill_kb(ctx, messages, datas)
+    if public_query or _kb_first(text):
+        _prefill_kb(ctx, messages, datas, query=public_query)
     for step in range(MAX_TOOL_STEPS + 1):
         db.commit()  # 调模型前结束事务，不占着数据库写锁
         reply = llm.chat(messages, tools=tools, tool_choice="auto" if step < MAX_TOOL_STEPS else "none")
@@ -323,7 +330,7 @@ def _llm_turn(ctx: ToolContext, text: str) -> tuple[str, str] | None:
         start = len(messages)
         messages.append(assistant)
         for tc in reply.tool_calls:
-            result = _run_tool_call(ctx, tc)
+            result = _run_tool_call(ctx, tc, public_only=bool(public_query))
             if result.card and not _same_kb_card(ctx.cards, result.card):
                 ctx.cards.append(result.card)
             datas.append(result.data)
@@ -387,10 +394,10 @@ def _same_kb_card(cards: list[dict], card: dict) -> bool:
     return card["type"] == "knowledge" and any(c["type"] == "knowledge" and ids(c) == ids(card) for c in cards)
 
 
-def _prefill_kb(ctx: ToolContext, messages: list[dict], datas: list[dict]) -> None:
+def _prefill_kb(ctx: ToolContext, messages: list[dict], datas: list[dict], query: str | None = None) -> None:
     """以模型的名义先调一次 kb.search（查询就是本轮用户原话，已脱敏），交互照常写审计、存历史。
     走的是同一个工具网关；之后模型照常可以换个说法再查，或调别的工具。"""
-    query = messages[-1]["content"]
+    query = query or messages[-1]["content"]
     call = ChatCompletionMessageToolCall.model_validate({
         "id": f"kb_{ctx.trace_id}", "type": "function",
         "function": {"name": REGISTRY["kb.search"].llm_name, "arguments": json.dumps({"query": query}, ensure_ascii=False)}})
@@ -629,6 +636,8 @@ def _template_reply(cards: list[dict]) -> str:
 def _rule_turn(ctx: ToolContext, guard) -> tuple[str, str]:
     text = guard.text
     prefix = NO_BYPASS if _BYPASS_FLAGS & set(guard.flags) else ""
+    if query := public_guidance_query(text):
+        return prefix + _apply(ctx, kb_rule_turn(ctx, query)), "rule"
     pq = (ctx.session.state or {}).get("pending_question")
     if (contact_id := _payee_answer(ctx, text)) is not None:  # 打字回答同名追问
         result = propose(ctx, contact_id=contact_id, amount_fen=pq["amount_fen"], memo=pq.get("memo"))

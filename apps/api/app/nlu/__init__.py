@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Contact
 from ..money import parse_amount
+from .plan_guidance import plan_scope_query
 
 _AMOUNT_CHARS = r"\d零〇一壹二两贰三叁四肆五伍六陆七柒八捌九玖十拾百佰千仟万萬wWkK亿点.,"
 _AMOUNT_SPAN = re.compile(rf"[¥￥]?[{_AMOUNT_CHARS}]+(?:块|元)?(?:[零一二两三四五六七八九\d](?:毛|角)?)?(?:[零一二两三四五六七八九\d]分)?(?:块钱|块|元)?")
@@ -116,15 +117,48 @@ def pot_intent(text: str) -> RuleIntent | None:
     return None
 
 
+# 把引用中的业务动词和用户本轮在引号外提出的办理要求分开。
+_QUOTED_EXAMPLE = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+_DIRECT_SERVICE = re.compile(
+    r"\s*(?:也|先|再|现在|实际|直接|还是|想|请|麻烦|帮我|替我|给我|我想|我要)*"
+    r"(?:查一下|查一查|查查|查看|查询|查我的|查这|核对一下|核实一下|转账给|给.{1,6}转|"
+    r"停止|停掉|关闭|取消|退订|办理)")
+_CHECK_METHOD = re.compile(r"(?:怎么|怎样|如何|去哪(?:里|儿)|在哪(?:里|儿))(?:自己|自行|去|能)?"
+                           r"(?:(?:通过|根据|用)[^，,。；;！？!?]{1,12}?)?(?:核对|核实|核验|查证|查账|查看|查询)")
+_CHECK_SUBJECT = re.compile(r"转账|付款|支付|扣款|收款|汇款|流水|回执|交易记录|账单|款项")
+_SUB_COMPARE = re.compile(r"区别|差别|不同|一样吗|一回事吗|等于|是否等同")
+
+
+def public_guidance_query(text: str) -> str | None:
+    """用户在问怎样自行核对或两种服务的区别；另有明确办理指令时保留原业务分流。"""
+    outside = _QUOTED_EXAMPLE.sub(" ", text)
+    if _CHECK_METHOD.search(outside) and _CHECK_SUBJECT.search(text):
+        query = "如何通过交易流水和转账回执核对付款结果"
+    elif (_SUB_COMPARE.search(outside) and re.search(r"会员|订阅|退订", text)
+          and re.search(r"代扣|自动扣款|扣款授权", text)):
+        query = "停止本行代扣与取消商户订阅的区别"
+    else:
+        return plan_scope_query(outside)
+    clauses = re.split(r"[，,。；;！？!?]|然后|顺便|同时|并且|再帮我", outside)
+    for clause in clauses:
+        if _DIRECT_SERVICE.match(clause) and not (_CHECK_METHOD.search(clause) or _SUB_COMPARE.search(clause)):
+            return None
+    return query
+
+
 def rule_intent(text: str) -> RuleIntent:
     """模型不可用时的兜底识别，只覆盖 M0 的两条链路。"""
     memo = (m := _MEMO.search(text)) and m.group("memo")
     from .transfer import asks_aa_status, parse_aa, phone_transfer_slots  # 转账补全：手机号、AA
 
+    if query := public_guidance_query(text):
+        return RuleIntent("faq", {"query": query})
     if pot := pot_intent(text):
         return pot
     if slots := phone_transfer_slots(text):  # 槽位里是脱敏号码，提议工具再从原话还原
         return RuleIntent("transfer", {**slots, "memo": memo})
+    if requests_credit_line_change(text):
+        return RuleIntent("credit_line_change")
     if _faq_intent(text) or asks_rule(text):  # 知识问答（WS9）排在 AA、理财、订阅、卡片之前：「AA 收款怎么操作」「信用卡挂失要钱吗」问的是规则，不是办理
         return RuleIntent("faq")
     if asks_aa_status(text):
@@ -192,6 +226,21 @@ _CARD_SETTINGS = [
 _SWITCH_OFF = re.compile(r"关闭|关掉|关了|关上|停用|禁止|禁用|不允许|不让|屏蔽|停掉")
 _SWITCH_ON = re.compile(r"开通|开启|打开|允许|启用|开放|放开|恢复")
 _CARD_SETTINGS_ANY = re.compile(r"限额|额度|限制|境外|海外|线上|网上|无卡|ATM|取现|虚拟卡|单笔|单日|每天|每日")
+_CREDIT_LINE = r"(?:信用卡(?:的)?(?:临时|固定|总|信用|授信|透支|可用)?额度|(?:信用|授信|透支)额度)"
+_ADJUST_LINE = r"(?:提[至到高升]|调[至到高低整]|上调|下调|降[至到低]|增[加至]|减少|改[成为到]|变更)"
+_CREDIT_LINE_CHANGE = re.compile(
+    rf"{_CREDIT_LINE}(?:能不能|能否|可以|能|想|需要|帮我|给我|申请|要){{0,2}}{_ADJUST_LINE}"
+    rf"|{_ADJUST_LINE}(?:一下|我的|我|这张卡的|这张|我的这张)?{_CREDIT_LINE}"
+    r"|信用卡(?:申请|能否|能不能|能|怎么|如何|想|可以|临时|固定|给我|帮我|要){0,3}(?:提额|降额|调额)"
+    r"|申请(?:信用卡的?)?(?:临时|固定)额度"
+)
+
+
+def requests_credit_line_change(text: str) -> bool:
+    """识别发卡行授信额度调整，与查询可用额度、设置交易限额分别处理。"""
+    return bool(_CREDIT_LINE_CHANGE.search(text))
+
+
 # 「我的银行卡」「几张信用卡」：卡前面可以带卡种；「查看我的银行卡」「银行卡列表」也是查卡
 _CARD_KIND_WORD = r"(?:银行|储蓄|借记|信用)?"
 _CARD_LIST = re.compile(rf"我的{_CARD_KIND_WORD}卡|(?:几|多少)张{_CARD_KIND_WORD}卡|哪些{_CARD_KIND_WORD}卡|查.{{0,3}}卡"
