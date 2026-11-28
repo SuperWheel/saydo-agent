@@ -1,0 +1,606 @@
+// 家庭水电卡（REQ-0007 7.1–7.3，验收 A10–A13）。后端 D06–D12 还没实现：聊天回复和 /api/scene/utility/** 全部用 route mock，
+// 数据取 PRD 示例（W11 ¥42、E11 ¥85 → v2 ¥92、M06 余额 ¥16、阈值 ¥20、面额 ¥30/¥50、预计 ¥66）。
+// 本分支 CardHost 还没注册公共付款卡 scene_checkout，推出的卡显示为「当前版本还不能显示」的提示卡；
+// 卡片内容从开发模式下 App 的 messages 里直接读出来断言（不改共享文件）。
+import { expect, say, test } from './helpers'
+
+const json = (route, body, status = 200) =>
+  route.fulfill({ status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {})
+const err = (code, message, extra = {}) => ({ detail: { code, message, recoverable: true, ...extra } })
+const delay = (ms) => new Promise((r) => { setTimeout(r, ms) })
+
+// 含 +08:00 的 ISO 时间，min 分钟后
+const isoIn = (min) => `${new Date(Date.now() + min * 60_000 + 8 * 3600_000).toISOString().slice(0, 19)}+08:00`
+
+const ACCOUNTS = [
+  { household_ref: 'hh-w11', institution_ref: 'inst-water', masked_label: '水费 · 户号 W11', billing_type: 'postpaid' },
+  { household_ref: 'hh-e11', institution_ref: 'inst-power', masked_label: '电费 · 户号 E11', billing_type: 'postpaid' },
+  { household_ref: 'hh-e11p', institution_ref: 'inst-power', masked_label: '电表 · 户号 E11', billing_type: 'prepaid', meter_ref: 'M06' },
+]
+const DUE = '2026-12-20T23:59:00+08:00'
+const bill = (ref, version, fen, extra = {}) => ({
+  bill_ref: ref, version, period: '2026-11', due_at: DUE, due_fen: fen,
+  status: 'unpaid', auto_debit_state: 'none', ...extra,
+})
+const METER = {
+  household_ref: 'hh-e11p', balance_fen: 1600, read_at: '2026-11-28T08:00:00+08:00', denoms_fen: [3000, 5000],
+  max_balance_fen: 50000, version: 3, status: 'normal',
+}
+const MONTHLY = { rule_id: 'r1', scope_refs: ['hh-w11', 'hh-e11'], trigger: { type: 'monthly', day: 5 }, state: 'active',
+  next_due_at: '2026-12-05T09:00:00+08:00', version: 1 }
+const LOW = { rule_id: 'r2', scope_refs: ['M06'], trigger: { type: 'low_balance', threshold_fen: 2000, scan_time: '08:00' },
+  state: 'active', next_due_at: '2026-11-29T08:00:00+08:00', version: 1 }
+const quote = (denom, extra = {}) => ({
+  quote_ref: `q-${denom}`, version: 1, provider_ref: 'inst-power', item_ref: 'M06', quantity: 1,
+  base_fen: denom, fees_fen: 0, total_fen: denom, expires_at: isoIn(10), terms: '', required_grants: [],
+  projected_balance_fen: 1600 + denom, ...extra,
+})
+
+// 装上 mock：handle(call, calls) 返回（或异步返回）[status, body] 覆盖默认；每条记录带响应 res。
+// 返回请求记录、对 H05/H06 的请求记录（应为空）和卡片
+async function setup(page, handle = () => undefined) {
+  const calls = []
+  const forbidden = []
+  page.on('request', (r) => { if (/\/api\/scene\/(proposals|funding-sources)/.test(r.url())) forbidden.push(r.url()) })
+  await page.route('**/api/chat', (route) => json(route, {
+    session_id: 's1', trace_id: 't1', reply: { text: '查到你家的水电账单、电表和规则。', source: 'template' },
+    cards: [{ type: 'utility_home', period: '2026-11' }],
+  }))
+  await page.route('**/api/scene/utility/**', async (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    const path = url.pathname.replace('/api/scene/utility', '')
+    const body = req.postData() ? JSON.parse(req.postData()) : undefined
+    const call = { method: req.method(), path, period: url.searchParams.get('period'), body }
+    calls.push(call)
+    let out = await handle(call, calls)
+    if (!out) {
+      if (path === '/accounts') out = [200, { accounts: ACCOUNTS }]
+      else if (path === '/accounts/hh-w11/bills') out = [200, { bills: call.period === '2026-11' ? [bill('b-w11', 1, 4200)] : [] }]
+      else if (path === '/accounts/hh-e11/bills') out = [200, { bills: call.period === '2026-11' ? [bill('b-e11', 1, 8500)] : [] }]
+      else if (path === '/meters/M06') out = [200, METER]
+      else if (path === '/rules' && req.method() === 'GET') out = [200, { rules: [MONTHLY, LOW] }]
+      else if (path === '/topup-quotes') out = [200, quote(body.denom_fen)]
+      else out = [404, err('not_found', '没有这个接口')]
+    }
+    call.res = out[1]
+    return json(route, out[1], out[0])
+  })
+  await say(page, '帮我处理家里的水电')
+  const card = page.getByTestId('utility-card').last()
+  await expect(card).toBeVisible()
+  return { calls, forbidden, card }
+}
+
+const row = (card, ref) => card.locator(`[data-testid="bill-row"][data-ref="${ref}"]`)
+const toast = (page, text) => page.locator('.van-toast').filter({ hasText: text })
+const UNSUPPORTED = '这张卡片（scene_checkout）当前版本还不能显示'
+// 推进聊天的 scene_checkout 卡片对象（开发模式下读 App 的 messages）
+const pushedCards = (page) => page.evaluate(() => {
+  const ms = document.querySelector('#app').__vue_app__._instance.setupState.messages
+  return JSON.parse(JSON.stringify(ms.flatMap((m) => m.cards || []).filter((c) => c.type === 'scene_checkout')))
+})
+const payCard = (ref, version, fen, label, name) => ({
+  type: 'scene_checkout', operation: 'utility.pay', ref, ref_version: version, title: `缴纳${name}`,
+  amount_fen: fen, expires_at: DUE, rows: [['户号', label], ['账期', '2026-11'], ['账单版本', `v${version}`]],
+})
+
+test.describe('家庭水电卡', () => {
+  test('a 两笔账单、电表、规则摘要；只勾 E11 缴费 → 推出付款卡，E11 待确认、W11 仍可勾；重查后以 D07 为准（A10）', async ({ page }) => {
+    const { forbidden, card } = await setup(page)
+    await expect(card.locator('.card-title')).toContainText('家庭水电')
+    await expect(card.locator('.card-title')).toContainText('公共支付')
+    await expect(card).toContainText('本期账单 · 2026-11')
+    await expect(card.getByTestId('bill-row')).toHaveCount(2)
+    await expect(row(card, 'b-w11')).toContainText('水费 · 户号 W11')
+    await expect(row(card, 'b-w11')).toContainText('¥42.00')
+    await expect(row(card, 'b-e11')).toContainText('电费 · 户号 E11')
+    await expect(row(card, 'b-e11')).toContainText('¥85.00')
+    await expect(row(card, 'b-e11')).toContainText('截止 12-20 · 待缴')
+    await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-label', '电费 户号 E11 2026-11 85 元 待缴')
+
+    const meter = card.getByTestId('meter-row')
+    await expect(meter).toContainText('电表 · 表号 M06')
+    await expect(meter).toContainText('¥16.00')
+    await expect(meter).toContainText('户号 E11 · 采集于 11-28 08:00')
+    await expect(meter.locator('.van-tag', { hasText: '低于提醒值 ¥20' })).toBeVisible()
+    await expect(meter.getByRole('button', { name: '充值' })).toBeVisible()
+
+    const rules = card.getByTestId('rule-summary')
+    await expect(rules).toHaveCount(2)
+    await expect(rules.nth(0)).toContainText('每月 5 日查账 · 水费、电费')
+    await expect(rules.nth(0)).toContainText('生效中')
+    await expect(rules.nth(1)).toContainText('电表 M06 余额低于 ¥20 时提醒')
+    await expect(card).toContainText('规则只查账和提醒，不会自动扣款。')
+    await expect(card).toContainText('数据来源：公共支付（比赛模拟）· 金额由机构返回，非 AI 生成')
+
+    const pay = card.getByTestId('bill-pay')
+    await expect(pay).toHaveText('缴所选账单')
+    await expect(pay).toBeDisabled()
+    await row(card, 'b-e11').click()
+    await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-checked', 'true')
+    await expect(card).toContainText('已选 1 笔，合计 ¥85.00')
+    await expect(pay).toHaveText('缴所选 1 笔')
+    await pay.click()
+
+    await expect(page.getByText(UNSUPPORTED)).toHaveCount(1)
+    expect(await pushedCards(page)).toEqual([payCard('b-e11', 1, 8500, '电费 · 户号 E11', '电费')])
+    await expect(row(card, 'b-e11')).toContainText('待确认')
+    await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
+    await row(card, 'b-e11').click() // 已推出付款卡的账单不能再勾
+    await expect(card).toContainText('已选 0 笔，合计 ¥0.00')
+    await expect(row(card, 'b-w11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'false')
+    await row(card, 'b-w11').click()
+    await expect(card).toContainText('已选 1 笔，合计 ¥42.00')
+
+    // 用户没确认付款卡（取消），重查 D07 仍是同版本 unpaid：以 D07 为准，又能勾
+    await card.getByRole('button', { name: '下一期' }).click()
+    await card.getByRole('button', { name: '上一期' }).click()
+    await expect(card).toContainText('本期账单 · 2026-11')
+    await expect(row(card, 'b-e11')).not.toContainText('待确认')
+    await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'false')
+
+    await card.getByRole('button', { name: '已办记录 ›' }).click()
+    await expect(toast(page, '原单查询暂不可用')).toBeVisible()
+    expect(forbidden).toEqual([])
+  })
+
+  test('a2 同时勾 W11 和 E11 → 恰好推出两张付款卡，各自 ref 和金额正确（A10）', async ({ page }) => {
+    const { forbidden, card } = await setup(page)
+    await row(card, 'b-w11').click()
+    await row(card, 'b-e11').click()
+    await expect(card).toContainText('已选 2 笔，合计 ¥127.00')
+    await card.getByRole('button', { name: '缴所选 2 笔' }).click()
+    await expect(page.getByText(UNSUPPORTED)).toHaveCount(2)
+    expect(await pushedCards(page)).toEqual([
+      payCard('b-w11', 1, 4200, '水费 · 户号 W11', '水费'),
+      payCard('b-e11', 1, 8500, '电费 · 户号 E11', '电费'),
+    ])
+    await expect(row(card, 'b-w11')).toContainText('待确认')
+    await expect(row(card, 'b-e11')).toContainText('待确认')
+    expect(forbidden).toEqual([])
+  })
+
+  test('b 已销账、代扣受理中不可勾；切到下一期未出账（A10、A11）', async ({ page }) => {
+    const { forbidden, card, calls } = await setup(page, ({ path, period }) => {
+      if (period !== '2026-11') return undefined
+      if (path === '/accounts/hh-w11/bills') return [200, { bills: [bill('b-w11', 1, 4200, { status: 'paid' })] }]
+      if (path === '/accounts/hh-e11/bills') return [200, { bills: [bill('b-e11', 1, 8500, { auto_debit_state: 'pending' })] }]
+      return undefined
+    })
+    await expect(row(card, 'b-w11')).toContainText('已销账')
+    await expect(row(card, 'b-w11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
+    await expect(row(card, 'b-e11')).toContainText('已有代扣 · 机构受理中')
+    await expect(row(card, 'b-e11')).toContainText('这笔由机构按原代扣协议扣款，言行不再发起付款。')
+    await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
+    await row(card, 'b-w11').click()
+    await row(card, 'b-e11').click()
+    await expect(card.getByTestId('bill-pay')).toBeDisabled()
+    await row(card, 'b-e11').getByRole('button', { name: '查原单' }).click()
+    await expect(toast(page, '原单查询暂不可用')).toBeVisible()
+
+    await card.getByRole('button', { name: '下一期' }).click()
+    await expect(card).toContainText('本期账单 · 2026-12')
+    await expect(card).toContainText('2026-12 的账单还没出。机构出账后，每月 5 日查账时会提醒你。')
+    await expect(card.getByTestId('bill-row')).toHaveCount(0)
+    await card.getByRole('button', { name: '下一期' }).click() // 不设账期上限
+    await expect(card).toContainText('本期账单 · 2027-01')
+    expect(calls.filter((c) => c.period === '2026-12')).toHaveLength(2)
+    expect(forbidden).toEqual([])
+  })
+
+  test('c 账单更正：重读 D07 发现 E11 v2 ¥92 → 更正说明、旧金额删除线、可重新勾选；销账后不再提示（A11）', async ({ page }) => {
+    let e11 = 0
+    const { forbidden, card } = await setup(page, ({ path, period }) => {
+      if (path === '/accounts/hh-e11/bills' && period === '2026-11') {
+        e11 += 1
+        if (e11 === 1) return [200, { bills: [bill('b-e11', 1, 8500)] }]
+        return [200, { bills: [bill('b-e11', 2, 9200, e11 >= 3 ? { status: 'paid' } : {})] }]
+      }
+      return undefined
+    })
+    await row(card, 'b-e11').click()
+    await card.getByTestId('bill-pay').click()
+    await expect(page.getByText(UNSUPPORTED)).toHaveCount(1)
+    await expect(row(card, 'b-e11')).toContainText('待确认')
+
+    await card.getByRole('button', { name: '下一期' }).click()
+    await expect(card).toContainText('本期账单 · 2026-12')
+    await card.getByRole('button', { name: '上一期' }).click()
+    await expect(card).toContainText('本期账单 · 2026-11')
+    const note = card.getByTestId('bill-corrected')
+    await expect(note).toHaveText('电费账单已更正为 ¥92.00，原 ¥85.00 的确认卡已作废，请按新金额重新确认。')
+    await expect(note).toHaveAttribute('role', 'status')
+    await expect(row(card, 'b-e11').locator('s.old')).toHaveText('¥85.00')
+    await expect(row(card, 'b-e11')).toContainText('¥92.00')
+    await expect(row(card, 'b-e11')).not.toContainText('待确认')
+    await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'false')
+    await row(card, 'b-e11').click()
+    await expect(card).toContainText('已选 1 笔，合计 ¥92.00')
+    await card.getByTestId('bill-pay').click()
+    await expect(page.getByText(UNSUPPORTED)).toHaveCount(2)
+    expect((await pushedCards(page))[1]).toEqual(payCard('b-e11', 2, 9200, '电费 · 户号 E11', '电费'))
+
+    // 机构已销账：更正说明和删除线不再出现
+    await card.getByRole('button', { name: '下一期' }).click()
+    await card.getByRole('button', { name: '上一期' }).click()
+    await expect(row(card, 'b-e11')).toContainText('已销账')
+    await expect(card.getByTestId('bill-corrected')).toHaveCount(0)
+    await expect(row(card, 'b-e11').locator('s.old')).toHaveCount(0)
+    expect(e11).toBe(3)
+    expect(forbidden).toEqual([])
+  })
+
+  test('c2 同一账期两次读倒序返回：首读迟到的 v1 不会把已显示的 v2 回滚（A11）', async ({ page }) => {
+    let e11 = 0
+    let lateDone = false
+    const { forbidden, card } = await setup(page, async ({ path, period }) => {
+      if (path === '/accounts/hh-e11/bills' && period === '2026-11') {
+        e11 += 1
+        if (e11 === 1) {
+          await delay(2000)
+          lateDone = true
+          return [200, { bills: [bill('b-e11', 1, 8500)] }]
+        }
+        return [200, { bills: [bill('b-e11', 2, 9200)] }]
+      }
+      return undefined
+    })
+    await card.getByRole('button', { name: '下一期' }).click()
+    await expect(card).toContainText('2026-12 的账单还没出')
+    await card.getByRole('button', { name: '上一期' }).click()
+    await expect(row(card, 'b-e11')).toContainText('¥92.00')
+    expect(lateDone).toBe(false)
+    await expect.poll(() => lateDone).toBe(true)
+    await page.waitForTimeout(300)
+    await expect(row(card, 'b-e11')).toContainText('¥92.00')
+    await expect(row(card, 'b-e11')).not.toContainText('¥85.00')
+    await expect(card.getByTestId('bill-corrected')).toHaveCount(0)
+    expect(forbidden).toEqual([])
+  })
+
+  test('d 充值：选 ¥50 → 预计 ¥66 → 推付款卡，同一报价只推一次；报价过期重报；停止原因与重读分流（A12）', async ({ page }) => {
+    let mode = 'ok'
+    let meterOverride = null
+    const { forbidden, card, calls } = await setup(page, ({ path }) => {
+      if (path === '/meters/M06' && meterOverride) return [200, meterOverride]
+      if (path !== '/topup-quotes') return undefined
+      if (mode === 'changed') { mode = 'ok'; return [409, err('quote_changed', '报价已变化')] }
+      if (mode === 'mismatch') return [422, err('meter_mismatch', '表户不符')]
+      if (mode === 'cap') return [422, err('balance_cap', '超储值上限')]
+      if (mode === 'lost') return [422, err('meter_lost', '已挂失')]
+      if (mode === 'other') return [422, err('provider_closed', '机构暂停充值，请稍后再试')]
+      return undefined
+    })
+    const sheet = page.getByTestId('utility-topup-sheet')
+    await card.getByTestId('meter-row').getByRole('button', { name: '充值' }).click()
+    await expect(sheet).toBeVisible()
+    await expect(sheet).toContainText('电表充值')
+    await expect(sheet.locator('.row', { hasText: '表号' })).toContainText('M06')
+    await expect(sheet.locator('.row', { hasText: '户号' })).toContainText('E11')
+    await expect(sheet.locator('.row', { hasText: '当前余额' })).toContainText('¥16.00')
+    await expect(sheet.locator('.row', { hasText: '采集时间' })).toContainText('11-28 08:00')
+    await expect(sheet.getByRole('radio')).toHaveCount(2)
+    await expect(sheet.getByTestId('topup-confirm')).toBeDisabled()
+
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    await expect(sheet.getByRole('radio', { name: '¥50.00' })).toHaveAttribute('aria-checked', 'true')
+    const q = sheet.getByTestId('topup-quote')
+    await expect(q).toContainText('预计充值后余额¥66.00')
+    await expect(q).toContainText('储值上限¥500.00')
+    await expect(sheet).toContainText('预计值。机构到账后会重新读表，以实际读数为准。')
+    const d09 = calls.filter((c) => c.path === '/topup-quotes').at(-1)
+    expect(d09.body).toEqual({ meter_ref: 'M06', version: 3, denom_fen: 5000 })
+    const go = sheet.getByTestId('topup-confirm')
+    await expect(go).toHaveText('去确认 ¥50.00')
+    await go.click()
+    await expect(sheet).toBeHidden()
+    await expect(page.getByText(UNSUPPORTED)).toHaveCount(1)
+    expect(await pushedCards(page)).toEqual([{
+      type: 'scene_checkout', operation: 'utility.topup', ref: 'q-5000', ref_version: 1, title: '电表充值',
+      amount_fen: 5000, fees_fen: 0, expires_at: d09.res.expires_at,
+      rows: [['表号', 'M06'], ['充值面额', '¥50.00'], ['预计充值后余额', '¥66.00']],
+    }])
+
+    // 再开一次选同一面额，后端给的还是同一报价：按钮禁用，不会再推
+    await card.getByTestId('meter-row').getByRole('button', { name: '充值' }).click()
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    await expect(sheet.getByTestId('topup-quote')).toBeVisible()
+    await expect(sheet.getByTestId('topup-confirm')).toBeDisabled()
+
+    // 报价过期（409 quote_changed）：提示并重读 D08 + D09
+    const meterReads = calls.filter((c) => c.path === '/meters/M06').length
+    mode = 'changed'
+    await sheet.getByRole('radio', { name: '¥30.00' }).click()
+    await expect(sheet.getByTestId('topup-expired')).toHaveText('报价已过期，已按当前余额重新报价。')
+    await expect(sheet.getByTestId('topup-quote')).toContainText('预计充值后余额¥46.00')
+    expect(calls.filter((c) => c.path === '/meters/M06').length).toBe(meterReads + 1)
+    await expect(sheet.getByTestId('topup-confirm')).toBeEnabled()
+
+    mode = 'mismatch'
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    const stop = sheet.getByTestId('topup-stop')
+    await expect(stop).toHaveText('表号 M06 和户号 E11 对不上，充值已停止。请核对户号后重新查询。')
+    await expect(stop).toHaveAttribute('role', 'alert')
+    await expect(sheet.getByTestId('topup-quote')).toHaveCount(0)
+    await expect(sheet.getByTestId('topup-confirm')).toHaveCount(0)
+    await expect(sheet.getByRole('button', { name: '关闭', exact: true })).toBeVisible()
+
+    mode = 'cap'
+    await sheet.getByRole('radio', { name: '¥30.00' }).click()
+    await expect(stop).toHaveText('充值 ¥30.00 后余额会超过储值上限 ¥500.00，充值已停止。可以选更小的面额。')
+    await expect(sheet.getByTestId('topup-confirm')).toHaveCount(0)
+    mode = 'lost'
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    await expect(stop).toHaveText('这块电表已挂失或停用，暂不能充值。')
+    mode = 'other'
+    await sheet.getByRole('radio', { name: '¥30.00' }).click()
+    await expect(stop).toHaveText('机构暂停充值，请稍后再试')
+
+    // 报价失效后重读 D08：原面额已不在 → 清空选择让用户重选，不调 D09
+    meterOverride = { ...METER, denoms_fen: [3000], version: 4 }
+    mode = 'changed'
+    let quotes = calls.filter((c) => c.path === '/topup-quotes').length
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    await expect(sheet.getByTestId('topup-expired')).toHaveText('报价已过期，请重新选择面额。')
+    await expect(sheet.getByRole('radio')).toHaveCount(1)
+    await expect(sheet.getByRole('radio', { name: '¥30.00' })).toHaveAttribute('aria-checked', 'false')
+    await expect(sheet.getByTestId('topup-confirm')).toBeDisabled()
+    expect(calls.filter((c) => c.path === '/topup-quotes').length).toBe(quotes + 1)
+
+    // 重读 D08 发现上一笔充值还在处理：停止，不调 D09，面额不能再选
+    meterOverride = { ...METER, status: 'topup_pending', version: 5 }
+    mode = 'changed'
+    quotes = calls.filter((c) => c.path === '/topup-quotes').length
+    await sheet.getByRole('radio', { name: '¥30.00' }).click()
+    await expect(stop).toHaveText('上一笔充值还在处理，暂不能再充值。')
+    await expect(sheet.getByTestId('topup-confirm')).toHaveCount(0)
+    await expect(sheet.getByRole('radio', { name: '¥30.00' })).toBeDisabled()
+    expect(calls.filter((c) => c.path === '/topup-quotes').length).toBe(quotes + 1)
+    await sheet.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(sheet).toBeHidden()
+    await expect(card.getByTestId('meter-row')).toContainText('充值 · 银行已扣 · 机构受理中')
+    await expect(page.getByText(UNSUPPORTED)).toHaveCount(1)
+    expect(forbidden).toEqual([])
+  })
+
+  test('d2 报价在屏幕上到期：每秒计时自动提示并重报，按钮按新报价可用（A12）', async ({ page }) => {
+    let n = 0
+    const { forbidden, card, calls } = await setup(page, ({ path, body }) => {
+      if (path !== '/topup-quotes') return undefined
+      n += 1
+      return [200, quote(body.denom_fen, { quote_ref: `q-${n}`, version: n, expires_at: n === 1 ? isoIn(0.03) : isoIn(10) })]
+    })
+    const sheet = page.getByTestId('utility-topup-sheet')
+    await card.getByTestId('meter-row').getByRole('button', { name: '充值' }).click()
+    await sheet.getByRole('radio', { name: '¥50.00' }).click()
+    await expect(sheet.getByTestId('topup-quote')).toBeVisible()
+    await expect(sheet.getByTestId('topup-expired')).toHaveCount(0)
+    const reads = calls.filter((c) => c.path === '/meters/M06').length
+    await expect(sheet.getByTestId('topup-expired')).toHaveText('报价已过期，已按当前余额重新报价。', { timeout: 8000 })
+    await expect.poll(() => n).toBe(2)
+    expect(calls.filter((c) => c.path === '/meters/M06').length).toBe(reads + 1)
+    await expect(sheet.getByTestId('topup-confirm')).toBeEnabled()
+    await sheet.getByTestId('topup-confirm').click()
+    await expect(sheet).toBeHidden()
+    const [c] = await pushedCards(page)
+    expect(c).toMatchObject({ operation: 'utility.topup', ref: 'q-2', ref_version: 2, amount_fen: 5000, fees_fen: 0 })
+    expect(forbidden).toEqual([])
+  })
+
+  test('e 电表受理中：机构受理中、待到账、无充值；刷新到账 → ¥66.00 已到账、实际读数（A12）', async ({ page }) => {
+    let meter = { ...METER, status: 'topup_pending' }
+    const { forbidden, card } = await setup(page, ({ path }) => (path === '/meters/M06' ? [200, meter] : undefined))
+    const m = card.getByTestId('meter-row')
+    await expect(m).toContainText('¥16.00')
+    await expect(m).toContainText('充值 · 银行已扣 · 机构受理中')
+    await expect(m.locator('.van-tag', { hasText: '待到账' })).toBeVisible()
+    await expect(m).toContainText('余额仍是上次读数，到账后重新读表。')
+    await expect(m.getByRole('button', { name: '充值', exact: true })).toHaveCount(0)
+    await m.getByRole('button', { name: '查原单' }).click()
+    await expect(toast(page, '原单查询暂不可用')).toBeVisible()
+
+    meter = { ...METER, status: 'topup_unknown' }
+    await m.getByRole('button', { name: '刷新' }).click()
+    await expect(m).toContainText('充值 · 银行已扣 · 机构结果待确认')
+    await expect(m).toContainText('请按原单查询，查询期间不要重复充值。')
+    await expect(m.getByRole('button', { name: '充值', exact: true })).toHaveCount(0)
+
+    meter = { ...METER, status: 'normal', balance_fen: 6600, read_at: '2026-11-28T10:30:00+08:00', version: 4 }
+    await m.getByRole('button', { name: '刷新' }).click()
+    await expect(m).toContainText('¥66.00')
+    await expect(m).toContainText('实际读数 · 采集于 11-28 10:30')
+    await expect(m.locator('.van-tag', { hasText: '已到账' })).toBeVisible()
+    await expect(m.locator('.van-tag', { hasText: '低于提醒值' })).toHaveCount(0)
+    await expect(m.getByRole('button', { name: '充值', exact: true })).toBeVisible()
+    expect(forbidden).toEqual([])
+  })
+
+  test('f 规则：暂停、恢复、修改查账日、阈值原样回传，版本冲突重读（失败可重试）；只设提醒不扣款（A13）', async ({ page }) => {
+    let rule = { ...MONTHLY }
+    let low = { ...LOW, trigger: { ...LOW.trigger, threshold_fen: 2050 } }
+    let conflict = false
+    let failRead = false
+    const { forbidden, card, calls } = await setup(page, ({ method, path, body }) => {
+      if (path === '/rules' && method === 'GET') {
+        if (failRead) { failRead = false; return [500, { detail: '规则服务暂时不可用' }] }
+        return [200, { rules: [rule, low] }]
+      }
+      if (path === '/rules/r1' && method === 'PATCH') {
+        if (conflict) {
+          rule = { ...rule, trigger: { type: 'monthly', day: 8 }, version: rule.version + 1 }
+          return [409, err('version_conflict', '规则已变化', { current_version: rule.version })]
+        }
+        rule = { ...rule, ...(body.state ? { state: body.state } : {}), ...(body.trigger ? { trigger: body.trigger } : {}), version: rule.version + 1 }
+        return [200, rule]
+      }
+      if (path === '/rules/r2' && method === 'PATCH') {
+        low = { ...low, ...(body.trigger ? { trigger: body.trigger } : {}), version: low.version + 1 }
+        return [200, low]
+      }
+      return undefined
+    })
+    await card.getByRole('button', { name: '管理 ›' }).click()
+    const sheet = page.getByTestId('utility-rules-sheet')
+    await expect(sheet).toContainText('规则只负责查账和提醒，不会自动扣款。每笔缴费和充值仍要你确认。')
+    const rows = sheet.getByTestId('rule-row')
+    await expect(rows).toHaveCount(2)
+    await expect(rows.nth(0)).toContainText('每月 5 日查账')
+    await expect(rows.nth(0)).toContainText('水费 W11、电费 E11 · 下次 12-05 09:00')
+    await expect(rows.nth(1)).toContainText('电表 M06 余额低于 ¥20.50 时提醒')
+    await expect(rows.nth(1)).toContainText('每天 08:00 检查 · 下次 11-29 08:00')
+    await expect(sheet.getByRole('button', { name: '设置定时查账' })).toHaveCount(0)
+
+    await rows.nth(0).getByRole('button', { name: '暂停' }).click()
+    await expect(toast(page, '已暂停，以后不会再查账')).toBeVisible()
+    expect(calls.at(-1)).toMatchObject({ method: 'PATCH', path: '/rules/r1', body: { expected_version: 1, state: 'paused' } })
+    await expect(rows.nth(0).locator('.van-tag')).toHaveText('已暂停')
+    await expect(rows.nth(0)).toContainText('已暂停 · 恢复后按当期账单重新查询')
+    await expect(card.getByTestId('rule-summary').nth(0)).toContainText('已暂停')
+
+    await rows.nth(0).getByRole('button', { name: '恢复' }).click()
+    await expect(toast(page, '已恢复，下次 12-05 09:00')).toBeVisible()
+    expect(calls.at(-1).body).toEqual({ expected_version: 2, state: 'active' })
+    await expect(rows.nth(0).locator('.van-tag')).toHaveText('生效中')
+
+    const form = page.getByTestId('utility-rule-form')
+    await rows.nth(0).getByRole('button', { name: '修改' }).click()
+    await expect(form).toContainText('修改定时查账')
+    await expect(form.getByRole('radio', { name: '5 号', exact: true })).toHaveAttribute('aria-checked', 'true')
+    await form.getByRole('radio', { name: '6 号', exact: true }).click()
+    await expect(form).toContainText('保存后只查账和提醒，不会自动扣款。')
+    await form.getByTestId('rule-save').click()
+    await expect(form).toBeHidden()
+    expect(calls.at(-1)).toMatchObject({ method: 'PATCH', path: '/rules/r1', body: { expected_version: 3, trigger: { type: 'monthly', day: 6 } } })
+    await expect(rows.nth(0)).toContainText('每月 6 日查账')
+    await expect(card.getByTestId('rule-summary').nth(0)).toContainText('每月 6 日查账 · 水费、电费')
+
+    // 修改低余额提醒但没动阈值：原样回传 2050 分，不经过元的取整
+    await rows.nth(1).getByRole('button', { name: '修改' }).click()
+    await expect(form).toContainText('修改低余额提醒')
+    await expect(form.getByLabel('余额低于多少元')).toHaveValue('20.5')
+    await expect(form.getByText('请输入整数金额')).toHaveCount(0)
+    await form.getByTestId('rule-save').click()
+    await expect(form).toBeHidden()
+    expect(calls.at(-1)).toMatchObject({ method: 'PATCH', path: '/rules/r2',
+      body: { expected_version: 1, trigger: { type: 'low_balance', threshold_fen: 2050, scan_time: '08:00' } } })
+
+    // 别处改过：PATCH 409 → 关表单、重读 D10；重读失败先显示「规则读取失败」并禁用修改和暂停，重试成功后显示说明
+    conflict = true
+    failRead = true
+    const reads = calls.filter((c) => c.path === '/rules' && c.method === 'GET').length
+    await rows.nth(0).getByRole('button', { name: '修改' }).click()
+    await form.getByRole('radio', { name: '7 号', exact: true }).click()
+    await form.getByTestId('rule-save').click()
+    await expect(form).toBeHidden()
+    const fail = sheet.getByTestId('rules-error')
+    await expect(fail).toContainText('规则读取失败')
+    await expect(rows.nth(0).getByRole('button', { name: '修改' })).toBeDisabled()
+    await expect(rows.nth(0).getByRole('button', { name: '暂停' })).toBeDisabled()
+    await fail.getByRole('button', { name: '重试' }).click()
+    await expect(sheet.getByTestId('rules-notice')).toHaveText('这条规则已在别处修改，已显示最新设置。')
+    await expect(fail).toHaveCount(0)
+    expect(calls.filter((c) => c.path === '/rules' && c.method === 'GET').length).toBe(reads + 2)
+    await expect(rows.nth(0)).toContainText('每月 8 日查账')
+    await expect(rows.nth(0).getByRole('button', { name: '修改' })).toBeEnabled()
+    expect(calls.some((c) => c.path === '/topup-quotes')).toBe(false) // 规则不碰付款
+    expect(forbidden).toEqual([])
+  })
+
+  test('f2 新建低余额提醒：载荷不变的重试复用 request_id，载荷变了换新；阈值只收正整数（A13）', async ({ page }) => {
+    let posts = 0
+    const { forbidden, card, calls } = await setup(page, ({ method, path }) => {
+      if (path === '/rules' && method === 'GET') return [200, { rules: [MONTHLY] }]
+      if (path === '/rules' && method === 'POST') {
+        posts += 1
+        if (posts <= 2) return [500, { detail: '服务暂时不可用' }]
+        return [200, { rule_id: 'r9', version: 1, next_due_at: '2026-11-29T08:00:00+08:00' }]
+      }
+      return undefined
+    })
+    const postBodies = () => calls.filter((c) => c.method === 'POST' && c.path === '/rules').map((c) => c.body)
+    await expect(card.getByTestId('meter-row').locator('.van-tag', { hasText: '低于提醒值' })).toHaveCount(0)
+    await card.getByRole('button', { name: '管理 ›' }).click()
+    const sheet = page.getByTestId('utility-rules-sheet')
+    await expect(sheet.getByRole('button', { name: '设置定时查账' })).toHaveCount(0)
+    await sheet.getByRole('button', { name: '设置低余额提醒' }).click()
+    const form = page.getByTestId('utility-rule-form')
+    await expect(form).toContainText('设置低余额提醒')
+    await expect(form.getByTestId('rule-save')).toBeDisabled()
+    const input = form.getByLabel('余额低于多少元')
+    await input.fill('20')
+    await expect(form.getByRole('radio', { name: /电表 M06/ })).toHaveAttribute('aria-checked', 'true')
+    await form.getByTestId('rule-save').click()
+    await expect(toast(page, '服务暂时不可用')).toBeVisible()
+    await expect.poll(() => postBodies().length).toBe(1)
+    await expect(form.getByTestId('rule-save')).toBeEnabled()
+    await form.getByTestId('rule-save').click()
+    await expect.poll(() => postBodies().length).toBe(2)
+    const [first, second] = postBodies()
+    expect(first).toMatchObject({ scope_refs: ['M06'], trigger: { type: 'low_balance', threshold_fen: 2000, scan_time: '08:00' } })
+    expect(typeof first.request_id).toBe('string')
+    expect(first.request_id.length).toBeGreaterThan(0)
+    expect(second.request_id).toBe(first.request_id)
+
+    await input.fill('20.5')
+    await expect(form.getByText('请输入整数金额')).toBeVisible()
+    await expect(form.getByTestId('rule-save')).toBeDisabled()
+    await input.fill('0')
+    await expect(form.getByText('请输入整数金额')).toBeVisible()
+    await input.fill('30')
+    await expect(form.getByText('请输入整数金额')).toHaveCount(0)
+    await form.getByTestId('rule-save').click()
+    await expect(form).toBeHidden()
+    const third = postBodies()[2]
+    expect(third.trigger.threshold_fen).toBe(3000)
+    expect(third.request_id).not.toBe(first.request_id)
+    await expect(sheet.getByTestId('rule-row')).toHaveCount(2)
+    await expect(sheet.getByRole('button', { name: '设置低余额提醒' })).toHaveCount(0)
+    await expect(card.getByTestId('rule-summary').nth(1)).toContainText('电表 M06 余额低于 ¥30 时提醒')
+    await expect(card.getByTestId('meter-row').locator('.van-tag', { hasText: '低于提醒值 ¥30' })).toBeVisible()
+    expect(forbidden).toEqual([])
+  })
+
+  test('h 低余额规则已暂停：不显示「低于提醒值」', async ({ page }) => {
+    const { card } = await setup(page, ({ method, path }) => (path === '/rules' && method === 'GET'
+      ? [200, { rules: [MONTHLY, { ...LOW, state: 'paused' }] }] : undefined))
+    await expect(card.getByTestId('rule-summary').nth(1)).toContainText('已暂停')
+    await expect(card.getByTestId('meter-row')).toContainText('¥16.00')
+    await expect(card.getByTestId('meter-row').locator('.van-tag', { hasText: '低于提醒值' })).toHaveCount(0)
+  })
+
+  test('g 公共支付已断开：说明 + 去设置提示；重新查询后恢复并回到入口账期（A13）', async ({ page }) => {
+    let off = true
+    let offBills = false
+    const { forbidden, card } = await setup(page, ({ path }) => {
+      if (off && path === '/accounts') return [409, err('module_disconnected', '公共支付已断开', { module: 'utility' })]
+      if (offBills && path.endsWith('/bills')) return [409, err('module_disconnected', '公共支付已断开', { module: 'utility' })]
+      return undefined
+    })
+    const note = card.getByTestId('utility-disconnected')
+    await expect(note).toHaveText('公共支付已断开，暂不能查账、缴费和充值。已设的规则会保留，恢复连接后按当期账单和当前读数重新查询。')
+    await expect(card.getByTestId('utility-bills')).toHaveCount(0)
+    await expect(card.getByTestId('utility-meters')).toHaveCount(0)
+    await expect(card.getByTestId('utility-rules')).toHaveCount(0)
+    await card.getByRole('button', { name: '去设置查看 MCP 连接' }).click()
+    await expect(toast(page, '请到 设置 › MCP 连接 查看公共支付')).toBeVisible()
+    await expect(card.getByRole('button', { name: '已办记录 ›' })).toBeVisible()
+
+    off = false
+    await card.getByRole('button', { name: '重新查询' }).click()
+    await expect(note).toHaveCount(0)
+    await expect(card.getByTestId('bill-row')).toHaveCount(2)
+    await expect(card.getByTestId('meter-row')).toContainText('¥16.00')
+    await expect(card.getByTestId('rule-summary')).toHaveCount(2)
+
+    // 在别的账期断开：重新查询后账期回到入口的 2026-11
+    offBills = true
+    await card.getByRole('button', { name: '下一期' }).click()
+    await expect(note).toBeVisible()
+    offBills = false
+    await card.getByRole('button', { name: '重新查询' }).click()
+    await expect(card).toContainText('本期账单 · 2026-11')
+    await expect(card.getByTestId('bill-row')).toHaveCount(2)
+    expect(forbidden).toEqual([])
+  })
+})

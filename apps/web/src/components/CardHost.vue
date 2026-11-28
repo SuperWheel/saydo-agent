@@ -31,6 +31,7 @@ import PaymentOverviewCard from './cards/PaymentOverviewCard.vue'
 import ContactsCard from './cards/ContactsCard.vue'
 import PotDetailCard from './cards/PotDetailCard.vue'
 import PotsCard from './cards/PotsCard.vue'
+import UtilityHomeCard from './cards/UtilityHomeCard.vue'
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -64,6 +65,7 @@ const CARDS = {
   contacts: ContactsCard,
   pot_detail: PotDetailCard,
   pots: PotsCard,
+  utility_home: UtilityHomeCard,
 }
 
 defineProps({ card: { type: Object, required: true } })
