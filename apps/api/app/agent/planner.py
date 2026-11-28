@@ -18,7 +18,9 @@ import json
 import re
 import secrets
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, datetime, timedelta
+from functools import partial
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,16 +32,16 @@ from ..cards import auth_reply, notice_card
 from ..clock import now
 from ..config import get_settings
 from ..core_mock.shops import CATEGORY_LABELS, SHOPS
-from ..models import Account, ChatMessage, ChatSession, PendingAction, TaskPlan
+from ..models import Account, ChatMessage, ChatSession, MerchantOrder, PendingAction, TaskPlan
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amount_from_user, asks_rule, normalize_hint, rule_intent
 from ..nlu.when import parse_date, parse_when
-from ..policy import Risk
 from ..security import mask_pii
 from ..tools import REGISTRY, ToolContext, ToolResult, ToolSpec, by_llm_name, model_tools
 from ..tools import automation as auto
 from ..tools.gateway import GatewayError, run_read_tool
 from .llm import LLMError
+from . import plan_signing
 
 MAX_STEPS = 12
 DUE_DAYS_BEFORE = 2  # 临期步骤在事件日前 2 天 10:00 执行（「生日前 2 天自动询价」）
@@ -65,7 +67,8 @@ _REF = re.compile(r"^\{\{\s*(s\d{1,2})\.(\w+)\s*\}\}$")
 _SCALAR = (str, int, float, bool, type(None))
 _ARG_TYPES = {"string": (str,), "integer": (int,), "number": (int, float), "boolean": (bool,)}
 
-STEP_LABELS = {"pending": "待执行", "awaiting": "待你确认", "done": "已完成", "failed": "未完成",
+STEP_LABELS = {"pending": "待执行", "awaiting": "待你确认", "awaiting_signature": "待补签",
+               "unknown": "原单待查", "done": "已完成", "failed": "未完成",
                "cancelled": "已取消", "removed": "已移出计划", "awaiting_funds": "待补款", "expired": "已过期"}
 _TERMINAL = ("done", "cancelled", "removed", "expired")
 
@@ -590,7 +593,7 @@ def plan_card(plan: TaskPlan) -> dict:
                       "status_label": STEP_LABELS[s["status"]], "kind": s["kind"], "risk": _risk(s),
                       "at_label": at_label, "detail": s.get("note") or s.get("detail") or "",
                       "purchase": s.get("purchase")})
-    stuck = any(s["status"] == "failed" for s in plan.steps)  # 有没办成的步骤时才显示「继续」（重试）
+    stuck = any(s["status"] in ("failed", "awaiting_signature", "unknown") for s in plan.steps)
     ops = {"draft": ["confirm", "cancel"], "running": ["advance"] * stuck + ["cancel", "handoff"],
            "waiting": ["fast_forward", "cancel", "handoff"], "rolling_back": ["advance"] * stuck + ["handoff"]
            }.get(plan.status, [])
@@ -606,10 +609,11 @@ def plan_card(plan: TaskPlan) -> dict:
             "event_date": f"{plan.event_date}" if plan.event_date else None,
             "due_at": due.isoformat() if due else None, "due_label": f"{due:%m-%d %H:%M}" if due else "",
             "steps": steps, "ops": ops, "source": plan.source, "budget_lock": budget_lock,
+            "sign_action": plan_signing.pending_card(plan),
             # 移出计划、撤销的步骤：前端把对话里这些确认卡标成已作废（后端早已作废，这里只是让画面一致）
             "void_action_ids": [s["action_id"] for s in plan.steps
                                 if s.get("action_id") and s["status"] in ("removed", "cancelled")],
-            "hint": ("确认计划即授权到期按卡内商品和金额上限付款；风险升高时重新确认。存入心愿罐须单独确认并任选人脸或短信验证。"
+            "hint": ("签约须确认并验证本人。到期仅按卡内商品、来源和上限付款，风险升高时逐笔重新确认。存入心愿罐须单独验证。"
                      if any(s.get("purchase", {}).get("auto_pay") for s in plan.steps) else
                      "确认计划不等于确认付款：每一笔存入、下单、转账都会单独出确认卡。"),
             "payment_source": "心愿罐" if any(s["args"].get("pot_id") for s in plan.steps) else "活期借记卡"}
@@ -681,8 +685,26 @@ def _run_step(ctx: ToolContext, plan: TaskPlan, s: dict) -> bool:
         args = _resolve(plan, s["args"])
         purchase = s.get("purchase")
         if purchase and s["tool"] == "order.propose":
+            order_key = f"plan:{plan.id}:{s['id']}"
+            prior = ctx.db.get(PendingAction, s["action_id"]) if s.get("action_id") else None
+            keys = [order_key]
+            if prior and prior.tool == "order.pay" and prior.user_id == plan.user_id:
+                keys.append(prior.id)  # Before scoped mandates, a paid order used the payment action ID.
+            existing = ctx.db.scalar(select(MerchantOrder).where(
+                MerchantOrder.user_id == plan.user_id, MerchantOrder.idempotency_key.in_(keys)))
+            if existing:
+                s["status"], s["output"] = "done", _scalars(auto._order_result(ctx.db, existing))
+                return True
+            if prior and prior.status in ("executing", "unknown"):
+                s["status"], s["note"] = "unknown", "商户受理结果待查，请查询原订单。"
+                return False
             if _expire_purchase(s):
                 ctx.cards.append(notice_card(s["note"], "warning"))
+                return False
+            if purchase.get("auto_pay") and not plan_signing.signed(ctx.db, plan, s):
+                sign_card = plan_signing.ensure(ctx, plan)
+                s["status"], s["note"] = "awaiting_signature", "原计划缺少有效的本人授权，请核对付款范围并重新签约。"
+                ctx.cards.append(sign_card or notice_card(s["note"], "warning"))
                 return False
             q = auto.shops.lookup_quote(args["quote_id"])
             if s.get("resuming_funds"):
@@ -694,10 +716,16 @@ def _run_step(ctx: ToolContext, plan: TaskPlan, s: dict) -> bool:
                 args["quote_id"] = q.quote_id
                 force_confirm = (q.item.price_fen != purchase["estimated_fen"] or q.item.price_fen > purchase["budget_fen"]
                                  or str(q.delivery_date) != purchase["delivery_date"])
+                if force_confirm:
+                    s["requires_new_order"] = True
             if not q or q.item.sku != purchase["sku"] or q.item.price_fen > purchase["budget_fen"]:
+                s["requires_new_order"] = True
                 if not (s.get("resuming_funds") and q and q.item.sku == purchase["sku"]):
                     raise GatewayError("商品或金额超出计划授权，请取消计划后重新设置")
-        result = run_read_tool(spec, ctx, args)  # 与模型调用工具同一个网关：白名单参数、断路器、保存点
+            force_confirm |= bool(s.get("requires_new_order")) or str(q.delivery_date) != purchase["delivery_date"]
+            # Only the scheduler supplies the node key. The model-visible schema stays unchanged.
+            spec = replace(spec, fn=partial(spec.fn, plan_order_key=order_key, plan_version=plan.version))
+        result = run_read_tool(spec, ctx, args)
     except GatewayError as e:
         s["status"], s["note"] = "failed", str(e)
         return False
@@ -706,21 +734,22 @@ def _run_step(ctx: ToolContext, plan: TaskPlan, s: dict) -> bool:
     if purchase and result.data.get("status") == "blocked" and "余额不足" in result.data.get("reason", ""):
         _awaiting_funds(ctx, plan, s, q.item.price_fen)
         return False
-    if s.get("purchase", {}).get("auto_pay") and not force_confirm and card and card["type"] == "confirm" and card["level"] == "YELLOW":
-        # 复用到期执行的安全外壳；先释放提议卡的预占，避免风控把本笔算两次。
+    if purchase and purchase.get("auto_pay") and not force_confirm and card and card["type"] == "confirm" and card["level"] == "YELLOW":
         pending = ctx.db.get(PendingAction, card["action_id"])
-        actions.cancel(ctx.db, action_id=pending.id, user_id=ctx.user_id)
-        status, card = auto.run_authorized(ctx.db, user_id=ctx.user_id, session_id=ctx.session.id,
-                                          trace_id=ctx.trace_id, tool=pending.tool, args=pending.args,
-                                          display=pending.display, authorized=Risk.YELLOW, label="定时购物")
+        s["action_id"] = pending.id
+        status, card = plan_signing.pay(ctx.db, plan, s, pending)
         if status == "succeeded":
             s["status"], s["output"] = "done", _scalars(ctx.db.get(PendingAction, card["action_id"]).result)
             s["detail"] = pending.display["summary"]
             s["item"] = pending.display.get("fields", {}).get("item")
             ctx.cards.append(card)
             return True
+        if status == "unknown":
+            s["status"], s["note"] = "unknown", "商户受理结果待查，请查询原订单。"
+            ctx.cards.append(card)
+            return False
         if status != "needs_confirm":
-            if status == "needs_user" and "余额不足" in card.get("text", ""):
+            if "余额不足" in card.get("text", ""):
                 _awaiting_funds(ctx, plan, s, pending.args["amount_fen"])
                 return False
             s["status"], s["note"] = "failed", card.get("text") or "到期付款未成功"
@@ -731,6 +760,9 @@ def _run_step(ctx: ToolContext, plan: TaskPlan, s: dict) -> bool:
             s["status"], s["action_id"], s["level"] = "awaiting", card["action_id"], card["level"]
             s["auth_hint"] = card.get("auth_hint", "")
             s["note"] = ""
+        elif card and card["type"] == "payment_agreement" and card.get("action_id"):
+            s["status"], s["action_id"] = "awaiting", card["action_id"]
+            s["note"] = "请先签署支付服务协议，再核对本笔订单。"
         else:
             s["status"] = "failed"
             s["note"] = (card or {}).get("text") or result.data.get("message") or "没能生成确认卡"
@@ -739,6 +771,10 @@ def _run_step(ctx: ToolContext, plan: TaskPlan, s: dict) -> bool:
         return False
     if result.data.get("status") not in (None, "ok"):
         s["status"], s["note"] = "failed", result.data.get("message") or "查询没有结果"
+        if spec.name == "merchant.quote" and result.data.get("status") == "out_of_stock":
+            for order in plan.steps:
+                if order.get("purchase") and s["id"] in order["depends_on"]:
+                    order["requires_new_order"] = True
         return False
     s["status"], s["output"] = "done", _scalars(result.data)
     if spec.name == "merchant.quote":
@@ -754,10 +790,25 @@ def _sync(db: Session, plan: TaskPlan) -> bool:
     actions.expire_stale(db, plan.user_id)
     changed = False
     for s in plan.steps:
-        if s["status"] != "awaiting":
+        if s.pop("signature_sync_pending", False):
+            changed = True
+        if s["status"] not in ("awaiting", "unknown"):
             continue
         a = db.get(PendingAction, s["action_id"])
         if a is None or a.status in actions.ACTIVE or a.status == "executing":
+            continue
+        if a.status == "unknown":
+            original = db.scalar(select(MerchantOrder).where(
+                MerchantOrder.user_id == plan.user_id,
+                MerchantOrder.idempotency_key.in_([a.id, f"plan:{plan.id}:{s['id']}"])))
+            if original:
+                s["status"], s["output"] = "done", _scalars(auto._order_result(db, original))
+                s["note"], changed = "已查到原订单", True
+                audit.record(db, a.trace_id, "plan_order_reconciled",
+                             {"action_id": a.id, "order_id": original.id, "step": s["id"]}, plan.session_id)
+                continue
+            if s["status"] != "unknown":
+                s["status"], s["note"], changed = "unknown", "商户受理结果待查，请查询原订单。", True
             continue
         changed = True
         if a.status == "succeeded":
@@ -852,6 +903,17 @@ def advance(ctx: ToolContext, plan: TaskPlan) -> None:
     if any(s.get("budget_lock_pending") for s in plan.steps):
         touch(plan)
         return  # 等锁定确认结束，避免存款与活期订单同时扣款
+    if plan.status not in ("running", "waiting", "rolling_back"):
+        return
+    unsigned = [s for s in plan.steps if s.get("purchase", {}).get("auto_pay")
+                and s["status"] == "pending" and not _expire_purchase(s) and not plan_signing.signed(ctx.db, plan, s)]
+    if unsigned and plan.status != "rolling_back" and (sign_card := plan_signing.ensure(ctx, plan)):
+        for s in unsigned:
+            s["status"], s["note"] = "awaiting_signature", "请重新核对并签署购物计划授权。"
+        plan.status = "running"
+        ctx.cards.append(sign_card)
+        touch(plan)
+        return
     by_id = {s["id"]: s for s in plan.steps}
     order = _topo([s for s in plan.steps]) or [s["id"] for s in plan.steps]
     for _ in range(MAX_STEPS * 2):
@@ -882,6 +944,10 @@ def _progress_text(plan: TaskPlan) -> str:
     funds = next((s for s in plan.steps if s["status"] == "awaiting_funds"), None)
     if funds:
         return funds.get("note") or "预算已准备好，可以说「继续」接着下单。"
+    if any(s["status"] == "unknown" for s in plan.steps):
+        return "商户受理结果待查。点击继续可查询原订单。"
+    if any(s["status"] == "awaiting_signature" for s in plan.steps):
+        return "请核对计划付款范围并完成本人验证，签署后才能按计划办理。"
     if plan.status == "expired":
         return "已超过原定送达日，未付款订单已过期，不再自动付款；请重新设置计划。"
     if awaiting:
@@ -1044,6 +1110,7 @@ def create_plan(ctx: ToolContext, text: str, llm: Callable | None) -> tuple[str,
         ctx.cards.append(notice_card(message, "warning"))
         return message if e.actionable else message + "请把要办的事说具体一些，比如金额、收款人和日期。", source
     plan = _new_plan(ctx, goal=goal, event_date=event_date, steps=steps, text=text, source=source)
+    plan_signing.ensure(ctx, plan)
     audit.record(ctx.db, ctx.trace_id, "plan_created", {"plan_id": plan.id, "source": source, "goal": goal,
                                                         "steps": [{k: s[k] for k in ("id", "tool", "depends_on", "at")}
                                                                   for s in plan.steps]}, ctx.session.id)
@@ -1125,8 +1192,12 @@ def _replan(ctx: ToolContext, plan: TaskPlan, note: str) -> tuple[str, str]:
         return f"重新规划没有通过校验（{errors[0]}），计划已停止。", "rule"
     plan.version += 1
     plan.note = f"第 {plan.version} 版：{note}"
+    if plan.status == "done" and any(s["kind"] == "compensate" and s["status"] == "pending" for s in plan.steps):
+        plan.status = "running"
     if plan.status != "draft":
         advance(ctx, plan)
+    else:
+        plan_signing.ensure(ctx, plan)
     touch(plan)
     card = plan_card(plan)
     _audit_tool(ctx, "plan.replan", {"note": note}, ToolResult({"status": plan.status}, card), plan_id=plan.id,
@@ -1200,7 +1271,14 @@ def _order_done(plan: TaskPlan, sid: str) -> bool:
 
 def cancel_plan(ctx: ToolContext, plan: TaskPlan) -> tuple[str, str]:
     _sync(ctx.db, plan)
+    if any(s["status"] == "unknown" for s in plan.steps):
+        ctx.cards.append(plan_card(plan))
+        return "订单受理结果待查，请先查清原订单再撤销。", "rule"
     for s in plan.steps:
+        if signature_id := s.get("signature_id"):
+            signature = ctx.db.get(PendingAction, signature_id)
+            if signature and signature.status in actions.ACTIVE:
+                actions.cancel(ctx.db, action_id=signature.id, user_id=ctx.user_id)
         if lock := s.pop("budget_lock_pending", None):
             a = ctx.db.get(PendingAction, lock["action_id"])
             if a and a.status in actions.ACTIVE:
@@ -1241,6 +1319,9 @@ def request_handoff(ctx: ToolContext, plan: TaskPlan | None) -> tuple[str, str]:
 def confirm_plan(ctx: ToolContext, plan: TaskPlan) -> tuple[str, str]:
     if plan.status != "draft":
         return continue_plan(ctx, plan)
+    if card := plan_signing.ensure(ctx, plan):
+        ctx.cards.extend([plan_card(plan), card])
+        return "请核对购物计划授权范围并完成本人验证。", "rule"
     plan.status = "running"
     audit.record(ctx.db, ctx.trace_id, "plan_confirmed", {"plan_id": plan.id, "version": plan.version}, ctx.session.id)
     advance(ctx, plan)
@@ -1254,6 +1335,8 @@ def continue_plan(ctx: ToolContext, plan: TaskPlan) -> tuple[str, str]:
     _sync(ctx.db, plan)
     resumed = []
     for s in plan.steps:  # 「继续」= 重试没办成的步骤（重新出确认卡）
+        if s["status"] == "awaiting_signature":
+            s["status"] = "pending"
         if s["status"] == "awaiting_funds":
             resumed.append(s["id"])
             if _expire_purchase(s):
@@ -1394,7 +1477,8 @@ def selection_turn(ctx: ToolContext, selection: dict) -> str:
     """计划卡上的按钮（确认计划 / 继续 / 取消 / 转人工）。"""
     plan = ctx.db.get(TaskPlan, str(selection.get("plan_id") or ""))
     op = _OPS.get(selection.get("op"))
-    if plan is None or plan.user_id != ctx.user_id or op is None or plan.status not in ACTIVE:
+    if (plan is None or plan.user_id != ctx.user_id or plan.session_id != ctx.session.id
+            or op is None or plan.status not in ACTIVE):
         ctx.cards.append(notice_card("这个计划已经结束或失效了。", "warning"))
         return "这个计划已经结束或失效了。"
     audit.record(ctx.db, ctx.trace_id, "plan_op", {"plan_id": plan.id, "op": selection.get("op")}, ctx.session.id)
@@ -1424,6 +1508,8 @@ def sync_session(db: Session, *, user_id: int, session_id: str | None) -> dict:
     ctx = _context(db, session, trace_id)
     if plan.status != "draft":
         advance(ctx, plan)
+    else:
+        plan_signing.ensure(ctx, plan)
     text = (plan.note + "。" if plan.note else "") + _progress_text(plan)
     audit.record(db, trace_id, "plan_synced", {"plan_id": plan.id, "status": plan.status}, session_id)
     _say(db, session_id, text, trace_id)
@@ -1464,7 +1550,7 @@ def tick(db: Session, *, user_id: int) -> list[dict]:
         ctx = _context(db, session, trace_id)
         before = [s["status"] for s in plan.steps]
         for s in plan.steps:
-            if s["status"] == "awaiting_funds" and _expire_purchase(s):
+            if s["status"] in ("awaiting_funds", "awaiting_signature") and _expire_purchase(s):
                 ctx.cards.append(notice_card(s["note"], "warning"))
         advance(ctx, plan)
         if [s["status"] for s in plan.steps] == before:

@@ -21,6 +21,9 @@ def card(r: dict, type_: str = "confirm") -> dict:
 
 
 def op(client, sid: str, plan: dict, name: str) -> dict:
+    if name == "confirm" and plan.get("sign_action"):
+        ok(client, plan["sign_action"])
+        return sync(client, sid)
     return say(client, "", sid, selection={"type": "plan", "plan_id": plan["plan_id"], "op": name})
 
 
@@ -42,7 +45,7 @@ def statuses(plan: dict) -> dict[str, str]:
 
 def ok(client, confirm_card: dict) -> dict:
     out = confirm(client, confirm_card).json()
-    if confirm_card["title"] == "存入心愿罐":
+    if confirm_card["title"] == "存入心愿罐" or confirm_card["level"] == "YELLOW":
         assert out["status"] == "awaiting_auth" and out["card"]["mode"] == "any"
         out = pass_auth(client, out["card"])
     assert out["status"] == "succeeded", out

@@ -56,7 +56,8 @@ def test_open_goods_plan_and_due_execution(request, fake, mode, sentence, item, 
         assert [(s['tool'], s['at']) for s in steps] == [('merchant.quote', 'due'), ('order.propose', 'due')]
         assert steps[0]['args']['item_hint'] == item
         assert steps[-1]['args']['payment_source'] == 'debit'
-        assert db.query(PendingAction).count() == db.query(MerchantOrder).count() == 0
+        assert db.query(PendingAction).one().tool == 'plan.sign'
+        assert db.query(MerchantOrder).count() == 0
     if mode != 'rule':
         assert len(f.calls) == 1 and f.calls[0]['tools'] is None
     p = plan_of(op(client, r['session_id'], p, 'confirm'))
