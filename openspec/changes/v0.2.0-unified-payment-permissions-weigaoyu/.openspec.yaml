@@ -1,0 +1,10 @@
+pm:
+  title: 【需求】通用安全：风险识别与多步验证对齐赛题权限表，补熔断和支付协议说明，系统提示词保密
+  version: 0.2.0
+  creator: weigaoyu
+  creator_name: 卫高钰
+  requirement: REQ-0009
+  prd: docs/prd/2026-11-28-v0.2.0-REQ-0009.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-28
