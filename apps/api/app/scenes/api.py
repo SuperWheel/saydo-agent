@@ -35,7 +35,7 @@ def connections_view(db, uid):
     for module, (group, label, scenes) in MODULES.items():
         c = connection(db, uid, module)
         items.append({"module": module, "group": group, "label": label, "scenes": scenes, "connected": c.connected,
-                      "version": c.version})
+                      "version": c.version, "catalog_url": f"/api/mcp/catalog?service={module}"})
     return {"items": items, "groups": list(dict.fromkeys(i["group"] for i in items)),
             "connected_count": sum(i["connected"] for i in items), "total": len(items)}
 
