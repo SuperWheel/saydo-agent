@@ -73,7 +73,7 @@ def factors(auth_card: dict) -> list[str]:
 def pass_auth(client, auth_card: dict) -> dict:
     """按验证卡的要求通过：小额只因额度升级的任选一种（这里用人脸），其余人脸 + 短信。"""
     out = pass_face(client, auth_card)
-    if auth_card.get("mode") != "any" and "sms" in factors(auth_card):
+    if out["status"] == "awaiting_auth" and auth_card.get("mode") != "any" and "sms" in factors(auth_card):
         out = verify(client, auth_card, "sms", sms_code(auth_card["challenge_id"]))
     return out
 

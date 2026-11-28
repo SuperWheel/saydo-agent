@@ -69,13 +69,13 @@ def confirm_card(action) -> dict:
     return card
 
 
-FACTOR_LABELS = {"face": "人脸识别（模拟）", "sms": "短信验证码（模拟）"}
+FACTOR_LABELS = {"face": "人脸识别（模拟）", "sms": "短信验证码（模拟）", "pay_password": "支付密码（演示）"}
 
 
 def auth_hint(action) -> str:
     """确认卡上提示确认后要过哪些验证：小额只因额度升级的只要人脸，其余人脸 + 短信（policy 里算好存在 display）。"""
-    if action.level != "RED":
-        return ""
+    if action.level == "YELLOW":
+        return "确认后完成模拟人脸识别，也可在银行页面改用本人演示支付密码"
     factors = action.display.get("auth_factors") or ["face", "sms"]
     if action.display.get("auth_mode") == "any":
         return "确认后完成人脸识别即可，也可改用短信验证码（模拟）"
@@ -88,15 +88,20 @@ def auth_reply(card: dict) -> str:
     return f"{hint}。" if hint else ""
 
 
-def auth_card(challenge, action, *, sms_preview: str | None, attempts_left: int) -> dict:
+def auth_card(challenge, action, *, sms_preview: str | None, attempts_left: int, password_available: bool) -> dict:
+    from .auth.pay_password import UNAVAILABLE
+
     return {
         "type": "auth",
         "challenge_id": challenge.id,
         "action_id": action.id,
         "digest": action.digest,
         "summary": action.display["summary"],
+        "level": action.level,
         "factors": [
-            {"factor": f, "label": FACTOR_LABELS[f], "passed": f in challenge.factors_passed}
+            {"factor": f, "label": FACTOR_LABELS[f], "passed": f in challenge.factors_passed,
+             "available": f != "pay_password" or password_available,
+             **({"unavailable_reason": UNAVAILABLE} if f == "pay_password" and not password_available else {})}
             for f in challenge.factors_required
         ],
         "mode": action.display.get("auth_mode") or "all",
@@ -122,4 +127,8 @@ def receipt_card(action, result: dict) -> dict:
     }
     if "amount_fen" in d:
         card["amount"] = fmt_yuan(d["amount_fen"])
+    if proof := d.get("authorization"):
+        card["authorization"] = {key: proof[key] for key in
+                                 ("version", "source", "confirmed_at", "verified_at", "factors", "result",
+                                  "signing_action_id") if key in proof}
     return card

@@ -24,9 +24,11 @@ from ..policy import Decision, PolicyContext, Risk, evaluate, load_rules
 from ..security import breaker
 from ..tools import REGISTRY, ToolContext, ToolResult
 from ..tools.gateway import GatewayError, execute_write
+from . import pay_password
 from .tokens import compute_digest, issue_execution_token, otp_for
 
 ACTIVE = ("pending", "awaiting_auth")
+AUTH_VERSION = 2
 
 
 class ActionError(Exception):
@@ -63,15 +65,15 @@ def _release(db: Session, a: PendingAction) -> None:
 
 
 def _settle(db: Session, a: PendingAction) -> None:
-    c = _counter(db, a.user_id, a.created_at.date())
-    c.reserved_fen -= a.reserved_fen
-    c.used_fen += a.reserved_fen  # 预占额 = 本次转出额
-    a.reserved_fen = 0
+    amount = a.reserved_fen
+    if amount:
+        _release(db, a)
+        _counter(db, a.user_id, now().date()).used_fen += amount
 
 
 def expire_stale(db: Session, user_id: int) -> None:
     for a in db.scalars(select(PendingAction).where(
-        PendingAction.user_id == user_id, PendingAction.status.in_(ACTIVE), PendingAction.expires_at < now()
+        PendingAction.user_id == user_id, PendingAction.status.in_(ACTIVE), PendingAction.expires_at <= now()
     )):
         _release(db, a)
         a.status = "expired"
@@ -94,8 +96,13 @@ def base_context(db: Session, env: PolicyEnv, *, tool: str, amount_fen: int = 0,
     工具特有的内容（收款人是否首次、facts）由各自的构造器通过 extra 传入。"""
     spec = REGISTRY[tool]
     acct = db.scalars(select(Account).where(Account.user_id == env.user_id, Account.kind == "debit")).one()
-    c = _counter(db, env.user_id, now().date())
-    outflow = c.used_fen + c.reserved_fen - (env.exclude.reserved_fen if env.exclude else 0)
+    today = now().date()
+    c = _counter(db, env.user_id, today)
+    prior_reservations = db.scalar(select(func.sum(PendingAction.reserved_fen)).where(
+        PendingAction.user_id == env.user_id, PendingAction.created_at < datetime.combine(today, datetime.min.time()),
+        PendingAction.status.in_(ACTIVE), PendingAction.expires_at > now(),
+    )) or 0
+    outflow = c.used_fen + c.reserved_fen + prior_reservations - (env.exclude.reserved_fen if env.exclude else 0)
     window = next((r["window_s"] for r in load_rules()["rules"] if r["id"] == "velocity"), 300)
     recent = db.scalar(select(func.count()).select_from(PendingAction).where(
         PendingAction.user_id == env.user_id, PendingAction.tool == tool,
@@ -166,7 +173,7 @@ def create_action(db: Session, *, user_id: int, session_id: str | None, trace_id
         display |= {"not_before": (now() + timedelta(seconds=decision.cooling_off_s)).isoformat(),
                     "cooling_off_s": decision.cooling_off_s}
         expires_at += timedelta(seconds=decision.cooling_off_s)
-    nonce = secrets.token_hex(8)
+    nonce = f"v{AUTH_VERSION}." + secrets.token_hex(8)
     action = PendingAction(
         id="A" + secrets.token_hex(8), user_id=user_id, session_id=session_id, trace_id=trace_id,
         tool=tool, args=args, nonce=nonce, digest=compute_digest(tool, args, user_id, nonce), display=display,
@@ -207,6 +214,8 @@ def _invalidate(db: Session, a: PendingAction, reason: str) -> Outcome:
 
 def _revalidate(db: Session, a: PendingAction) -> Outcome | None:
     """执行前用同一个构造器重新取上下文（余额、额度、收款人状态等）；风险比生成确认卡时高，就作废授权。"""
+    if not a.nonce.startswith(f"v{AUTH_VERSION}.") or compute_digest(a.tool, a.args, a.user_id, a.nonce) != a.digest:
+        return _invalidate(db, a, "确认内容或授权版本已变化")
     if (block := breaker.check(db, user_id=a.user_id, tool=a.tool, session_id=a.session_id, args=a.args)) is not None:
         _invalidate(db, a, "安全保护：" + block.reason)
         return Outcome("invalidated", block.card)
@@ -216,10 +225,8 @@ def _revalidate(db: Session, a: PendingAction) -> Outcome | None:
         return _invalidate(db, a, decision.block_reason or "策略拒绝")
     if decision.level > Risk[a.level]:
         return _invalidate(db, a, "风险等级已变化：" + "；".join(decision.reasons))
-    stricter = decision.factor_mode == "all" and _mode_of(a) == "any"
-    if stricter or set(decision.required_factors) - set(_factors_of(a)):  # 等级没变但累计额度涨了：要求更严，不作废
-        a.display = {**a.display, "auth_mode": "all" if stricter else _mode_of(a),
-                     "auth_factors": [f for f in ("face", "sms") if f in {*_factors_of(a), *decision.required_factors}]}
+    if decision.level == Risk[a.level] and decision.factor_mode == "all" and _mode_of(a) == "any":
+        a.display = {**a.display, "auth_mode": "all", "auth_factors": decision.required_factors}
     return None
 
 
@@ -242,7 +249,8 @@ def _sms_preview(a: PendingAction, ch: AuthChallenge) -> str | None:
 
 def _auth_outcome(a: PendingAction, ch: AuthChallenge, message: str | None = None) -> Outcome:
     left = load_rules()["auth"]["sms_max_attempts"] - ch.attempts
-    return Outcome("awaiting_auth", auth_card(ch, a, sms_preview=_sms_preview(a, ch), attempts_left=left), message)
+    return Outcome("awaiting_auth", auth_card(ch, a, sms_preview=_sms_preview(a, ch), attempts_left=left,
+                                              password_available=pay_password.available(a.user_id)), message)
 
 
 def confirm(db: Session, *, action_id: str, digest: str, user_id: int) -> Outcome:
@@ -253,49 +261,69 @@ def confirm(db: Session, *, action_id: str, digest: str, user_id: int) -> Outcom
         return Outcome("expired", notice_card(f"确认卡已过期，{_unchanged(a)}。请重新发起。", "warning"))
     if a.status != "pending":
         raise ActionError(409, f"当前状态为 {a.status}，不能再次确认")
-    if not hmac.compare_digest(digest, a.digest):
+    if not hmac.compare_digest(digest.encode(), a.digest.encode()):
         audit.record(db, a.trace_id, "digest_mismatch", {"action_id": a.id}, a.session_id)
         raise ActionError(409, "确认内容与原动作不一致，已拒绝")
     if (nb := a.display.get("not_before")) and now() < (not_before := datetime.fromisoformat(nb)):
         left = math.ceil((not_before - now()).total_seconds())
         audit.record(db, a.trace_id, "cooling_off_reject", {"action_id": a.id, "seconds_left": left}, a.session_id)
         raise ActionError(409, f"冷静期还剩 {left} 秒，期间不能确认。请先核实对方身份")
-    audit.record(db, a.trace_id, "action_confirmed", {"action_id": a.id, "level": a.level}, a.session_id)
+    audit.record(db, a.trace_id, "action_confirmed", {"action_id": a.id, "level": a.level,
+                                                     "source": "bank_app", "version": AUTH_VERSION}, a.session_id)
     breaker.on_money_confirmed(db, a)  # 资金转出在确认时计频率；这一笔触发熔断的话，下面的重新校验会拦下
     if (bad := _revalidate(db, a)) is not None:
         return bad
-    if a.level == Risk.RED.name:
-        ch = AuthChallenge(id="C" + secrets.token_hex(8), action_id=a.id,
-                           factors_required=_factors_of(a), factors_passed=[], otp_issued_at=now())
-        db.add(ch)
-        a.status = "awaiting_auth"
-        a.expires_at = max(a.expires_at, now() + timedelta(seconds=get_settings().otp_window_s))
-        db.flush()
-        audit.record(db, a.trace_id, "auth_challenge", {"action_id": a.id, "challenge_id": ch.id,
-                                                        "factors": ch.factors_required}, a.session_id)
-        return _auth_outcome(a, ch)
-    return _execute(db, a)
+    ch = AuthChallenge(id="C" + secrets.token_hex(8), action_id=a.id,
+                       factors_required=_factors_of(a), factors_passed=[], otp_issued_at=now())
+    db.add(ch)
+    a.status = "awaiting_auth"
+    a.expires_at = now() + timedelta(seconds=get_settings().otp_window_s)
+    a.display = {**a.display, "confirmation": {"action_id": a.id, "digest": a.digest, "user_id": a.user_id,
+                 "challenge_id": ch.id, "session_id": a.session_id, "version": AUTH_VERSION,
+                 "source": "bank_app", "confirmed_at": now().isoformat()}}
+    db.flush()
+    audit.record(db, a.trace_id, "auth_challenge", {"action_id": a.id, "challenge_id": ch.id,
+                                                    "factors": ch.factors_required}, a.session_id)
+    return _auth_outcome(a, ch)
 
 
 def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, user_id: int) -> Outcome:
-    ch = db.get(AuthChallenge, challenge_id)
-    if ch is None:
+    action_id = db.scalar(select(AuthChallenge.action_id).where(AuthChallenge.id == challenge_id))
+    if action_id is None:
         raise ActionError(404, "认证不存在")
-    a = _load(db, ch.action_id, user_id)
+    a = _load(db, action_id, user_id)
+    ch = db.get(AuthChallenge, challenge_id, with_for_update=True)
     if a.status == "expired":
         return Outcome("expired", notice_card(f"验证超时，本次{a.display['verb']}已取消，{_unchanged(a)}。", "warning"))
     if a.status != "awaiting_auth" or ch.status != "pending":
         raise ActionError(409, "当前不在等待验证的状态")
-    if factor not in ch.factors_required:
+    binding = a.display.get("confirmation", {})
+    if (binding.get("challenge_id") != ch.id or binding.get("version") != AUTH_VERSION
+            or binding.get("digest") != a.digest or binding.get("action_id") != a.id
+            or binding.get("user_id") != user_id or binding.get("session_id") != a.session_id):
+        ch.status = "failed"
+        return _invalidate(db, a, "身份验证与本笔确认内容不一致")
+    if (bad := _revalidate(db, a)) is not None:
+        ch.status = "failed"
+        return bad
+    if factor not in ch.factors_required or factor not in _factors_of(a):
         raise ActionError(400, "不需要这个验证因子")
     if factor in ch.factors_passed:
         return _auth_outcome(a, ch)
 
     if factor == "face":  # 模拟活体检测：断言必须绑定本笔交易的 digest
-        ok = hmac.compare_digest(value, f"face-ok:{a.digest}")
-    else:
+        ok = hmac.compare_digest(value.encode(), f"face-ok:{a.digest}".encode())
+    elif factor == "pay_password":
+        if a.level != "YELLOW":
+            raise ActionError(400, "本次操作不支持支付密码")
+        if not pay_password.available(user_id):
+            return _auth_outcome(a, ch, pay_password.UNAVAILABLE)
+        ok = pay_password.verify(user_id, value)
+    elif factor == "sms":
         fresh = now() - ch.otp_issued_at <= timedelta(seconds=get_settings().otp_window_s)
-        ok = fresh and hmac.compare_digest(value.strip(), otp_for(a.digest, ch.otp_issued_at))
+        ok = fresh and hmac.compare_digest(value.strip().encode(), otp_for(a.digest, ch.otp_issued_at).encode())
+    else:
+        raise ActionError(400, "未知的验证方式")
     if not ok:
         ch.attempts += 1
         audit.record(db, a.trace_id, "auth_failed", {"challenge_id": ch.id, "factor": factor,
@@ -316,11 +344,11 @@ def verify_factor(db: Session, *, challenge_id: str, factor: str, value: str, us
     ch.factors_passed = [*ch.factors_passed, factor]
     audit.record(db, a.trace_id, "auth_passed", {"challenge_id": ch.id, "factor": factor}, a.session_id)
     breaker.on_auth_passed(db, a)  # 「连续失败」从这里重新计数
-    if _mode_of(a) == "all" and set(ch.factors_passed) < set(ch.factors_required):
+    if _mode_of(a) == "all" and not set(_factors_of(a)).issubset(ch.factors_passed):
         return _auth_outcome(a, ch)
     ch.status = "passed"
-    if (bad := _revalidate(db, a)) is not None:
-        return bad
+    a.display = {**a.display, "authorization": {**binding, "result": "passed",
+                 "factors": ch.factors_passed, "verified_at": now().isoformat()}}
     return _execute(db, a)
 
 

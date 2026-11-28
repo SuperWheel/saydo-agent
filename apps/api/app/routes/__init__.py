@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -105,13 +105,14 @@ def cancel(action_id: str, db: Session = Depends(get_db), user_id: int = Depends
 
 
 class VerifyIn(BaseModel):
-    factor: Literal["face", "sms"]
-    value: str = Field(max_length=200)
+    factor: Literal["face", "sms", "pay_password"]
+    value: SecretStr = Field(max_length=200)
 
 
 @api.post("/auth/challenges/{challenge_id}/verify")
 def verify(challenge_id: str, body: VerifyIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
-    return _outcome(actions.verify_factor, db, challenge_id=challenge_id, factor=body.factor, value=body.value,
+    return _outcome(actions.verify_factor, db, challenge_id=challenge_id, factor=body.factor,
+                    value=body.value.get_secret_value(),
                     user_id=user_id)
 
 
