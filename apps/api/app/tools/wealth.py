@@ -1301,6 +1301,83 @@ def _rule(rule_id: str) -> dict:
     return next(r for r in load_rules()["rules"] if r["id"] == rule_id)
 
 
+_SERIES_NAME = re.compile(r"言行(.+?)(日开|\d+天)(\d+号)（虚构）")
+# 系列名可能带中文数字（「四季配置」），找赎回金额前和产品期限、期数一起去掉
+_SERIES_NAMES = sorted({m[1] for p in wm.PRODUCTS if (m := _SERIES_NAME.fullmatch(p.name))}, key=len, reverse=True)
+
+
+def _redeem_amount_source(db: Session, text: str) -> str:
+    text = _CODE.sub(" ", _clean(db, text))  # 没认出的代码（WM999）也不能读成金额
+    for series in _SERIES_NAMES:
+        text = text.replace(series, " ")
+    return re.sub(r"\d+\s*[天号]", " ", text)
+
+
+def _redeem_amount_in(db: Session, text: str) -> str | None:
+    return card_amount_text(_redeem_amount_source(db, text))
+
+
+def _redeem_holdings(ctx: ToolContext) -> dict[WealthProduct, list[WealthHolding]]:
+    holdings = {}
+    for h, p in _holding_lots(ctx.db, ctx.user_id):
+        holdings.setdefault(p, []).append(h)
+    return holdings
+
+
+def _redeem_fuzzy_hits(text: str, held: list[WealthProduct]) -> list[WealthProduct]:
+    hits = []
+    for p in held:
+        name = _SERIES_NAME.fullmatch(p.name)
+        if not name:
+            continue
+        series, tenor, issue = name.groups()
+        for fragment in re.finditer(re.escape(series) + r"\s*(日开|\d+\s*天)?\s*(\d+\s*号)?", text):
+            said_tenor, said_issue = (re.sub(r"\s", "", g) if g else None for g in fragment.groups())
+            if said_tenor in (None, tenor) and said_issue in (None, issue):
+                hits.append(p)
+                break
+    return hits
+
+
+def _redeemable_lots(lots: list[WealthHolding]) -> list[WealthHolding]:
+    today = _today()
+    return [h for h in lots if h.matures_on is None or h.matures_on <= today]
+
+
+def _redeem_pick(ctx: ToolContext, hits: list[WealthProduct],
+                 holdings: dict[WealthProduct, list[WealthHolding]], user_text: str, at: str | None = None) -> ToolResult:
+    pid = secrets.token_hex(6)
+    codes, options = [], []
+    for p in hits or holdings:
+        lots = holdings[p]
+        ready = _redeemable_lots(lots)
+        if ready:
+            unit_nav = nav(p)
+            available = sum(wm.value_fen(h.units_c, unit_nav) for h in ready)
+            detail = f"可赎回约 {fmt_yuan(available)} 元"
+        elif hits:
+            due = min(h.matures_on for h in lots)
+            detail = f"可赎回 0.00 元（封闭中，{due:%Y-%m-%d} 到期）"
+        else:
+            continue
+        codes.append(p.code)
+        options.append({"label": p.name, "detail": detail, "selection": {
+            "type": "wealth_pick_confirm", "op": "redeem", "pid": pid, "code": p.code}})
+    if not options:
+        msg = "你目前没有可以赎回的理财持仓。"
+        return ToolResult({"status": "not_applicable", "message": msg}, notice_card(msg))
+    _set_question(ctx, None)  # 旧的金额追问作废，免得单独回个金额就接回别的产品
+    # 金额和全赎意图只取用户原话，不取模型参数
+    ctx.session.state = {**(ctx.session.state or {}), "wealth_redeem_pick_pending": {
+        "pid": pid, "codes": codes, "at": at or now().isoformat(), "user_text": user_text,
+        "amount_text": _redeem_amount_in(ctx.db, user_text), "redeem_all": bool(_ALL.search(user_text)),
+    }}
+    question = "你要赎回哪一款？" if hits else "没有找到对应的持仓，你要赎回哪一款？"
+    return ToolResult({"status": "need_redeem_pick", "products": [opt["label"] for opt in options],
+                       "note": "赎回澄清卡已展示，等用户在卡上选择，不要替用户选择或继续赎回"},
+                      scrub(clarify_card(question, options)))
+
+
 @bank_tool(
     name="wealth.redeem_propose", domain="wealth", base_risk=Risk.GREEN,
     description="赎回理财到本人借记卡，生成确认卡，展示赎回金额、赎回费、到账时间和盈亏。封闭期内不能赎回。"
@@ -1313,17 +1390,41 @@ def _rule(rule_id: str) -> dict:
 )
 def propose_redeem(ctx: ToolContext, product_text: str, amount_text: str | None = None,
                    redeem_all: bool = False) -> ToolResult:
-    db = ctx.db
-    lots = _holding_lots(db, ctx.user_id)
-    held = list({p.code: p for _, p in lots}.values())
+    if any(opt.get("selection", {}).get("op") == "redeem"
+           for card in ctx.cards if card["type"] == "clarify" for opt in card["options"]):
+        return ToolResult({"status": "need_redeem_pick", "note": "等用户在卡上选择，不要继续赎回"})
+    state = ctx.session.state or {}
+    pending = state.get("wealth_redeem_pick_pending")
+    if pending:
+        ctx.session.state = {k: v for k, v in state.items() if k != "wealth_redeem_pick_pending"}
+    holdings = _redeem_holdings(ctx)
+    held = list(holdings)
+    user_text = ctx.user_texts[0] if ctx.user_texts else ""
+    if held and user_text and user_text != product_text:
+        if _CODE.search(user_text) or find_products(ctx.db, user_text) or any(s in user_text for s in _SERIES_NAMES):
+            # 用户原话说了产品：按原话识别，模型不能换成别的持仓，也不能替用户点选
+            product_text = user_text
+        elif pending and _within_wealth_timeout(pending):
+            # 澄清卡还没点（「继续」）：按原话和原时限重出同一张卡
+            hits = [p for p in held if p.code in pending["codes"]]
+            return _redeem_pick(ctx, hits, holdings, pending["user_text"], pending["at"])
     picked = _pick_product(ctx, product_text, held, verb="赎回")
     if isinstance(picked, ToolResult):
-        return picked
-    p = picked
-    mine = [h for h, q in lots if q.code == p.code]
-    ready = [h for h in mine if not (h.matures_on and _today() < h.matures_on)]
+        if picked.data["status"] != "product_not_found" or not held:
+            return picked
+        hits = _redeem_fuzzy_hits(product_text or "", held)
+        if len(hits) != 1:
+            return _redeem_pick(ctx, hits, holdings, user_text)
+        picked = hits[0]
+    return _redeem_product(ctx, picked, holdings[picked], amount_text, redeem_all)
+
+
+def _redeem_product(ctx: ToolContext, p: WealthProduct, lots: list[WealthHolding],
+                    amount_text: str | None, redeem_all: bool) -> ToolResult:
+    db = ctx.db
+    ready = _redeemable_lots(lots)
     if not ready:
-        due = min(h.matures_on for h in mine)
+        due = min(h.matures_on for h in lots)
         msg = f"{p.name}还在封闭期，{due:%Y-%m-%d} 到期后自动赎回到你的账户，期间不能提前赎回。"
         return ToolResult({"status": "not_redeemable", "message": msg}, notice_card(msg))
     unit_nav = nav(p)
@@ -1337,7 +1438,7 @@ def propose_redeem(ctx: ToolContext, product_text: str, amount_text: str | None 
             _set_question(ctx, {"kind": "wealth", "op": "redeem", "code": p.code})
             return ToolResult({"status": "need_amount", "product": p.name, "available_fen": available,
                                "ask": f"赎回多少？{p.name}当前可赎回约 {fmt_yuan(available)} 元，也可以说「全部」。"})
-        if not _amount_from_user(db, amount, ctx.user_texts):
+        if not any(amount in amounts_in(_redeem_amount_source(db, t)) for t in ctx.user_texts):
             return ToolResult({"status": "amount_not_from_user", "message": "金额必须来自用户原话，请向用户确认金额"},
                               notice_card("请再说一下要赎回多少。", "warning"))
         if amount > available:
@@ -1451,7 +1552,7 @@ def rule_turn(ctx: ToolContext, intent, text: str) -> str | None:
             case "subscribe":
                 r = propose_subscribe(ctx, text, _subscription_amount_in(db, text))
             case "redeem":
-                r = propose_redeem(ctx, text, amount_text_in(db, text), redeem_all=bool(_ALL.search(text)))
+                r = propose_redeem(ctx, text, _redeem_amount_in(db, text), redeem_all=bool(_ALL.search(text)))
             case _:
                 return None
         return _rule_text(ctx, r)
@@ -1488,6 +1589,21 @@ def pick_confirm_turn(ctx: ToolContext, selection: dict) -> str:
     """锁定会话并消费一次暂存，确认后的操作仅使用服务端保存的产品与金额。"""
     ctx.db.refresh(ctx.session, ["state"], with_for_update=True)
     state = dict(ctx.session.state or {})
+    if selection.get("op") == "redeem":
+        pending = state.get("wealth_redeem_pick_pending")
+        if not pending or selection.get("pid") != pending["pid"]:
+            return _rule_text(ctx, _expired_pick())
+        del state["wealth_redeem_pick_pending"]
+        ctx.session.state = state
+        code = selection.get("code")
+        if not _within_wealth_timeout(pending) or code not in pending["codes"]:
+            return _rule_text(ctx, _expired_pick())
+        for p, lots in _redeem_holdings(ctx).items():
+            if p.code == code:
+                ctx.user_texts = [pending["user_text"], *ctx.user_texts]
+                return _rule_text(ctx, _redeem_product(ctx, p, lots, pending["amount_text"], pending["redeem_all"]))
+        msg = "你已不再持有这款产品，当前无法赎回。"
+        return _rule_text(ctx, ToolResult({"status": "not_redeemable", "message": msg}, notice_card(msg)))
     pending = state.get("wealth_pick_pending")
     if not pending or not pending.get("pid") or selection.get("pid") != pending["pid"]:
         return _rule_text(ctx, _expired_pick())
