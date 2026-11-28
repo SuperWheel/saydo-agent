@@ -28,7 +28,8 @@ from ..core_mock.ledger import LedgerError, post
 from ..models import Account, ChatSession, PendingAction, RiskProfile, Transaction, WealthHolding, WealthProduct
 from ..security import ownership
 from ..money import fmt_yuan, parse_amount
-from ..nlu import amounts_in, card_amount_text, ordinal_mentions, rule_intent, strip_ordinal
+from ..nlu import (amounts_in, card_amount_text, ordinal_mentions, rule_intent, strip_ordinal,
+                   strip_wealth_demonstratives, wealth_demonstrative_mentions)
 from ..nlu.when import parse_date
 from ..policy import PolicyContext, Risk, load_rules
 from . import ToolContext, ToolResult, bank_tool
@@ -101,7 +102,7 @@ _ALTERNATIVE = re.compile(r"或|还是|改成|改为|换成")
 
 def _subscription_amount_in(db: Session, text: str) -> str | None:
     """只取申购动词所带的金额、紧邻的金额补语，或追问/卡片上的单独金额。"""
-    clean = _clean(db, text)
+    clean = strip_wealth_demonstratives(_clean(db, text))
     # 保留千分位的数值，避免把两个金额分句拼成一个数字。
     clean = re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?!\d)", lambda m: m[0].replace(",", ""), clean)
     clauses = _CLAUSE_BREAK.split(clean)
@@ -733,7 +734,7 @@ def _recommend(ctx: ToolContext, budget: dict) -> ToolResult:
                        "filtered": filtered,
                        "note": "推荐卡已展示。请按 summary 回复，避免保本、稳赚、最好、首选等用语。"
                                "用户要买就调用 wealth_subscribe_propose，"
-                               "用户说「买第一个」「第二款」时 product_text 照抄序号或填对应的产品名都可以。"}, card)
+                               "用户用序号或指示词指代产品时，请在产品参数中照抄原话。"}, card)
 
 
 # ---------- F-WM-03 对比 ----------
@@ -834,12 +835,12 @@ def _compare_conclusion(ps: list[WealthProduct]) -> str:
 @bank_tool(
     name="wealth.compare", domain="wealth", base_risk=Risk.GREEN,
     description="对比 2–4 款理财产品的收益参考、风险等级、期限、流动性、最大回撤、起购金额和费率，结论中立。"
-                "用户问「A 和 B 哪个好」「有什么区别」时调用。",
+                "用户问「A 和 B 哪个好」「有什么区别」或要求对比刚展示的产品时调用，保留用户原话里的指代。",
     capability="理财产品对比", examples=("活钱宝和稳盈30天哪个好",),
     parameters={"type": "object", "properties": {"products_text": _PRODUCT_PARAM}, "required": ["products_text"]},
 )
 def compare(ctx: ToolContext, products_text: str) -> ToolResult:
-    if (r := _pick_confirm(ctx, products_text, "compare")) is not None:  # 序号指代先出产品确认卡（REQ-0004 决定 7）
+    if (r := _pick_confirm(ctx, products_text, "compare")) is not None:
         return r
     matches = find_products(ctx.db, products_text)
     return _compare_products(ctx, matches[:4], len(matches))
@@ -944,16 +945,34 @@ def _expired_pick() -> ToolResult:
     return ToolResult({"status": "expired"}, notice_card("这个选项已经失效，请重新说一下要做什么。", "warning"))
 
 
+def _reference_guidance(message: str) -> ToolResult:
+    return ToolResult({"status": "need_wealth_reference", "message": message})
+
+
+def _picked_by_demonstrative(ctx: ToolContext, count: int | None) -> list[WealthProduct] | ToolResult:
+    state = ctx.session.state or {}
+    # 旧会话只保存过推荐顺序。新会话以实际展示的产品为准，包括空的推荐结果。
+    codes = (state.get("wealth_shown", state.get("wealth_picks")) or [])[:4]
+    if not codes:
+        return _reference_guidance("还没有给你展示可选的理财产品。可以先说「推荐理财」，或直接说产品名。")
+    if count is not None and count > len(codes):
+        return _reference_guidance(f"刚才只展示了 {len(codes)} 款理财产品，请调整款数或直接说产品名。")
+    products = [ctx.db.get(WealthProduct, code) for code in codes[:count]]
+    if any(p is None for p in products):
+        return _reference_guidance("有产品已不可用，请重新说「推荐理财」或直接说产品名。")
+    return products
+
+
 def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None = None) -> ToolResult | None:
-    """序号指代产品（「第一个和第二个哪个好」「买第一个，1万」）：按最近一张推荐卡解析，暂存后返回产品确认卡。
-    没说序号、申购时已经点名了产品、对比凑不够两款时返回 None，照原流程处理。"""
+    """解析序号与指示词，沿用同一张产品确认卡和服务端暂存。"""
     state = ctx.session.state or {}
     pending = state.get("wealth_pick_pending")
     named = _named_mentions(ctx.db, text)
     ordinals = ordinal_mentions(text)
+    demonstratives = wealth_demonstrative_mentions(text)
     user_text = ctx.user_texts[0] if ctx.user_texts else ""
     at = now().isoformat()
-    replay = (pending and pending.get("op") == op and not named and not ordinals
+    replay = (pending and pending.get("op") == op and not named and not ordinals and not demonstratives
               and not state.get("pending_question") and rule_intent(text).intent == "unknown")
     if pending:
         ctx.session.state = {k: v for k, v in state.items() if k != "wealth_pick_pending"}
@@ -962,12 +981,22 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
             return _expired_pick()
         at, user_text = pending["at"], pending["user_text"]
         ordinals = ordinal_mentions(user_text)
+        demonstratives = wealth_demonstrative_mentions(user_text)
         named = _named_mentions(ctx.db, user_text)
         if op == "subscribe":
             amount_text = _subscription_amount_in(ctx.db, user_text)
-    if not ordinals or (op == "subscribe" and named):
+    if op == "compare" and len(named) >= 2:
+        demonstratives = []
+    if not (ordinals or demonstratives) or (op == "subscribe" and named):
         return None
     mentions = []
+    for pos, _, count in demonstratives:
+        products = _picked_by_demonstrative(ctx, count)
+        if isinstance(products, ToolResult):
+            return products
+        if op == "subscribe" and len(products) > 1:
+            return _reference_guidance("每次只能申购一款理财产品，请说出要买的产品名和金额。")
+        mentions.extend((pos, p, p.name) for p in products)
     for pos, label, index in ordinals if op == "compare" else ordinals[:1]:
         product = _picked_by_ordinal(ctx, index)
         if isinstance(product, ToolResult):
@@ -980,7 +1009,11 @@ def _pick_confirm(ctx: ToolContext, text: str, op: str, amount_text: str | None 
     for _, p, label in sorted(mentions, key=lambda m: m[0]):
         picks.setdefault(p.code, (p, label))
 
+    if op == "subscribe" and len(picks) > 1:
+        return _reference_guidance("每次只能申购一款理财产品，请说出要买的产品名和金额。")
     if op == "compare" and len(picks) < 2:
+        if demonstratives:
+            return _reference_guidance("对比至少需要两款理财产品，请再说一款产品名。")
         return None
 
     requested_count = len(picks)

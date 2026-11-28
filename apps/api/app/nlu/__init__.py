@@ -182,7 +182,7 @@ def public_guidance_query(text: str) -> str | None:
     return query
 
 
-def rule_intent(text: str) -> RuleIntent:
+def rule_intent(text: str, *, wealth_context: bool = False) -> RuleIntent:
     """模型不可用时的兜底识别，只覆盖 M0 的两条链路。"""
     memo = (m := _MEMO.search(text)) and m.group("memo")
     from .transfer import asks_aa_status, parse_aa, phone_transfer_slots  # 转账补全：手机号、AA
@@ -195,7 +195,8 @@ def rule_intent(text: str) -> RuleIntent:
         return RuleIntent("transfer", {**slots, "memo": memo})
     if requests_credit_line_change(text):
         return RuleIntent("credit_line_change")
-    if _faq_intent(text) or asks_rule(text):  # 知识问答（WS9）排在 AA、理财、订阅、卡片之前：「AA 收款怎么操作」「信用卡挂失要钱吗」问的是规则，不是办理
+    reference_op = _wealth_demonstrative_op(text, wealth_context)
+    if reference_op != "compare" and (_faq_intent(text) or asks_rule(text)):  # 「这两款有什么区别」指向理财时交给对比
         return RuleIntent("faq")
     if asks_aa_status(text):
         return RuleIntent("aa_status")
@@ -204,7 +205,7 @@ def rule_intent(text: str) -> RuleIntent:
     for pat in _TRANSFER:
         if m := pat.search(text):
             return RuleIntent("transfer", {"payee_hint": m.group("payee"), "amount_text": m.group("amount"), "memo": memo})
-    if wealth := _wealth_intent(text):  # 理财（WS5）：「理财这个月赚了多少」不能被账单的「赚了多少」抢走
+    if wealth := _wealth_intent(text, reference_op):  # 理财（WS5）：「理财这个月赚了多少」不能被账单的「赚了多少」抢走
         return wealth
     if re.search(r"心愿罐.*(明细|收支|记录|流水|花(?:到|在)?哪|用(?:到|在)?哪|去哪|进出)", text):
         return RuleIntent("pot", {"op": "detail"})
@@ -359,6 +360,43 @@ _ORDINAL = re.compile(r"第\s*([1-9]\d*|[一二两三四五六七八九十百千
                       r"|(?:头|首)一?(?:个|款)|最后一?(?:个|款)")
 _OTHER_ORDINAL_UNIT = re.compile(r"\s*(?:[张笔次年季月周天日期件条位家台本双份套回遍单户人]|星期|账户|账号|联系人|订单|商品)")
 
+_WEALTH_DEMONSTRATIVE = re.compile(
+    r"(?:(?:(?:上面|刚才)\s*(?:这|那)?|前|这|那)\s*(?:(?P<count>[一二两三四几1-4])\s*[个款]|(?P<pair>俩))"
+    r"|(?:这|那)(?:些|(?P<single>款))|它们)(?:\s*(?:理财)?产品)?"
+)
+_DEMONSTRATIVE_COUNTS = dict(zip("一二两三四1234", (1, 2, 2, 3, 4, 1, 2, 3, 4)))
+_OTHER_DEMONSTRATIVE_SUBJECT = re.compile(r"\s*(?:人(?!民币)|收款人|朋友|同事|商家|选项)")
+_DEMONSTRATIVE_TRANSFER = re.compile(r"转\s*(?:账|给|钱|款|[¥￥0-9零一二两三四五六七八九十百千万])")
+
+
+def wealth_demonstrative_mentions(text: str) -> list[tuple[int, str, int | None]]:
+    """按原文顺序返回（起始位置、原文、款数），None 表示卡片上展示的全部产品。"""
+    return [
+        (m.start(), m.group(), 2 if m["pair"] else 1 if m["single"] else _DEMONSTRATIVE_COUNTS.get(m["count"]))
+        for m in _WEALTH_DEMONSTRATIVE.finditer(text)
+    ]
+
+
+_WEALTH_DEMONSTRATIVE_SPAN = re.compile(_WEALTH_DEMONSTRATIVE.pattern + r"(?:\s*(?:里面?|当中|之中|中)的?)?")
+
+
+def strip_wealth_demonstratives(text: str) -> str:
+    """提取申购金额时跳过指代，例如「买前一款 1万」「买这两个里的活钱宝 1万」。"""
+    return _WEALTH_DEMONSTRATIVE_SPAN.sub(" ", text)
+
+
+def _wealth_demonstrative_op(text: str, wealth_context: bool) -> str | None:
+    if ((mention := _WEALTH_DEMONSTRATIVE.search(text)) is None
+            or _OTHER_DEMONSTRATIVE_SUBJECT.match(text, mention.end())
+            or _OTHER_COMPARE_DOMAIN.search(text) or _DEMONSTRATIVE_TRANSFER.search(text)):
+        return None
+    if _WM_COMPARE.search(text) and (wealth_context or _wealth_comparison(text)):
+        return "compare"
+    if (_WM_BUY.search(text) and not _WM_REDEEM.search(text)
+            and (wealth_context or _WM_PRODUCT.search(text) or "理财" in text or "产品" in text)):
+        return "subscribe"
+    return None
+
 
 def ordinal_mentions(text: str) -> list[tuple[int, str, int]]:
     """按原文顺序返回（起始位置、原文、从 0 起的序号），「最后一个」记为 -1。"""
@@ -393,16 +431,16 @@ def strip_ordinal(text: str) -> str:
     return _ORDINAL.sub(" ", text)
 
 
-def _wealth_intent(text: str) -> RuleIntent | None:
+def _wealth_intent(text: str, reference_op: str | None) -> RuleIntent | None:
     product = _WM_PRODUCT.search(text)
     indices = ordinal_indices(text)
     if _WM_ASSESS.search(text):
         return RuleIntent("wealth", {"op": "assess"})
     if _WM_REDEEM.search(text) and (product or "理财" in text or "赎回" in text):
         return RuleIntent("wealth", {"op": "redeem"})
-    if _wealth_comparison(text):
+    if reference_op == "compare" or _wealth_comparison(text):
         return RuleIntent("wealth", {"op": "compare"})
-    if indices and _WM_BUY.search(text) and not _WM_REDEEM.search(text):
+    if reference_op == "subscribe" or (indices and _WM_BUY.search(text) and not _WM_REDEEM.search(text)):
         return RuleIntent("wealth", {"op": "subscribe"})  # 推荐之后「买第一个」「第二款买1万」
     if _WM_HOLDINGS.search(text):
         return RuleIntent("wealth", {"op": "holdings"})
