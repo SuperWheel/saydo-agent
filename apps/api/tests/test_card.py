@@ -68,7 +68,7 @@ def test_limit_asymmetric_levels(client, kind, setting, before, value, level):
         d = decide(db, "card.limit_set", args, PolicyEnv(1))
     assert d.level == level and not d.block
     assert d.rule_hits == (["card_loosen"] if level == Risk.RED else [])
-    assert d.required_factors == (["face", "sms"] if level == Risk.RED else [])
+    assert d.required_factors == (["face", "sms"] if level == Risk.RED else ["face", "pay_password"])
 
 
 @pytest.mark.parametrize("tool_name,status,level,hits", [

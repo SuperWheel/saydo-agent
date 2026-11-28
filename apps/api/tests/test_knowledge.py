@@ -245,7 +245,8 @@ def test_rule_mode_faq_does_not_start_an_action(client):
 
 
 def test_rule_mode_sub_guide_card_cites_kb(client):
-    r = say(client, "帮我取消爱奇艺会员")
+    from .test_subscription import authorized_session
+    r = say(client, "帮我取消爱奇艺会员", authorized_session(client))
     guide = r["cards"][0]
     assert guide["type"] == "sub_guide" and guide["source"].startswith("演示知识库 · 商户公开信息整理（一般路径，演示） · 商户取消指引")
     assert "占位" not in json.dumps(r, ensure_ascii=False)

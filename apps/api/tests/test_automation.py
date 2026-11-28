@@ -284,7 +284,7 @@ def test_edit_order_rolls_back_when_new_card_fails(client, monkeypatch):
     r = order(client, "帮我订个蛋糕")
     old = r["cards"][0]
     monkeypatch.setattr(automation, "order_propose",
-                        lambda ctx, quote_id, pot_id=None, payment_source=None:
+                        lambda ctx, quote_id, pot_id=None, payment_source=None, plan_order_key=None:
                         ToolResult({"status": "blocked"}, notice_card("超出限额", "error")))
     assert edit(client, r["session_id"], old, "C202")["cards"][0]["text"] == "超出限额"
     with new_session() as db:
