@@ -314,6 +314,29 @@ def test_seed_generation_releases_write_lock_for_login_and_reset(browser, monkey
     assert len(probes) == 2
 
 
+def test_revoked_session_rejected_before_reset_generation(browser, monkeypatch):
+    sign_in(browser)
+    old_cookie = browser.cookies.get(COOKIE)
+    assert browser.post("/api/auth/logout").status_code == 200
+    browser.cookies.set(COOKIE, old_cookie)
+    monkeypatch.setattr(login.seed, "prepare_user_seed", lambda db: pytest.fail("已撤销的会话仍在生成种子"))
+    assert_login_required(browser.post("/api/me/reset"))
+
+
+def test_logout_during_reset_generation_prevents_write(browser, monkeypatch):
+    sign_in(browser)
+    original = login.seed.prepare_user_seed
+
+    def revoke_during_generation(db):
+        assert browser.post("/api/auth/logout").status_code == 200
+        return original(db)
+
+    monkeypatch.setattr(login.seed, "prepare_user_seed", revoke_during_generation)
+    assert_login_required(browser.post("/api/me/reset"))
+    with new_session() as db:
+        assert db.scalar(select(AuditLog.id).where(AuditLog.event_type == "account_reset")) is None
+
+
 def test_reset_failure_rolls_back_data_entry_version_and_audit(browser, monkeypatch):
     uid = sign_in(browser)["user"]["id"]
     spend(uid, 50_000)

@@ -32,6 +32,26 @@ let memo = null
 let loginLost = () => {}
 export function onLoginLost(fn) { loginLost = fn }
 
+// 读响应正文。成功响应（2xx）的正文读不完（断网）或不是 JSON 时抛错（err.badResponse = true，没有 status），
+// 不能当成空对象往下走；正文为空（如 204）仍返回 {}。错误响应（非 2xx）的正文不是 JSON（网关的 HTML 错误页）时返回 {}，
+// 由下面按 HTTP 状态处理
+async function readBody(res) {
+  let text
+  try {
+    text = await res.text()
+  } catch (e) {
+    if (!res.ok) return {}
+    throw Object.assign(new Error('响应没有读完整'), { badResponse: true, cause: e })
+  }
+  if (!text) return {}
+  try {
+    return JSON.parse(text)
+  } catch (e) {
+    if (!res.ok) return {}
+    throw Object.assign(new Error('响应格式不对'), { badResponse: true, cause: e })
+  }
+}
+
 // timeoutMs：可选，到时间还没拿到响应就中断请求，抛出 err.timeout = true（status 0）。不传时和原来一样一直等
 async function request(method, url, body, { timeoutMs } = {}) {
   const headers = body === undefined ? {} : { 'Content-Type': 'application/json' }
@@ -42,7 +62,7 @@ async function request(method, url, body, { timeoutMs } = {}) {
   let res, data
   try {
     res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl?.signal })
-    data = await res.json().catch(() => ({}))
+    data = await readBody(res)
     if (ctrl?.signal.aborted) throw new Error('aborted') // 响应头到了、正文读到一半超时：同样按超时处理
   } catch (e) {
     if (ctrl?.signal.aborted) throw Object.assign(new Error('请求超时'), { status: 0, timeout: true })

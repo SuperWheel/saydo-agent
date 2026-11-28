@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..config import get_settings
 from ..core_mock import seed
+from ..db import new_read_session
 from ..models import SmsLogin, User
 
 PHONE = re.compile(r"1[3-9][0-9]{9}")
@@ -96,11 +97,14 @@ def authenticate(db: Session, phone: str, code: str) -> tuple[User, bool]:
     return user, created
 
 
-def reset(db: Session, resolve_user_id: Callable[[], int]) -> None:
+def reset(db: Session, resolve_user_id: Callable[[Session], int]) -> None:
     while True:
+        # 已撤销的会话直接返回；生成种子前就结束读事务。
+        with new_read_session() as reader:
+            resolve_user_id(reader)
         prepared = seed.prepare_user_seed(db)
         # 在写事务内复用当前用户校验，退出登录和重置按写锁顺序生效。
-        user_id = resolve_user_id()
+        user_id = resolve_user_id(db)
         user = db.get(User, user_id)
         if seed.seed_is_current(db, prepared):
             break

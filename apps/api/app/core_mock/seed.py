@@ -460,9 +460,9 @@ def reset_user(db: Session, user_id: int, data: UserSeed | None = None) -> None:
     seed_user(db, user_id, data)
 
 
-def catch_up(db: Session) -> int:
+def catch_up(db: Session, today: date | None = None) -> int:
     """跨日时按各用户的进度补账，返回所有用户本次新增的流水笔数。"""
-    today = now().date()
+    today = today or now().date()
     day = today.isoformat()
     if get_flag(db, CALENDAR_FLAG).get("date") == day:
         return 0

@@ -53,12 +53,12 @@ let faceOptional = false // 后端关了进入前核身（ENTRY_FACE_REQUIRED=fa
 
 // 登录（决定 4）：启动时 GET /api/me。401 + X-Login-Required → 登录页；200 → 已登录，auth_mode=demo 是本机演示模式；
 // 404 也按演示模式处理（后端还没有账号接口时照原流程走）。
-// 启动（REQ-0015 决定 5）只等 /api/me，最多 8 秒；超时、5xx（含 503）、网络错误显示「网络较慢或服务繁忙」和「重试」（bootError），
+// 启动（REQ-0015 决定 5）只等 /api/me，最多 8 秒；超时、5xx（含 503）、网络错误、200 但正文读不完或缺字段显示「网络较慢或服务繁忙」和「重试」（bootError），
 // 不退回演示模式。/api/health 在后台取，返回后再显示模型状态
 const booting = ref(true)
 const bootError = ref(null) // { message }：启动时读不到登录信息
 const ME_TIMEOUT_MS = 8000
-const HEALTH_WAIT_MS = 3000 // 要靠 health 决定是否先过人脸页时，登录信息到了之后最多再等这么久
+let bootRetry = null // 出错页「重试」要做的事：默认重新启动；办理链接已兑换、只差确认账号时只重试身份查询
 const authMode = ref('demo') // session | demo
 const loggedIn = ref(false)
 const me = ref(null) // { id, display_name, phone_tail }
@@ -124,16 +124,20 @@ onLoginLost(() => {
   if (booted) loginNotice.value = '登录已过期，请重新登录。'
 })
 
-// 超时、5xx、网络错误原样抛出，由调用方处理（启动时进 bootError），登录状态不变
+// 超时、5xx、网络错误、正文读不完或缺字段原样抛出，由调用方处理（启动时进 bootError），登录状态不变
 async function loadMe() {
   try {
     const r = await api.me({ timeoutMs: ME_TIMEOUT_MS })
+    // 200 但缺 auth_mode / user：不能当成演示模式（会把线上用户带进演示流程），按读取失败处理
+    if (!r || typeof r !== 'object' || !['session', 'demo'].includes(r.auth_mode) || !('user' in r)) {
+      throw Object.assign(new Error('登录信息不完整'), { badResponse: true })
+    }
     me.value = r.user || null
     authMode.value = r.auth_mode === 'session' ? 'session' : 'demo'
     loggedIn.value = authMode.value === 'session' && !!r.user
   } catch (e) {
     if (e.loginRequired) { authMode.value = 'session'; loggedIn.value = false; me.value = null; return }
-    if (e.status !== 404) throw e
+    if (e.status !== 404 || e.badResponse) throw e
     authMode.value = 'demo' // 404：后端还没有账号接口，按本机演示模式走原流程
     me.value = null
   }
@@ -162,11 +166,18 @@ function applyHealth(h) {
   faceOptional = true // 后端关了进入前核身（ENTRY_FACE_REQUIRED=false）
   if (entered.value) return
   entered.value = true
-  // 启动后才到（超过 HEALTH_WAIT_MS）：已经显示了人脸页，这时直接进聊天页，补上原话带入
-  if (booted && !linkView.value && !showLogin.value) takeHandoff()
+  // 登录信息先到、已经显示了人脸页：这时直接进聊天页，补上原话带入（还在启动或确认账号时，由那边接着处理）
+  if (booted && !booting.value && !linkView.value && !showLogin.value) takeHandoff()
 }
 
+function retryBoot() {
+  fetchHealth()
+  return bootRetry ? bootRetry() : boot()
+}
+
+// 登录信息一到就结束加载：没有进入凭证时先显示人脸页（后端默认要核身），health 晚到且关了核身时由 applyHealth 切到聊天页
 async function boot() {
+  bootRetry = null
   bootError.value = null
   booting.value = true
   fetchHealth()
@@ -175,10 +186,6 @@ async function boot() {
   } catch (e) {
     bootError.value = bootErrorView(e) // 链接令牌还在地址栏里，重试成功后照常打开
     return
-  }
-  // 没有进入凭证、也不用登录时，下一页是人脸页还是聊天页要看 health；稍等一下，避免先显示人脸页又跳走
-  if (!healthOk && !entered.value && !showLogin.value) {
-    await Promise.race([fetchHealth(), new Promise((r) => setTimeout(r, HEALTH_WAIT_MS))])
   }
   convUserId = me.value?.id ?? null
   booting.value = false
@@ -294,13 +301,34 @@ async function openLinkPost(token) {
     linkView.value = { state: 'result', text: r.reply?.text || '' }
     return
   }
-  try { await loadMe() } catch { /* 服务端刚写了会话 cookie；读不到登录信息时保持现有状态，后续接口 401 会回登录页 */ }
+  await confirmLinkAccount(before, r.text || '')
+}
+
+// 办理链接已兑换：服务端把会话 cookie 换成了链接所属账号，界面上的账号和进入凭证可能是别人的。
+// 先确认现在是谁：读不到登录信息就停在出错页，「重试」只重查身份（不再兑换链接），确认之前不回到原来的界面
+async function confirmLinkAccount(before, text) {
+  try {
+    await loadMe()
+  } catch (e) {
+    closeSheets()
+    linkView.value = null
+    bootError.value = bootErrorView(e)
+    booting.value = true
+    bootRetry = async () => {
+      bootError.value = null // 重试期间显示加载页
+      await confirmLinkAccount(before, text)
+    }
+    return
+  }
+  bootRetry = null
+  bootError.value = null
+  booting.value = false
   if (!before || me.value?.id !== before) { // 换了账号（或原来没登录）：对话清空、重新过人脸
     if (convUserId !== me.value?.id) resetConversation()
     convUserId = me.value?.id ?? null
     dropEntry()
   }
-  pendingHandoff.value = r.text || ''
+  pendingHandoff.value = text
   fromHandoff.value = 'link'
   linkView.value = null
   if (entered.value && !showLogin.value) { armEntryExpiry(); await takeHandoff() }
@@ -536,7 +564,7 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
 
 <template>
   <div class="phone">
-    <BootScreen v-if="booting" :error="bootError" @retry="boot" />
+    <BootScreen v-if="booting" :error="bootError" @retry="retryBoot" />
     <LinkLanding v-else-if="linkView" :view="linkView" @home="leaveLink" @refresh="openLink(linkView.token)" />
     <LoginPhone v-else-if="showLogin" :notice="loginNotice" :purpose="pendingBind ? 'bind' : 'login'" @logged-in="onLoggedIn" />
     <EntryFace v-else-if="!entered" :notice="entryNotice" :handoff="fromHandoff" @passed="onEntered" />

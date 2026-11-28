@@ -13,10 +13,11 @@ from starlette.concurrency import run_in_threadpool
 from .. import agentic_setup, audit, clock, embedding_setup, llm_setup, payments, rerank_setup, wecom_setup
 from ..agent.loop import handle_turn
 from ..auth import actions, entry, login, session
+from ..calendar import wait_for_calendar
 from ..channels import take_handoff, wecom
 from ..config import get_settings
 from ..core_mock.ledger import is_balanced, ledger_balance
-from ..core_mock.seed import catch_up, seed
+from ..core_mock.seed import seed
 from ..db import Base, get_db, get_engine, get_read_db, new_session
 from ..flags import kill_switch_on, set_flag
 from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User, new_session_ver
@@ -85,8 +86,9 @@ def _demo_only() -> None:
 
 
 public = APIRouter(prefix="/api")  # 不需要进入凭证：健康检查、进入前人脸核身本身
-api = APIRouter(prefix="/api", dependencies=[Depends(require_entry)])
-read_api = APIRouter(prefix="/api", dependencies=[Depends(require_read_entry)])
+entry_api = APIRouter(prefix="/api", dependencies=[Depends(require_entry)])
+api = APIRouter(prefix="/api", dependencies=[Depends(wait_for_calendar), Depends(require_entry)])
+read_api = APIRouter(prefix="/api", dependencies=[Depends(wait_for_calendar), Depends(require_read_entry)])
 admin = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
 dev = APIRouter(prefix="/dev", dependencies=[Depends(_demo_only), Depends(require_admin)])
 
@@ -196,7 +198,7 @@ def card_detail(card_id: int, db: Session = Depends(get_db), user_id: int = Depe
     return _card_call(card_tools.card_detail, db, user_id, card_id)
 
 
-@api.post("/cards/{card_id}/reveal")
+@entry_api.post("/cards/{card_id}/reveal")
 def card_reveal_start(card_id: int, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """详情里点小眼睛：发一个模拟人脸挑战（只要人脸，不要短信）。"""
     return _card_call(card_tools.start_reveal, db, user_id, card_id)
@@ -207,7 +209,7 @@ class RevealIn(BaseModel):
     value: str = Field(max_length=200)
 
 
-@api.post("/cards/reveals/{challenge_id}/verify")
+@entry_api.post("/cards/reveals/{challenge_id}/verify")
 def card_reveal_verify(challenge_id: str, body: RevealIn, db: Session = Depends(get_db),
                        user_id: int = Depends(current_user_id)):
     """人脸通过后返回一次完整卡号（只在这个响应里出现，不进审计、不进对话和模型上下文）。"""
@@ -228,7 +230,7 @@ def bill_txns(start: datetime, end: datetime, kind: str | None = None, category:
                       min_amount=min_amount, max_amount=max_amount, offset=offset, limit=limit)
 
 
-@api.get("/handoff/{code}")
+@entry_api.get("/handoff/{code}")
 def handoff(code: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """企业微信引导链接里的转交码 → 用户在企业微信里说的那句话，App 填进输入框（不自动发送）。"""
     text = take_handoff(db, code[:16], user_id)
@@ -415,11 +417,11 @@ def audit_list(trace_id: str | None = None, limit: int = 100, db: Session = Depe
 
 
 @admin.post("/audit/verify")
-def audit_verify(db: Session = Depends(get_db)):
+def audit_verify(db: Session = Depends(get_read_db)):
     return audit.verify(db)
 
 
-@admin.get("/ledger/check")
+@admin.get("/ledger/check", dependencies=[Depends(wait_for_calendar)])
 def ledger_check(db: Session = Depends(get_read_db), user_id: int = Depends(read_user_id)):
     accts = db.scalars(select(Account).where(Account.user_id == user_id)).all()
     return {"balanced": is_balanced(db),
@@ -529,7 +531,7 @@ def circuit_reset(tool: str, body: ReleaseIn, db: Session = Depends(get_db)):
 
 # 用户侧：熔断提示卡上「联系人工客服」，模拟客服核实后解除（security/support.py）。只能处理自己的熔断
 
-@api.get("/breaker/trips/{trip_id}/support")
+@entry_api.get("/breaker/trips/{trip_id}/support")
 def breaker_support(trip_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     return _breaker_op(support.script, db, trip_id, user_id=user_id)
 
@@ -539,7 +541,7 @@ class SupportReviewIn(BaseModel):
     identity: str = Field(default="", max_length=64)
 
 
-@api.post("/breaker/trips/{trip_id}/support")
+@entry_api.post("/breaker/trips/{trip_id}/support")
 def breaker_support_review(trip_id: str, body: SupportReviewIn, db: Session = Depends(get_db),
                            user_id: int = Depends(current_user_id)):
     return _breaker_op(support.review, db, trip_id, user_id=user_id, self_operated=body.self_operated,
@@ -562,13 +564,18 @@ def reset_payment_agreement(db: Session = Depends(get_db), user_id: int = Depend
 
 
 @dev.post("/seed")
-def reset_seed():
-    clock.reset()
-    engine = get_engine()
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
-    with new_session() as s:
-        seed(s)
+def reset_seed(request: Request):
+    calendar = request.app.state.calendar
+    with calendar.lock:
+        clock.reset()
+        calendar.checked_day = None
+        today = clock.now().date()
+        engine = get_engine()
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        with new_session() as s:
+            seed(s)
+        calendar.checked_day = today
     return {"ok": True}
 
 
@@ -578,14 +585,15 @@ class TravelIn(BaseModel):
 
 
 @dev.post("/time-travel")
-def time_travel(body: TravelIn):
-    at = clock.travel(timedelta(days=body.days, hours=body.hours))
-    with new_session() as s:
-        catch_up(s)  # 新过去的日子里的工资、消费、订阅扣费入账
+def time_travel(body: TravelIn, request: Request):
+    calendar = request.app.state.calendar
+    with calendar.lock, new_session() as s:
+        at = clock.travel(timedelta(days=body.days, hours=body.hours))
+        calendar.check_locked(s)  # 新过去的日子里的工资、消费、订阅扣费入账
     return {"now": at.isoformat()}
 
 
-@dev.post("/aa/shares/{share_id}/pay")
+@dev.post("/aa/shares/{share_id}/pay", dependencies=[Depends(wait_for_calendar)])
 def aa_share_pay(share_id: int, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     """模拟 AA 参与人付款（对方银行入账），收款状态从「已发送」变为「已付清」。"""
     from ..tools.transfer import aa_mark_paid  # 转账补全（WS1）
@@ -621,20 +629,23 @@ class FastForwardIn(BaseModel):
 
 
 @dev.post("/fast-forward")
-def fast_forward(body: FastForwardIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+def fast_forward(body: FastForwardIn, request: Request, db: Session = Depends(get_db)):
     """时间快进 + 定时扫描：到期的定时转账、心愿罐、到了临期时间的计划立即执行，返回要推送给用户的消息。"""
     from datetime import datetime
 
     from ..agent import planner
 
-    delta = timedelta(days=body.days, hours=body.hours)
-    if body.to:
-        try:
-            delta = max(datetime.fromisoformat(body.to).replace(tzinfo=None) - clock.now(), timedelta(0))
-        except ValueError as e:
-            raise HTTPException(400, "时间格式不对") from e
-    at = clock.travel(delta)
-    catch_up(db)  # 先补新过去的日历流水（工资、订阅扣费），再跑到期任务
+    calendar = request.app.state.calendar
+    with calendar.lock:
+        user_id = current_user_id(request, db)
+        delta = timedelta(days=body.days, hours=body.hours)
+        if body.to:
+            try:
+                delta = max(datetime.fromisoformat(body.to).replace(tzinfo=None) - clock.now(), timedelta(0))
+            except ValueError as e:
+                raise HTTPException(400, "时间格式不对") from e
+        at = clock.travel(delta)
+        calendar.check_locked(db)  # 先补新过去的日历流水（工资、订阅扣费），再跑到期任务
     events = planner.tick(db, user_id=user_id)
     db.commit()
     return {"now": at.isoformat(), "events": events}
@@ -701,8 +712,5 @@ def account_me(db: Session = Depends(get_read_db), user_id: int = Depends(read_u
 
 @public.post("/me/reset")
 def account_reset(request: Request, db: Session = Depends(get_db)):
-    # 先拒绝无效的登录凭证；需要读用户表的会话版本校验留在重置事务里。
-    if get_settings().auth_mode == "session" and session.read(request) is None:
-        raise HTTPException(401, "请先登录", headers=_LOGIN_REQUIRED)
-    login.reset(db, lambda: current_user_id(request, db))
+    login.reset(db, lambda session_db: current_user_id(request, session_db))
     return {"ok": True}

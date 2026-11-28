@@ -2,10 +2,13 @@
 
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import QueuePool
 
 
 class Base(DeclarativeBase):
@@ -33,40 +36,47 @@ _read_session_factory: sessionmaker[ReadSession] | None = None
 
 def init_engine(url: str) -> Engine:
     global _engine, _session_factory, _read_session_factory
-    is_sqlite = url.startswith("sqlite")
-    if url.startswith("sqlite:///"):
-        Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 5} if is_sqlite else {})
-    if is_sqlite:
-        # SQLite 没有 SELECT ... FOR UPDATE。写事务在开头拿锁，保证额度预占串行。
-        @event.listens_for(engine, "connect")
-        def _on_connect(dbapi_conn, _record):
-            dbapi_conn.isolation_level = None
-            cur = dbapi_conn.cursor()
-            cur.execute("PRAGMA foreign_keys=ON")
-            cur.execute("PRAGMA journal_mode=WAL")
-            cur.close()
+    target = make_url(url)
+    sqlite = target.get_backend_name() == "sqlite"
+    options = {}
+    if sqlite:
+        options["connect_args"] = {"check_same_thread": False, "timeout": 5}
+        if target.database in (None, "", ":memory:"):
+            # 两个池仍须看到同一个内存库；每次初始化使用独立名字。
+            target = target.set(database=f"file:saydo-{uuid4().hex}").update_query_dict(
+                {"mode": "memory", "cache": "shared", "uri": "true"})
+            options["poolclass"] = QueuePool
+        elif not target.database.startswith("file:"):
+            Path(target.database).parent.mkdir(parents=True, exist_ok=True)
 
-        @event.listens_for(engine, "begin")
-        def _on_begin(conn):
-            if conn.get_execution_options().get("read_only"):
-                # 直接执行 SQL 不经过 ORM flush，也要在数据库层禁止写入。
-                conn.exec_driver_sql("PRAGMA query_only=ON")
-                conn.info["query_only"] = True
-                conn.exec_driver_sql("BEGIN")
-            else:
-                conn.exec_driver_sql("BEGIN IMMEDIATE")
-
-        @event.listens_for(engine, "checkin")
-        def _on_checkin(dbapi_conn, record):
-            if record.info.pop("query_only", False) and dbapi_conn is not None:
-                dbapi_conn.execute("PRAGMA query_only=OFF").close()
+    # 各自建池：写连接都在等 BEGIN IMMEDIATE 时，读请求仍有自己的连接可借。
+    engine = create_engine(target, **options)
+    read_engine = create_engine(target, execution_options={"postgresql_readonly": True}, **options)
+    if sqlite:
+        for bind, read_only in ((engine, False), (read_engine, True)):
+            _configure_sqlite(bind, read_only)
 
     _engine = engine
     _session_factory = sessionmaker(engine, expire_on_commit=False)
-    read_engine = engine.execution_options(read_only=True, postgresql_readonly=True)
     _read_session_factory = sessionmaker(read_engine, class_=ReadSession, expire_on_commit=False)
     return engine
+
+
+def _configure_sqlite(engine: Engine, read_only: bool) -> None:
+    @event.listens_for(engine, "connect")
+    def _on_connect(conn, _record):
+        conn.isolation_level = None
+        conn.execute("PRAGMA foreign_keys=ON").close()
+        if read_only:
+            # WAL 是写引擎初始化的库级设置。读连接只需禁止写入（包括直接 SQL）。
+            conn.execute("PRAGMA query_only=ON").close()
+        else:
+            conn.execute("PRAGMA journal_mode=WAL").close()
+
+    @event.listens_for(engine, "begin")
+    def _on_begin(conn):
+        # SQLite 没有 SELECT ... FOR UPDATE，写事务开头拿锁才能保证额度预占串行。
+        conn.exec_driver_sql("BEGIN" if read_only else "BEGIN IMMEDIATE")
 
 
 def get_engine() -> Engine:
@@ -84,7 +94,11 @@ def get_db() -> Iterator[Session]:
         yield db
 
 
-def get_read_db() -> Iterator[Session]:
+def new_read_session() -> ReadSession:
     assert _read_session_factory is not None, "init_engine() 尚未调用"
-    with _read_session_factory() as db:
+    return _read_session_factory()
+
+
+def get_read_db() -> Iterator[Session]:
+    with new_read_session() as db:
         yield db

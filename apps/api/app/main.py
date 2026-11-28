@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from datetime import date
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -13,13 +12,13 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import OperationalError
 from starlette.concurrency import run_in_threadpool
 
-from . import clock
+from .calendar import Calendar
 from .channels import wechat_mp, wecom
 from .config import get_settings
-from .core_mock.seed import catch_up, seed
+from .core_mock.seed import seed
 from .db import Base, init_engine, is_database_locked, new_session
 from .knowledge import warm_embeddings
-from .routes import admin, api, dev, public, read_api
+from .routes import admin, api, dev, entry_api, public, read_api
 from .routes.link import router as link_router
 from .security.password_service import needs_secure_channel
 from .tools import bank  # noqa: F401  注册银行工具
@@ -51,18 +50,7 @@ def _schema_outdated(engine) -> bool:
 
 def create_app() -> FastAPI:
     _log_to_console()
-    checked_day: date | None = None
-    calendar_task: asyncio.Task | None = None
-
-    def check_calendar() -> date:
-        with new_session() as db:
-            today = clock.now().date()
-            catch_up(db)
-            return today
-
-    async def check_calendar_in_thread() -> None:
-        nonlocal checked_day
-        checked_day = await run_in_threadpool(check_calendar)
+    calendar = Calendar()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -73,13 +61,18 @@ def create_app() -> FastAPI:
         Base.metadata.create_all(engine)
         with new_session() as db:
             seed(db)
-        await check_calendar_in_thread()
+        await run_in_threadpool(calendar.check)
         await wecom.restart(get_settings())  # 企业微信渠道（可选）：没配 BotID / Secret 就不启动
         warm_embeddings()  # 知识库向量通道（可选）：没配 EMBEDDING_PROVIDER 就什么都不做；配了在后台算条目向量
-        yield
-        await wecom.shutdown()
+        try:
+            yield
+        finally:
+            if calendar.task is not None:
+                await asyncio.gather(calendar.task, return_exceptions=True)
+            await wecom.shutdown()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
+    app.state.calendar = calendar
 
     @app.exception_handler(OperationalError)
     async def _operational_error(request: Request, exc: OperationalError):
@@ -99,23 +92,16 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
-        nonlocal calendar_task
-        # 公众号回调不在这里补：验签前不碰数据库，免得等 SQLite 写锁错过微信的 5 秒窗口；处理消息的工作线程会补
-        if not request.url.path.startswith("/wx/"):
-            while checked_day != clock.now().date():
-                # 跨日的并发请求共用一次检查；单个请求断开不取消其他请求正在等的补账。
-                if calendar_task is None or calendar_task.done():
-                    calendar_task = asyncio.create_task(check_calendar_in_thread())
-                try:
-                    await asyncio.shield(calendar_task)
-                except OperationalError as exc:
-                    # 中间件位于 FastAPI 的异常处理层之外，复用路由的锁超时响应。
-                    return await _operational_error(request, exc)
+        # 微信验签前不碰库；改时钟的接口自行补账。其他请求触发检查，依赖账本的路由才等待。
+        if not request.url.path.startswith("/wx/") and request.url.path not in (
+                "/dev/time-travel", "/dev/fast-forward", "/dev/seed"):
+            request.state.calendar_task = calendar.start_if_due()
         return await call_next(request)
 
     app.include_router(public)
     app.include_router(link_router)
     app.include_router(wechat_mp.router)
+    app.include_router(entry_api)
     app.include_router(api)
     app.include_router(read_api)
     app.include_router(admin)

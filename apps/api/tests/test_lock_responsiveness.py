@@ -6,14 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import timedelta
-from threading import Barrier, Event
+from threading import Barrier, Event, Lock
 from time import monotonic, sleep
 
 import pytest
-from sqlalchemy import event, func, select, update
+from sqlalchemy import Engine, event, func, select, update
 from sqlalchemy.exc import OperationalError
 
-from app import clock, main
+from app import calendar, clock
 from app.core_mock.ledger import post
 from app.db import get_engine, get_read_db, new_session
 from app.models import Account, LimitCounter, PendingAction, User
@@ -34,17 +34,16 @@ def write_lock():
 @contextmanager
 def transaction_starts():
     statements = []
-    engine = get_engine()
 
     def record(conn, cursor, statement, parameters, context, executemany):
         if statement.startswith("BEGIN"):
             statements.append(statement)
 
-    event.listen(engine, "before_cursor_execute", record)
+    event.listen(Engine, "before_cursor_execute", record)
     try:
         yield statements
     finally:
-        event.remove(engine, "before_cursor_execute", record)
+        event.remove(Engine, "before_cursor_execute", record)
 
 
 def test_boot_reads_during_three_second_write(tmp_path, monkeypatch):
@@ -84,32 +83,84 @@ def test_boot_reads_during_three_second_write(tmp_path, monkeypatch):
             writer_done.result()
 
 
-def test_calendar_checks_once_per_day(client, monkeypatch):
+def test_me_reads_when_all_write_connections_are_busy(client):
+    engine = get_engine()
+    # 文件型 SQLite 使用默认 QueuePool，5 个常驻连接加 10 个溢出连接。
+    capacity = 15
+    attempts = 0
+    counter_lock = Lock()
+    all_waiting = Event()
+
+    def before_begin(conn, cursor, statement, parameters, context, executemany):
+        nonlocal attempts
+        if statement == "BEGIN IMMEDIATE":
+            with counter_lock:
+                attempts += 1
+                if attempts == capacity - 1:
+                    all_waiting.set()
+
+    with ThreadPoolExecutor(max_workers=capacity - 1) as pool, new_session() as holder:
+        holder.execute(update(User).where(User.id == 1).values(name="尚未提交"))
+        event.listen(engine, "before_cursor_execute", before_begin)
+        try:
+            writers = [pool.submit(client.post, "/api/auth/entry-face", json={"value": "face-ok:entry"})
+                       for _ in range(capacity - 1)]
+            assert all_waiting.wait(3)
+            assert engine.pool.checkedout() == capacity
+            start = monotonic()
+            me = client.get("/api/me")
+            assert monotonic() - start < 1
+            assert me.status_code == 200 and me.json()["user"]["display_name"] != "尚未提交"
+            assert all(not writer.done() for writer in writers)
+        finally:
+            holder.rollback()
+            event.remove(engine, "before_cursor_execute", before_begin)
+        assert all(writer.result().status_code == 200 for writer in writers)
+
+
+def test_cross_day_boot_reads_return_while_ledger_requests_wait(client, monkeypatch):
     started, release = Event(), Event()
-    catch_up = main.catch_up
+    checks = []
+    catch_up = calendar.catch_up
 
-    def paused_check(db):
+    def paused_check(db, today):
+        checks.append(today)
         started.set()
-        assert release.wait(3)
-        return catch_up(db)
+        assert release.wait(5)
+        return catch_up(db, today)
 
-    monkeypatch.setattr(main, "catch_up", paused_check)
-    with transaction_starts() as starts:
-        assert client.get("/api/health").status_code == 200
-        assert starts == []
-        clock.travel(timedelta(days=1))
-        with ThreadPoolExecutor(max_workers=2) as pool:
+    monkeypatch.setattr(calendar, "catch_up", paused_check)
+    clock.travel(timedelta(days=1))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            # 健康检查即使是跨日首个请求，也会触发后台补账并立即返回。
             first = pool.submit(client.get, "/api/health")
-            try:
-                assert started.wait(2)
-                second = pool.submit(client.get, "/api/health")
-                # 公众号前缀绕过补账，与补账共用的事件循环仍能即时应答。
-                assert client.get("/wx/unknown").status_code == 404
-            finally:
-                release.set()
-            assert first.result().status_code == second.result().status_code == 200
-        assert client.get("/api/health").status_code == 200
-        assert starts == ["BEGIN IMMEDIATE"]
+            assert started.wait(2)
+            assert first.result(timeout=1).status_code == 200
+            ledger = pool.submit(client.get, "/api/accounts")
+            another = pool.submit(client.get, "/admin/ledger/check")
+            for path in ("/api/me", "/api/health", "/api/link/unknown", "/admin/audit"):
+                start = monotonic()
+                assert client.get(path).status_code == 200
+                assert monotonic() - start < 1
+            assert client.get("/wx/unknown").status_code == 404
+            assert not ledger.done() and not another.done()
+        finally:
+            release.set()
+        assert ledger.result().status_code == another.result().status_code == 200
+    assert client.get("/api/accounts").status_code == 200
+    assert checks == [clock.now().date()]
+
+
+@pytest.mark.parametrize("path", ["/dev/time-travel", "/dev/fast-forward", "/dev/seed"])
+def test_clock_routes_update_calendar_cache(client, path):
+    if path == "/dev/seed":
+        assert client.post("/dev/time-travel", json={"days": 3}).status_code == 200
+    assert client.post(path, json={"days": 2}).status_code == 200
+    # 账本查询会等待补账；整个请求只应有查询自身的读事务。
+    with transaction_starts() as starts:
+        assert client.get("/admin/ledger/check").status_code == 200
+        assert starts == ["BEGIN"]
 
 
 def test_lock_timeout_returns_503(client):
@@ -127,14 +178,16 @@ def test_calendar_retries_after_lock_timeout(client, monkeypatch):
     clock.travel(timedelta(days=1))
 
     with monkeypatch.context() as patch:
-        patch.setattr(main, "catch_up", raise_lock_timeout)
-        response = client.get("/api/health")
+        patch.setattr(calendar, "catch_up", raise_lock_timeout)
+        for path in ("/api/health", "/api/me"):
+            assert client.get(path).status_code == 200
+        response = client.get("/api/accounts")
         assert response.status_code == 503
         assert response.json() == {"detail": "服务繁忙，请稍后重试"}
     with transaction_starts() as starts:
-        assert client.get("/api/health").status_code == 200
-        assert client.get("/api/health").status_code == 200
-        assert starts == ["BEGIN IMMEDIATE"]
+        assert client.get("/api/accounts").status_code == 200
+        assert client.get("/api/accounts").status_code == 200
+        assert starts == ["BEGIN IMMEDIATE", "BEGIN", "BEGIN"]
 
 
 def raise_lock_timeout(*args, **kwargs):
@@ -155,14 +208,15 @@ def test_due_plan_resumes_after_tool_lock_timeout(client, monkeypatch):
 
 
 def test_read_routes_use_one_deferred_transaction(client):
-    paths = [
-        "/api/me", "/api/accounts", "/api/bill/txns?start=2026-10-01&end=2026-10-30",
-        "/api/wealth/products/WM02", "/api/link/unknown", "/admin/audit", "/admin/ledger/check",
-        "/admin/actions", "/admin/traces", "/admin/risk-events",
+    routes = [
+        ("GET", "/api/me"), ("GET", "/api/accounts"), ("GET", "/api/bill/txns?start=2026-10-01&end=2026-10-30"),
+        ("GET", "/api/wealth/products/WM02"), ("GET", "/api/link/unknown"), ("GET", "/admin/audit"),
+        ("POST", "/admin/audit/verify"), ("GET", "/admin/ledger/check"), ("GET", "/admin/actions"),
+        ("GET", "/admin/traces"), ("GET", "/admin/risk-events"),
     ]
-    for path in paths:
+    for method, path in routes:
         with transaction_starts() as starts:
-            assert client.get(path).status_code == 200, path
+            assert client.request(method, path).status_code == 200, path
             assert starts == ["BEGIN"], path
 
 
