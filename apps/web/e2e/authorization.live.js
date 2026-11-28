@@ -140,8 +140,13 @@ test('连续三次核身失败触发暂停，恢复后仍须新建付款并核�
 
   await say(page, transfer)
   const freshConfirm = cards(page, 'confirm-card').last()
+  const authCards = cards(page, 'auth-card')
+  const previousAuth = await authCards.count()
   await freshConfirm.getByRole('button', { name: '确认', exact: true }).click()
-  const freshAuth = cards(page, 'auth-card').last()
+  // 等新核身卡出现，确认请求的写事务已提交，再查账本，避免两个 SQLite 写事务抢锁
+  await expect(authCards).toHaveCount(previousAuth + 1)
+  const freshAuth = authCards.last()
+  await expect(freshAuth.getByRole('button', { name: '模拟人脸识别' })).toBeVisible()
   expect(await ledger(request)).toBe(recoveredBalance)
   await freshAuth.getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card')).toContainText('转账成功')

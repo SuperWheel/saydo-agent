@@ -7,17 +7,19 @@
 import re
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit, payments
+from ..auth import actions
 from ..auth.actions import PolicyEnv, base_context, propose_action
 from ..cards import action_display, clarify_card, notice_card, receipt_card
 from ..clock import now
 from ..config import get_settings
 from ..core_mock import phone_directory
 from ..core_mock.ledger import LedgerError, post
-from ..models import AABill, AAShare, Account, Card, ChatMessage, Contact, PendingAction, Transaction
+from ..models import (AABill, AAShare, Account, AuditLog, Card, ChatMessage, Contact, PendingAction,
+                      TaskPlan, Transaction, User)
 from ..security import ownership
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amount_from_user, fraud, narrow_payees, resolve_payee
@@ -183,8 +185,67 @@ def _propose_by_phone(ctx: ToolContext, hint: str, amount_fen: int | None, memo:
     return _propose_to(ctx, amount_fen=amount_fen, memo=memo, contact=contact, binding=b, phone=phone)
 
 
+def action_created_seq():
+    # 业务时钟精确到秒，同秒按创建审计的先后排序。
+    return select(AuditLog.id).where(
+        AuditLog.trace_id == PendingAction.trace_id, AuditLog.event_type == "action_created",
+        AuditLog.payload["action_id"].as_string() == PendingAction.id,
+    ).scalar_subquery()
+
+
+def pending_transfers(ctx: ToolContext, *, account_no: str | None = None, across_sessions: bool = False) -> list[PendingAction]:
+    """独立待确认转账，最新的在前。只有重说时跨会话匹配。"""
+    from ..agent.planner import ACTIVE as active_plans
+
+    stmt = select(PendingAction).where(
+        PendingAction.user_id == ctx.user_id,
+        PendingAction.tool == "transfer.create", PendingAction.status.in_(actions.ACTIVE), PendingAction.expires_at > now(),
+        func.nullif(PendingAction.args["schedule_id"].as_string(), "").is_(None),
+    )
+    if not across_sessions:
+        stmt = stmt.where(PendingAction.session_id == ctx.session.id)
+    if account_no is not None:
+        stmt = stmt.where(PendingAction.args["account_no"].as_string() == account_no)
+    elif not ctx.db.scalar(select(stmt.exists())):
+        return []  # 本会话没有待处理的卡，普通聊天无需锁住用户。
+    # PostgreSQL 的 FOR NO KEY UPDATE 让重说互斥，也兼容新会话外键持有的 KEY SHARE。
+    ctx.db.scalar(select(User.id).where(User.id == ctx.user_id).with_for_update(read=False, key_share=True))
+    rows = ctx.db.scalars(stmt.order_by(
+        PendingAction.created_at.desc(), action_created_seq().desc().nulls_last(),
+    ).with_for_update()).all()
+    if not rows:
+        return []
+    plans = ctx.db.scalars(select(TaskPlan.steps).where(TaskPlan.user_id == ctx.user_id,
+                                                        TaskPlan.status.in_(active_plans)))
+    owned = {step.get("action_id") for steps in plans for step in steps}
+    return [a for a in rows if a.id not in owned]
+
+
+def void_transfer(ctx: ToolContext, old: PendingAction, reason: str) -> None:
+    actions.cancel(ctx.db, action_id=old.id, user_id=ctx.user_id)
+    audit.record(ctx.db, ctx.trace_id, "action_voided", {"action_id": old.id, "reason": reason}, ctx.session.id)
+
+
+def modify_amount(ctx: ToolContext, old: PendingAction, amount_fen: int) -> ToolResult:
+    args = old.args
+    binding = None
+    if args.get("contact_id") is not None:
+        contact = ctx.db.get(Contact, args["contact_id"])
+        if (not contact or contact.user_id != ctx.user_id or contact.status != "active"
+                or contact.account_no != args["account_no"]):
+            return ToolResult({"status": "payee_changed"}, notice_card("收款人信息已变化，请核对后重新发起转账。", "warning"))
+    else:
+        binding = phone_directory.by_account(args["account_no"])
+        if not binding or binding.name != args.get("payee_name"):
+            return ToolResult({"status": "payee_changed"}, notice_card("收款账户校验失败，请核对后重新发起转账。", "warning"))
+        contact = _saved_contact(ctx.db, ctx.user_id, binding.account_no)
+    return _propose_to(ctx, amount_fen=amount_fen, memo=args.get("memo", ""), contact=contact, binding=binding,
+                       phone=old.display.get("fields", {}).get("phone"), void_reason="verbal_modify")
+
+
 def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contact | None = None,
-                binding: phone_directory.PhoneBinding | None = None, phone: str | None = None) -> ToolResult:
+                binding: phone_directory.PhoneBinding | None = None, phone: str | None = None,
+                void_reason: str = "resay") -> ToolResult:
     """收款人已确定：组织参数、识别诈骗话术、生成确认卡。contact 为空表示按手机号查到的新收款人。"""
     db = ctx.db
     acct = _debit_account(db, ctx.user_id)
@@ -234,7 +295,29 @@ def _propose_to(ctx: ToolContext, *, amount_fen: int, memo: str, contact: Contac
         display["warning"] = data["fraud_warning"] = fraud.warning(hits)
         data["cooling_off_s"] = (_rule("anti_fraud") or {}).get("cooling_off_s", 0)
         data["note_fraud"] = "请用一句话提醒用户这笔转账疑似诈骗、先核实对方身份，不要催用户确认。"
-    return propose_action(ctx, tool="transfer.create", args=args, display=display, data=data)
+    return _propose_transfer_action(ctx, args, display, data, void_reason)
+
+
+def _propose_transfer_action(ctx: ToolContext, args: dict, display: dict, data: dict, reason: str) -> ToolResult:
+    db = ctx.db
+    old = pending_transfers(ctx, account_no=args["account_no"], across_sessions=reason == "resay")
+    if not old:
+        return propose_action(ctx, tool="transfer.create", args=args, display=display, data=data)
+    if blocked := breaker.check_propose(ctx, "transfer.create", args, data):
+        return blocked
+    with db.begin_nested() as sp:
+        for action in old:
+            void_transfer(ctx, action, reason)
+        result = propose_action(ctx, tool="transfer.create", args=args, display=display, data=data)
+        if result.card and result.card.get("action_id") and (
+                result.card["type"] == "confirm" or result.data["status"] == "payment_agreement_required"):
+            result.card.update(void_action_ids=[a.id for a in old], void_reason="转账已重新出卡，请核对新的确认卡")
+            return result
+        sp.rollback()
+
+    audit.record(db, ctx.trace_id, "action_modify_failed", {"action_ids": [a.id for a in old],
+                 "reason": result.data.get("reason") or result.data["status"]}, ctx.session.id)
+    return result
 
 
 def _fraud_hits(ctx: ToolContext, *, amount_fen: int, payee_known: bool) -> list[str]:

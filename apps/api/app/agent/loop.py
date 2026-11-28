@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit, knowledge
+from ..auth.actions import ACTIVE as ACTIVE_ACTIONS
 from ..cards import auth_reply, notice_card
 from ..clock import now
 from ..nlu.when import parse_date
@@ -37,7 +38,7 @@ from ..tools.automation import edit_order, pick_option
 from ..tools import contact, payment, register_pot_tools
 from ..tools.automation import pot_detail, pot_lock_propose, pot_slots
 from ..tools.wealth import accepts_recommendation, budget_followup, budget_from_card, buy_from_card, recommend, submit_quiz
-from . import confidentiality, planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
+from . import confidentiality, pending_transfer, planner  # 跨场景（WS7）：多步请求、计划控制语、定时转账
 from .grounding import check, collect_facts
 from .llm import LLMError, LLMReply, get_llm
 from .prompts import NO_BYPASS, help_text, system_prompt
@@ -123,6 +124,8 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         text_out, source = _edit_quoted_text(ctx, guard.text, *edit)
     elif not public_query and requests_credit_line_change(guard.text):
         text_out, source = "信用卡授信额度调整须由发卡行审批。请通过发卡行官方 App 或客服申请。本助手可查询现有额度、设置单笔或单日交易限额。", "rule"
+    elif recovery := pending_transfer.handle(ctx, guard.text):
+        text_out, source, on_workflow = _apply(ctx, recovery), "rule", True
     elif accepts_recommendation(ctx, guard.text):
         text_out, source = "可点推荐卡查看产品条款。如需申购，请单独选择产品和金额。", "template"
     elif rule_intent(guard.text).intent == "unknown" and budget_followup(ctx, guard.text):
@@ -172,10 +175,17 @@ def _void_blocked_cards(ctx: ToolContext) -> None:
     trip_card = next((c for c in ctx.cards if c.get("breaker")), None)
     if trip_card is None:
         return
-    pending = ctx.db.scalars(select(PendingAction).where(PendingAction.user_id == ctx.user_id,
-                                                        PendingAction.status == "pending")).all()
-    ids = [a.id for a in pending if breaker.check(ctx.db, user_id=a.user_id, tool=a.tool, session_id=a.session_id,
-                                                   args=a.args) is not None]
+    # 本会话刚被重说替换的旧卡也同步展示熔断提示；动作本身保留原作废原因。
+    resaid = select(AuditLog.payload["action_id"].as_string()).where(
+        AuditLog.session_id == ctx.session.id, AuditLog.event_type == "action_voided",
+        AuditLog.payload["reason"].as_string() == "resay",
+    )
+    cards = ctx.db.scalars(select(PendingAction).where(
+        PendingAction.user_id == ctx.user_id, PendingAction.expires_at > now(),
+        PendingAction.status.in_(ACTIVE_ACTIONS) | ((PendingAction.status == "cancelled") & PendingAction.id.in_(resaid)),
+    ))
+    ids = [a.id for a in cards if breaker.check(
+        ctx.db, user_id=a.user_id, tool=a.tool, session_id=a.session_id, args=a.args) is not None]
     if ids:
         trip_card["void_action_ids"] = ids
         trip_card["void_reason"] = "安全保护已开启，这张确认卡作废，没有发生资金变动"

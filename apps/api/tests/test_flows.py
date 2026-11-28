@@ -66,8 +66,8 @@ def test_wrong_digest_rejected(client):
 
 
 def test_cumulative_escalates_to_red_with_auth(client):
-    sid = say(client, "给我妈转500")["session_id"]
-    first = say(client, "给我妈转500", sid)  # 注：上一张卡未确认也占额度
+    sid = say(client, "给老婆转500")["session_id"]
+    first = say(client, "给我妈转500", sid)  # 不同收款人的待确认卡各自占额度
     assert first["cards"][0]["level"] == "YELLOW"
     r = say(client, "再给我妹转800", sid)
     card = r["cards"][0]

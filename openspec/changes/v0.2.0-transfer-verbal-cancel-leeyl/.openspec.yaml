@@ -1,0 +1,10 @@
+pm:
+  title: 【缺陷】场景1 智能转账：口头改金额和取消不生效，改口重说会升红且两张确认卡同时有效
+  version: 0.2.0
+  creator: leeyl
+  creator_name: Leeyl
+  requirement: REQ-0002
+  prd: docs/prd/2026-11-28-v0.2.0-REQ-0002.md
+  previous_names: []
+schema: pmspec
+created: 2026-11-28

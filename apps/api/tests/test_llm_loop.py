@@ -140,11 +140,13 @@ def test_repeated_proposals_keep_tool_results_in_history(llm_client, fake):
         assert call["tool_calls"][0]["id"] == result["tool_call_id"]
         data = json.loads(result["content"])
         assert data["status"] == "pending_confirmation" and data["amount_yuan"] == "400.00"
-    assert [r["cards"][0]["level"] for r in (first, second, third)] == ["YELLOW", "YELLOW", "RED"]
+    assert [r["cards"][0]["level"] for r in (first, second, third)] == ["YELLOW", "YELLOW", "YELLOW"]
+    for old, new in ((first, second), (second, third)):
+        assert new["cards"][0]["void_action_ids"] == [old["cards"][0]["action_id"]]
     assert all(r["reply"]["source"] == "template" for r in (first, second, third))
     events = llm_client.get(f"/admin/audit?trace_id={third['trace_id']}").json()
     policy = next(e["payload"] for e in events if e["event"] == "policy_decision")
-    assert {"split_evasion", "cumulative_outflow"} <= set(policy["rule_hits"])
+    assert {"split_evasion", "cumulative_outflow"}.isdisjoint(policy["rule_hits"])
     assert llm_client.get("/api/accounts").json()[0]["balance"] == "28,650.32"  # 仅预占，未执行
 
 
