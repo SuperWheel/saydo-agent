@@ -163,9 +163,10 @@ async function send(text, selection) {
            ms: r.reply.elapsed_ms, cards: r.cards, trace: r.trace_id })
   } catch (e) {
     if (!entered.value) { // 核身过期 / 演示数据重置，已回到人脸页：撤回这句，验证后原话还在输入框里
+      handoffDraft.value = wasHandoffDraft
       if (t) {
         if (!mayContainCredential) messages.value.pop()
-        input.value = t
+        if (!mayContainCredential) input.value = t
       }
       return
     }
