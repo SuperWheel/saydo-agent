@@ -1,6 +1,6 @@
 # REQ-0014 欢迎卡 design.md
 
-状态：已确认（2026-11-28，设计稿 Version 17），进入实现。
+状态：已上线（2026-11-28 设计稿 Version 17 确认；main `a115350` 当天部署，需求负责人线上实测通过）。
 
 - 需求：REQ-0014（0.2.0，P1）。PRD：https://lcnk1jsaxw70.feishu.cn/docx/Yk9AdYZ77oyHX8xI3Zkczl31nJf
 - 设计稿：https://claude.ai/artifact/3QBRqHMp81kKaGjvceYvhB（画板「聊天页 · 欢迎卡」）
