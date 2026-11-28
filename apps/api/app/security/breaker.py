@@ -122,6 +122,19 @@ def _blocks(trip: BreakerTrip, spec: ToolSpec) -> bool:
     return any(sel == "*" or sel == spec.name or (sel == "@moves_money" and spec.moves_money) for sel in trip.tools)
 
 
+def expired_trip_for(db: Session, action: PendingAction) -> BreakerTrip | None:
+    """自动解除保护后，保护生效前的待办仍须重新发起。"""
+    spec = REGISTRY[action.tool]
+    if spec.is_stop_loss(action.args):
+        return None
+    rows = db.scalars(select(BreakerTrip).where(
+        BreakerTrip.user_id == action.user_id, BreakerTrip.released_at.is_(None),
+        BreakerTrip.created_at >= action.created_at, BreakerTrip.expires_at <= now(),
+        or_(BreakerTrip.session_id.is_(None), BreakerTrip.session_id == action.session_id),
+    ).order_by(BreakerTrip.created_at.desc()))
+    return next((trip for trip in rows if _blocks(trip, spec)), None)
+
+
 def active_trips(db: Session, user_id: int, session_id: str | None = None) -> list[BreakerTrip]:
     t = now()
     rows = db.scalars(select(BreakerTrip).where(
@@ -143,19 +156,6 @@ def check(db: Session, *, user_id: int, tool: str, session_id: str | None, args:
         if _blocks(trip, spec):
             return _trip_block(trip)
     return circuit_block(db, spec)
-
-
-def expired_trip_for(db: Session, action: PendingAction) -> BreakerTrip | None:
-    """自动解除保护后，保护生效前的待办仍须重新发起。"""
-    spec = REGISTRY[action.tool]
-    if spec.is_stop_loss(action.args):
-        return None
-    rows = db.scalars(select(BreakerTrip).where(
-        BreakerTrip.user_id == action.user_id, BreakerTrip.released_at.is_(None),
-        BreakerTrip.created_at >= action.created_at, BreakerTrip.expires_at <= now(),
-        or_(BreakerTrip.session_id.is_(None), BreakerTrip.session_id == action.session_id),
-    ).order_by(BreakerTrip.created_at.desc()))
-    return next((trip for trip in rows if _blocks(trip, spec)), None)
 
 
 def check_propose(ctx: ToolContext, tool: str, args: dict, data: dict | None = None) -> ToolResult | None:
