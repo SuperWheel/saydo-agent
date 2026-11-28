@@ -4,6 +4,9 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
 
 from .channels import wecom
@@ -57,6 +60,12 @@ def create_app() -> FastAPI:
         await wecom.shutdown()
 
     app = FastAPI(title="言行 SayDo Agent", version="0.1.0-m0", lifespan=lifespan)
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/auth/challenges/"):
+            return JSONResponse(status_code=422, content={"detail": "验证请求格式无效，请重新输入"})
+        return await request_validation_exception_handler(request, exc)
+
     @app.middleware("http")
     async def _calendar(request: Request, call_next):
         # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记

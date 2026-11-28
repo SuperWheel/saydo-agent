@@ -30,7 +30,7 @@ from .. import audit
 from ..cards import notice_card
 from ..clock import now
 from ..flags import get_flag, kill_switch_on, set_flag
-from ..models import BreakerTrip, SecurityEvent, SystemFlag
+from ..models import BreakerTrip, PendingAction, SecurityEvent, SystemFlag
 from ..tools import REGISTRY, ToolContext, ToolResult, ToolSpec
 
 CONFIG_PATH = Path(__file__).with_name("breaker.yaml")
@@ -325,11 +325,20 @@ class BreakerError(Exception):
 
 
 def release(db: Session, trip_id: str, *, operator: str, note: str) -> BreakerTrip:
-    trip = db.get(BreakerTrip, trip_id)
+    from ..auth.actions import ACTIVE, _invalidate
+
+    trip = db.get(BreakerTrip, trip_id, with_for_update=True)
     if trip is None:
         raise BreakerError(404, "熔断记录不存在")
     if not _active(trip):
         raise BreakerError(409, "该熔断已经失效，不需要解除")
+    pending = select(PendingAction).where(PendingAction.user_id == trip.user_id, PendingAction.status.in_(ACTIVE))
+    if trip.session_id:
+        pending = pending.where(PendingAction.session_id == trip.session_id)
+    for action in db.scalars(pending.with_for_update()):
+        spec = REGISTRY.get(action.tool)
+        if spec and not spec.is_stop_loss(action.args) and _blocks(trip, spec):
+            _invalidate(db, action, "安全保护已解除，请核对最新信息，重新发起本次操作")
     trip.released_at, trip.released_by, trip.release_note = now(), operator, note
     trip.watermark = db.scalar(select(func.max(SecurityEvent.id))) or 0  # 解除后重新计数
     audit.record(db, "admin", "breaker_released", {"trip_id": trip.id, "trigger": trip.trigger, "level": trip.level,
