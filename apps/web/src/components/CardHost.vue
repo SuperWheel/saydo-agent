@@ -31,6 +31,10 @@ import PaymentOverviewCard from './cards/PaymentOverviewCard.vue'
 import ContactsCard from './cards/ContactsCard.vue'
 import PotDetailCard from './cards/PotDetailCard.vue'
 import PotsCard from './cards/PotsCard.vue'
+import FoodSceneCard from './scenes/food-shop/FoodSceneCard.vue'
+import ShopSceneCard from './scenes/food-shop/ShopSceneCard.vue'
+import LifeOrderCard from './scenes/food-shop/LifeOrderCard.vue'
+import CheckoutShim from './scenes/food-shop/_pending5/CheckoutShim.vue' // 临时：合并 5 号包后删
 
 const CARDS = {
   confirm: ConfirmCard,
@@ -64,6 +68,10 @@ const CARDS = {
   contacts: ContactsCard,
   pot_detail: PotDetailCard,
   pots: PotsCard,
+  food_scene: FoodSceneCard,
+  shop_scene: ShopSceneCard,
+  life_order: LifeOrderCard,
+  scene_checkout: CheckoutShim, // 临时：合并 5 号包后删
 }
 
 defineProps({ card: { type: Object, required: true } })
