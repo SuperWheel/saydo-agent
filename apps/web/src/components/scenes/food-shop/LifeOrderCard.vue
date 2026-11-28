@@ -1,26 +1,29 @@
 <script setup>
 // 生活订单卡 life_order（设计规范 §6.6–§6.7）：按 H12 读原单，银行状态和商户状态分两行写；
-// 「取消订单」「申请退货」先读 D21 估算，提交时推公共付款卡 scene_checkout（退回原来源）。
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+// 「取消订单」「申请退货」先读 D21 估算，提交时直接调 H06 生成确认卡（不带 source_ref，后端按原单来源退回）。
+// scene_checkout 只用于要扣款的 operation，退款类带 source_ref 会被后端 422 SOURCE_FIXED 拒绝（共享约定 design.md）。
+import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { leftMs, stamp as stampTtl } from '../../../scenes/ttl'
 import { showToast } from 'vant'
 import { foodShopApi } from '../../../scenes/foodShopApi'
-import { order as fetchOrder } from '../../../sceneApi'
+import { order as fetchOrder, newRequestId, propose } from '../../../sceneApi'
 import { bankState, providerState, TRACKS } from './labels'
 import { stamp, windowLabel, yuan } from './format'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['outcome'])
+const scene = inject('scene', null)
 
 const isFood = computed(() => props.card.domain !== 'shop')
 const svc = computed(() => (isFood.value ? '外卖' : '商城'))
 const phase = ref('loading') // loading / ok / missing / error
 const o = ref(null)
-const busy = ref('') // refresh / estimate：刷新状态和售后估算共用，不并发
+const busy = ref('') // refresh / estimate / submit：刷新状态、售后估算和提交共用，不并发
 const est = ref(null) // D21 估算
 const now = ref(Date.now()) // 估算显示期间每秒更新，用来判断估算是否过期
 let estTimer
 const submitted = ref(false)
+let pending = null // 网络中断、5xx 后未决的 H06 提议 { body, id }：重试原样复用 request_id
 const lastSource = ref(null) // 估算给出的退回来源，刷新后售后结果线继续用（OrderView 没有这个字段时）
 
 async function load() {
@@ -94,18 +97,28 @@ const estLead = computed(() => {
   return o.value?.provider_state === 'shipped' ? '商品已发货，可以申请退货。' : '可以申请退货。'
 })
 
-function submit() {
+async function submit() {
   const q = est.value
   if (!q?.cancellable || submitted.value || busy.value) return
   if (!canAfterSale.value) { clearEstimate(); return } // 订单状态已变，不能再提交
   now.value = Date.now()
-  if (estExpired.value) return // 估算过期：框里换成「估算已过期」，不推付款卡
-  submitted.value = true
-  emit('outcome', { cards: [{ type: 'scene_checkout', operation: isFood.value ? 'food.cancel' : 'shop.return',
-    ref: q.quote_ref, ref_version: q.version, title: isFood.value ? '取消午餐订单' : '申请退货',
-    amount_fen: q.refund_fen, fees_fen: q.fee_fen, expires_at: q.expires_at, deadline_ms: q.deadline_ms,
-    rows: [[`${svc.value}订单号`, o.value.provider_order_ref], [isFood.value ? '手续费' : '退货运费', yuan(q.fee_fen)],
-      ['预计退回', yuan(q.refund_fen)], ['退回到', refundTo.value]].filter(([, v]) => v) }] })
+  if (estExpired.value) return // 估算过期：框里换成「估算已过期」，不生成确认卡
+  if (!pending || pending.body.ref !== q.quote_ref || pending.body.ref_version !== q.version) {
+    pending = { id: newRequestId(), body: { operation: isFood.value ? 'food.cancel' : 'shop.return',
+      ref: q.quote_ref, ref_version: q.version, session_id: scene?.sessionId?.() ?? null } }
+  }
+  busy.value = 'submit'
+  try {
+    const out = await propose({ ...pending.body, request_id: pending.id })
+    pending = null
+    submitted.value = true
+    emit('outcome', { cards: [{ type: 'confirm', ...out.card }], trace: out.trace_id })
+  } catch (e) {
+    if (e.status && e.status < 500) pending = null
+    showToast(e.status && e.status < 500 ? e.message : '网络中断，没有确认是否已生成，请重试')
+  } finally {
+    busy.value = ''
+  }
 }
 </script>
 
@@ -158,7 +171,7 @@ function submit() {
           <div class="row"><span class="k">退回到</span><span class="v">{{ refundTo }}</span></div>
         </div>
         <div v-if="submitted" class="note plain" role="status" data-testid="estimate-submitted">
-          <span>已生成{{ isFood ? '取消' : '退货' }}付款卡，请在下方确认。</span></div>
+          <span>已生成{{ isFood ? '取消' : '退货' }}确认卡，请在下方确认。</span></div>
         <div class="btns">
           <template v-if="submitted">
             <van-button size="small" class="b38" :loading="busy === 'refresh'" :disabled="!!busy" @click="load">刷新状态</van-button>
@@ -170,7 +183,7 @@ function submit() {
           </template>
           <template v-else>
             <van-button size="small" class="b38" @click="clearEstimate">{{ isFood ? '不取消' : '不退货' }}</van-button>
-            <van-button size="small" type="danger" class="b38" :disabled="!!busy" @click="submit">{{ isFood ? '提交取消' : '提交退货申请' }}</van-button>
+            <van-button size="small" type="danger" class="b38" :loading="busy === 'submit'" :disabled="!!busy" @click="submit">{{ isFood ? '提交取消' : '提交退货申请' }}</van-button>
           </template>
         </div>
       </template>

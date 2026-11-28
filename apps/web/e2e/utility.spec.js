@@ -2,8 +2,9 @@
 // 字段、状态码、错误码和户号文字按真实后端（apps/api/app/scenes/utility*.py、chat.py）写：对话回的是带 scene=utility 的 clarify 卡，
 // 金额取 PRD 示例（水费 ¥42、电费 ¥85 → v2 ¥92、M06 余额 ¥16、阈值 ¥20、面额 ¥30/¥50、预计 ¥66）。
 // 入口卡不带账期，卡片按本机当前月的上一个月查（P），和真实对话一致。连真实后端的主路径见 req07-live.spec.js。
-// 集成分支上公共付款卡 scene_checkout 由 _pending5 的临时垫片显示（data-testid=scene-checkout-card），这里只数张数；
-// 卡片内容从开发模式下 App 的 messages 里直接读出来断言（不改共享文件）。
+// 公共付款卡 scene_checkout 由 5 号包的 CheckoutCard 显示（data-testid=checkout-card），核对标题和金额；
+// 推出的卡片字段从开发模式下 App 的 messages 里直接读出来断言（不改共享文件）。
+// 水电卡自己不调 H06；付款卡挂上后会读 H05 付款来源（这里 mock 成一张借记卡）。查原单、已办记录打开订单弹层（H11 mock 空列表）。
 import { expect, say, test } from './helpers'
 import { addMonth, defaultPeriod } from '../src/scenes/utilityFormat.js'
 
@@ -37,6 +38,8 @@ const MONTHLY = { rule_id: 'r1', scope_refs: ['HH-W', 'HH-E'], trigger: { type: 
   next_due_at: '2026-12-05T09:00:00+08:00', version: 1 }
 const LOW = { rule_id: 'r2', scope_refs: ['M06'], trigger: { type: 'low_balance', threshold_fen: 2000, scan_time: '08:00' },
   state: 'active', next_due_at: '2026-11-29T08:00:00+08:00', version: 1 }
+const FUNDING = { default_ref: 'debit', sources: [{ source_ref: 'debit', type: 'debit', masked_label: '本人借记卡 · 6411',
+  available_fen: 1000000, eligible: true, reason: '' }] }
 const quote = (denom, extra = {}) => ({
   quote_ref: `q-${denom}`, version: 1, provider_ref: 'electric', item_ref: 'M06', quantity: 1,
   base_fen: denom, fees_fen: 0, total_fen: denom, expires_at: isoIn(10), terms: '固定面额充值，以机构确认到账后的表计读数为准',
@@ -45,11 +48,17 @@ const quote = (denom, extra = {}) => ({
 })
 
 // 装上 mock：handle(call, calls) 返回（或异步返回）[status, body] 覆盖默认；每条记录带响应 res。
-// 返回请求记录、对 H05/H06 的请求记录（应为空）和卡片
+// 返回请求记录、对 H06 的请求记录（应为空）和卡片
 async function setup(page, handle = () => undefined) {
   const calls = []
   const forbidden = []
-  page.on('request', (r) => { if (/\/api\/scene\/(proposals|funding-sources)/.test(r.url())) forbidden.push(r.url()) })
+  page.on('request', (r) => { if (/\/api\/scene\/proposals/.test(r.url())) forbidden.push(r.url()) })
+  await page.route(/\/api\/scene\/funding-sources\?/, (route) => json(route, FUNDING))
+  const h11 = []
+  await page.route(/\/api\/scene\/orders(\?.*)?$/, (route) => {
+    h11.push(route.request().url())
+    return json(route, { items: [], next_cursor: null })
+  })
   await page.route('**/api/chat', (route) => json(route, {
     session_id: 's1', trace_id: 't1', reply: { text: '选择已绑定的后付户或预付电表。', source: 'template' },
     cards: [{ type: 'clarify', question: '选择已绑定的后付户或预付电表。', scene: 'utility', scene_data: { items: ACCOUNTS },
@@ -78,7 +87,7 @@ async function setup(page, handle = () => undefined) {
   await say(page, '帮我处理家里的水电')
   const card = page.getByTestId('utility-card').last()
   await expect(card).toBeVisible()
-  return { calls, forbidden, card }
+  return { calls, forbidden, card, h11 }
 }
 
 const row = (card, ref) => card.locator(`[data-testid="bill-row"][data-ref="${ref}"]`)
@@ -86,10 +95,25 @@ const toast = (page, text) => page.locator('.van-toast').filter({ hasText: text 
 // 推进聊天的 scene_checkout 卡片对象（开发模式下读 App 的 messages）
 const pushedCards = (page) => page.evaluate(() => {
   const ms = document.querySelector('#app').__vue_app__._instance.setupState.messages
-  // 垫片会在卡片对象上记 shim_request_id / shim_done，不属于推出的卡片内容
+  // CheckoutCard 挂上后会在卡片对象上记 _checkout（进度）和 deadline_ms（按 expires_at 换算的本机到期时刻），不属于推出的卡片内容
   return JSON.parse(JSON.stringify(ms.flatMap((m) => m.cards || []).filter((c) => c.type === 'scene_checkout')
-    .map(({ shim_request_id, shim_done, ...c }) => c)))
+    .map(({ _checkout, deadline_ms, ...c }) => c)))
 })
+// 付款卡（CheckoutCard）显示的标题和金额
+async function expectCheckout(page, i, title, money) {
+  const c = page.getByTestId('checkout-card').nth(i)
+  await expect(c.locator('.card-title')).toContainText(title)
+  await expect(c.locator('.money')).toHaveText(money)
+}
+// 「查原单」「已办记录」：打开订单弹层，H11 按 domain=utility 查；看完关掉
+async function expectOrders(page, h11) {
+  const sheet = page.getByTestId('order-sheet')
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByTestId('order-list')).toBeVisible()
+  await expect.poll(() => h11.at(-1)).toContain('domain=utility')
+  await page.locator('.van-overlay').filter({ visible: true }).click({ position: { x: 20, y: 20 } })
+  await expect(sheet).toBeHidden()
+}
 const payCard = (ref, version, fen, label, name) => ({
   type: 'scene_checkout', operation: 'utility.pay', ref, ref_version: version, title: `缴纳${name}`,
   amount_fen: fen, expires_at: DUE, rows: [['户号', label], ['账期', P], ['账单版本', `v${version}`]],
@@ -97,7 +121,7 @@ const payCard = (ref, version, fen, label, name) => ({
 
 test.describe('家庭水电卡', () => {
   test('a 两笔账单、电表、规则摘要；只勾 E11 缴费 → 推出付款卡，E11 待确认、W11 仍可勾；重查后以 D07 为准（A10）', async ({ page }) => {
-    const { forbidden, card } = await setup(page)
+    const { forbidden, card, h11 } = await setup(page)
     await expect(card.locator('.card-title')).toContainText('家庭水电')
     await expect(card.locator('.card-title')).toContainText('公共支付')
     await expect(card).toContainText(`本期账单 · ${P}`)
@@ -133,7 +157,8 @@ test.describe('家庭水电卡', () => {
     await expect(pay).toHaveText('缴所选 1 笔')
     await pay.click()
 
-    await expect(page.getByTestId('scene-checkout-card')).toHaveCount(1)
+    await expect(page.getByTestId('checkout-card')).toHaveCount(1)
+    await expectCheckout(page, 0, '缴纳家庭电费', '¥85.00')
     expect(await pushedCards(page)).toEqual([payCard('b-e11', 1, 8500, '家庭电费 · 尾号11', '家庭电费')])
     await expect(row(card, 'b-e11')).toContainText('待确认')
     await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true')
@@ -151,7 +176,7 @@ test.describe('家庭水电卡', () => {
     await expect(row(card, 'b-e11').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'false')
 
     await card.getByRole('button', { name: '已办记录 ›' }).click()
-    await expect(toast(page, '原单查询暂不可用')).toBeVisible()
+    await expectOrders(page, h11)
     expect(forbidden).toEqual([])
   })
 
@@ -161,7 +186,9 @@ test.describe('家庭水电卡', () => {
     await row(card, 'b-e11').click()
     await expect(card).toContainText('已选 2 笔，合计 ¥127.00')
     await card.getByRole('button', { name: '缴所选 2 笔' }).click()
-    await expect(page.getByTestId('scene-checkout-card')).toHaveCount(2)
+    await expect(page.getByTestId('checkout-card')).toHaveCount(2)
+    await expectCheckout(page, 0, '缴纳家庭水费', '¥42.00')
+    await expectCheckout(page, 1, '缴纳家庭电费', '¥85.00')
     expect(await pushedCards(page)).toEqual([
       payCard('b-w11', 1, 4200, '家庭水费 · 尾号11', '家庭水费'),
       payCard('b-e11', 1, 8500, '家庭电费 · 尾号11', '家庭电费'),
@@ -172,7 +199,7 @@ test.describe('家庭水电卡', () => {
   })
 
   test('b 已销账、代扣受理中不可勾；切到下一期未出账（A10、A11）', async ({ page }) => {
-    const { forbidden, card, calls } = await setup(page, ({ path, period }) => {
+    const { forbidden, card, calls, h11 } = await setup(page, ({ path, period }) => {
       if (period !== P) return undefined
       if (path === '/accounts/HH-W/bills') return [200, { bills: [bill('b-w11', 1, 4200, { status: 'settled' })] }]
       if (path === '/accounts/HH-E/bills') return [200, { bills: [bill('b-e11', 1, 8500, { auto_debit_state: 'accepted' })] }]
@@ -187,7 +214,7 @@ test.describe('家庭水电卡', () => {
     await row(card, 'b-e11').click()
     await expect(card.getByTestId('bill-pay')).toBeDisabled()
     await row(card, 'b-e11').getByRole('button', { name: '查原单' }).click()
-    await expect(toast(page, '原单查询暂不可用')).toBeVisible()
+    await expectOrders(page, h11)
 
     await card.getByRole('button', { name: '下一期' }).click()
     await expect(card).toContainText(`本期账单 · ${P1}`)
@@ -211,7 +238,7 @@ test.describe('家庭水电卡', () => {
     })
     await row(card, 'b-e11').click()
     await card.getByTestId('bill-pay').click()
-    await expect(page.getByTestId('scene-checkout-card')).toHaveCount(1)
+    await expect(page.getByTestId('checkout-card')).toHaveCount(1)
     await expect(row(card, 'b-e11')).toContainText('待确认')
 
     await card.getByRole('button', { name: '下一期' }).click()
@@ -228,7 +255,8 @@ test.describe('家庭水电卡', () => {
     await row(card, 'b-e11').click()
     await expect(card).toContainText('已选 1 笔，合计 ¥92.00')
     await card.getByTestId('bill-pay').click()
-    await expect(page.getByTestId('scene-checkout-card')).toHaveCount(2)
+    await expect(page.getByTestId('checkout-card')).toHaveCount(2)
+    await expectCheckout(page, 1, '缴纳家庭电费', '¥92.00')
     expect((await pushedCards(page))[1]).toEqual(payCard('b-e11', 2, 9200, '家庭电费 · 尾号11', '家庭电费'))
 
     // 机构已销账：更正说明和删除线不再出现
@@ -306,7 +334,8 @@ test.describe('家庭水电卡', () => {
     await expect(go).toHaveText('去确认 ¥50.00')
     await go.click()
     await expect(sheet).toBeHidden()
-    await expect(page.getByTestId('scene-checkout-card')).toHaveCount(1)
+    await expect(page.getByTestId('checkout-card')).toHaveCount(1)
+    await expectCheckout(page, 0, '电表充值', '¥50.00')
     expect(await pushedCards(page)).toEqual([{
       type: 'scene_checkout', operation: 'utility.topup', ref: 'q-5000', ref_version: 1, title: '电表充值',
       amount_fen: 5000, fees_fen: 0, expires_at: d09.res.expires_at,
@@ -376,7 +405,7 @@ test.describe('家庭水电卡', () => {
     await sheet.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(sheet).toBeHidden()
     await expect(card.getByTestId('meter-row')).toContainText('充值 · 银行已扣 · 机构受理中')
-    await expect(page.getByTestId('scene-checkout-card')).toHaveCount(1)
+    await expect(page.getByTestId('checkout-card')).toHaveCount(1)
     expect(forbidden).toEqual([])
   })
 
@@ -407,7 +436,7 @@ test.describe('家庭水电卡', () => {
   test('e 电表受理中：机构受理中、待到账、无充值；刷新到账 → ¥66.00 已到账、实际读数（A12）', async ({ page }) => {
     // 前端预留状态：当前后端 D08 的 status 只有 active，这条只验前端分支
     let meter = { ...METER, status: 'topup_pending' }
-    const { forbidden, card } = await setup(page, ({ path }) => (path === '/meters/M06' ? [200, meter] : undefined))
+    const { forbidden, card, h11 } = await setup(page, ({ path }) => (path === '/meters/M06' ? [200, meter] : undefined))
     const m = card.getByTestId('meter-row')
     await expect(m).toContainText('¥16.00')
     await expect(m).toContainText('充值 · 银行已扣 · 机构受理中')
@@ -415,7 +444,7 @@ test.describe('家庭水电卡', () => {
     await expect(m).toContainText('余额仍是上次读数，到账后重新读表。')
     await expect(m.getByRole('button', { name: '充值', exact: true })).toHaveCount(0)
     await m.getByRole('button', { name: '查原单' }).click()
-    await expect(toast(page, '原单查询暂不可用')).toBeVisible()
+    await expectOrders(page, h11)
 
     meter = { ...METER, status: 'topup_unknown' }
     await m.getByRole('button', { name: '刷新' }).click()
@@ -590,7 +619,7 @@ test.describe('家庭水电卡', () => {
   test('g 公共支付已断开：说明 + 去设置提示；重新查询后恢复并回到入口账期（A13）', async ({ page }) => {
     let off = true
     let offBills = false
-    const { forbidden, card } = await setup(page, ({ path }) => {
+    const { forbidden, card, calls } = await setup(page, ({ path }) => {
       if (off && path === '/accounts') return [409, err('MODULE_DISCONNECTED', '需关联公共支付', { ref: 'utility', current_version: 2 })]
       if (offBills && path.endsWith('/bills')) return [409, err('MODULE_DISCONNECTED', '需关联公共支付', { ref: 'utility', current_version: 2 })]
       return undefined
@@ -600,8 +629,15 @@ test.describe('家庭水电卡', () => {
     await expect(card.getByTestId('utility-bills')).toHaveCount(0)
     await expect(card.getByTestId('utility-meters')).toHaveCount(0)
     await expect(card.getByTestId('utility-rules')).toHaveCount(0)
+    const accounts = () => calls.filter((c) => c.path === '/accounts').length
+    const before = accounts()
     await card.getByRole('button', { name: '去设置查看 MCP 连接' }).click()
-    await expect(toast(page, '请到 设置 › MCP 连接 查看公共支付')).toBeVisible()
+    const settings = page.locator('.van-popup').filter({ has: page.getByRole('tab', { name: '账号' }) })
+    await expect(settings.getByRole('tab', { name: 'MCP 连接', selected: true })).toBeVisible()
+    await page.locator('.van-overlay').filter({ visible: true }).click({ position: { x: 20, y: 20 } })
+    await expect(settings).toBeHidden()
+    await expect.poll(accounts).toBe(before + 1) // 关掉设置自动重查一次，仍断开
+    await expect(note).toBeVisible()
     await expect(card.getByRole('button', { name: '已办记录 ›' })).toBeVisible()
 
     off = false

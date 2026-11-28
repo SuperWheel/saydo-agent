@@ -1,6 +1,6 @@
 // REQ-0007 联调：不用 route mock，连 Playwright 自起的真实后端（规则模式，不调模型）。
-// 从聊天自然语言入口出发，外卖、网购、水电各走一条主路径，到看见真实候选和报价、推出付款卡为止。
-// 付款卡现在是 _pending5 的临时垫片（5 号包没合进来），这里不点「生成确认卡」。
+// 从聊天自然语言入口出发，外卖、网购、水电各走一条主路径：真实候选和报价 → 付款卡（CheckoutCard，H05 读付款来源）
+// → 点「生成确认卡」（H06）→ 看到确认卡为止，不往下确认和核身。
 //
 // 时钟：playwright.config 给后端设了 DEMO_DATE=2026-10-30（日期挪到这天，时分秒照真实时间走），浏览器用真实日期。
 // 报价和资料许可带剩余秒数 expires_in_s，前端按它倒计时，所以外卖、网购不对齐浏览器时钟也能走到付款卡。
@@ -33,8 +33,20 @@ function lunchDeadline() {
   return deadline
 }
 
+// 付款卡：等 H05 读到付款来源并默认选中借记卡 → 生成确认卡（H06）→ 新确认卡出现，付款卡显示已按所选来源生成
+async function generateConfirm(page, checkout, amount) {
+  const before = await cards(page, 'confirm-card').count()
+  await expect(checkout.getByRole('radio', { checked: true })).toHaveCount(1)
+  await checkout.getByRole('button', { name: '生成确认卡' }).click()
+  await expect(checkout).toContainText(/已按 .+ 生成确认卡/)
+  const confirm = cards(page, 'confirm-card')
+  await expect(confirm).toHaveCount(before + 1)
+  if (amount) await expect(confirm.last()).toContainText(amount)
+  await expect(confirm.last().getByRole('button', { name: '确认', exact: true })).toBeVisible()
+}
+
 test.describe('REQ-0007 联调（真实后端）', () => {
-  test('外卖：一句话出午餐候选 → 选鸡肉饭 → 分享地址 → 本单报价 → 推出付款卡', async ({ page }) => {
+  test('外卖：一句话出午餐候选 → 选鸡肉饭 → 分享地址 → 本单报价 → 推出付款卡 → 生成确认卡', async ({ page }) => {
     const deadline = lunchDeadline()
     await open(page)
     await say(page, `帮我点午餐外卖，预算40元，最晚${hhmm(deadline)}送达`)
@@ -70,12 +82,13 @@ test.describe('REQ-0007 联调（真实后端）', () => {
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥36 的付款卡')
-    const checkout = cards(page, 'scene-checkout-card').last()
+    const checkout = cards(page, 'checkout-card').last()
     await expect(checkout).toContainText('外卖下单')
     await expect(checkout).toContainText('¥36')
+    await generateConfirm(page, checkout, '36.00')
   })
 
-  test('网购：一句话出步行鞋候选 → 选 41 码 → 分享地址 → 本单报价 → 推出付款卡', async ({ page }) => {
+  test('网购：一句话出步行鞋候选 → 选 41 码 → 分享地址 → 本单报价 → 推出付款卡 → 生成确认卡', async ({ page }) => {
     await open(page)
     await say(page, '帮我网购一双350元以内、适合平时走路的步行鞋')
 
@@ -110,12 +123,13 @@ test.describe('REQ-0007 联调（真实后端）', () => {
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥269 的付款卡')
-    const checkout = cards(page, 'scene-checkout-card').last()
+    const checkout = cards(page, 'checkout-card').last()
     await expect(checkout).toContainText('网购下单')
     await expect(checkout).toContainText('¥269')
+    await generateConfirm(page, checkout, '269.00')
   })
 
-  test('水电：一句话出家庭水电卡 → 真实账单、电表和规则 → 缴一笔推付款卡 → 电表 ¥30 报价推付款卡', async ({ page }) => {
+  test('水电：一句话出家庭水电卡 → 真实账单、电表和规则 → 缴一笔推付款卡 → 电表 ¥30 报价推付款卡，两张都生成确认卡', async ({ page }) => {
     await open(page, { alignClock: true })
     await say(page, '帮我处理家里的水电')
 
@@ -143,7 +157,9 @@ test.describe('REQ-0007 联调（真实后端）', () => {
     await expect(card).toContainText('已选 1 笔')
     await card.getByTestId('bill-pay').click()
     await expect(rows.nth(1)).toContainText('待确认')
-    await expect(cards(page, 'scene-checkout-card').last()).toContainText('缴纳家庭电费')
+    const payCard = cards(page, 'checkout-card').last()
+    await expect(payCard).toContainText('缴纳家庭电费')
+    await generateConfirm(page, payCard)
 
     const meter = card.getByTestId('meter-row')
     await expect(meter).toContainText('电表 · 表号 M06')
@@ -158,8 +174,9 @@ test.describe('REQ-0007 联调（真实后端）', () => {
     await expect(q).toContainText('储值上限¥200.00')
     await sheet.getByTestId('topup-confirm').click()
     await expect(sheet).toBeHidden()
-    const checkout = cards(page, 'scene-checkout-card').last()
+    const checkout = cards(page, 'checkout-card').last()
     await expect(checkout).toContainText('电表充值')
     await expect(checkout).toContainText('¥30')
+    await generateConfirm(page, checkout, '30.00')
   })
 })

@@ -241,7 +241,7 @@ test.describe('午休点外卖', () => {
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥36 的付款卡，请在下方确认并核身。')
     await expect(card.getByTestId('food-badge')).toHaveText('已选鸡肉饭')
-    const checkout = cards(page, 'scene-checkout-card')
+    const checkout = cards(page, 'checkout-card')
     await expect(checkout).toContainText('外卖下单')
     await expect(checkout).toContainText('¥36')
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0) // 场景卡自己不生成提议
@@ -249,7 +249,7 @@ test.describe('午休点外卖', () => {
     await expect(cards(page, 'confirm-card')).toContainText('¥36.00')
     const p = calls('POST', '/api/scene/proposals')
     expect(p).toHaveLength(1)
-    expect(p[0]).toMatchObject({ operation: 'food.buy', ref: 'q-food-1', ref_version: 1, session_id: null, grant_ref: 'grant-f1', source_ref: 'debit' })
+    expect(p[0]).toMatchObject({ operation: 'food.buy', ref: 'q-food-1', ref_version: 1, session_id: 's-food-shop', grant_ref: 'grant-f1', source_ref: 'debit' })
     expect(p[0].request_id).toBeTruthy()
   })
 
@@ -270,7 +270,7 @@ test.describe('午休点外卖', () => {
     await expect(card.getByTestId('food-badge')).toHaveText('可选 1 份')
     expect(calls('POST', '/api/scene/food/options')).toHaveLength(1) // 首屏用 scene_data，售罄后重新查一次
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
-    await expect(cards(page, 'scene-checkout-card')).toHaveCount(0)
+    await expect(cards(page, 'checkout-card')).toHaveCount(0)
   })
 
   test('A05 不分享地址：记一笔拒绝，这份餐不能下单，不核价', async ({ page }) => {
@@ -382,7 +382,7 @@ test.describe('普通网购', () => {
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥269 的付款卡')
-    await cards(page, 'scene-checkout-card').nth(0).getByRole('button', { name: '生成确认卡' }).click()
+    await cards(page, 'checkout-card').nth(0).getByRole('button', { name: '生成确认卡' }).click()
     await expect(cards(page, 'confirm-card')).toHaveCount(1)
     expect(calls('POST', '/api/scene/proposals')[0]).toMatchObject({ operation: 'shop.buy', ref: 'q-shop-S303', grant_ref: 'grant-S303', source_ref: 'debit' })
 
@@ -403,7 +403,7 @@ test.describe('普通网购', () => {
 
     await card.getByRole('button', { name: '去确认' }).click()
     await expect(card.getByTestId('checkout-note')).toContainText('已生成 ¥329 的付款卡')
-    const second = cards(page, 'scene-checkout-card').nth(1)
+    const second = cards(page, 'checkout-card').nth(1)
     await expect(second).toContainText('¥329')
     await second.getByRole('button', { name: '生成确认卡' }).click()
     await expect(cards(page, 'confirm-card')).toHaveCount(2)
@@ -432,7 +432,7 @@ test.describe('普通网购', () => {
     expect(d[0]).not.toHaveProperty('subject_ref')
     expect(calls('POST', '/api/scene/shop/quotes')).toHaveLength(0)
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
-    await expect(cards(page, 'scene-checkout-card')).toHaveCount(0)
+    await expect(cards(page, 'checkout-card')).toHaveCount(0)
   })
 
   test('A09 核价时 42 码售罄：该尺码变售罄、黄色说明，零提议', async ({ page }) => {
@@ -481,7 +481,7 @@ async function mockProposals(page) {
 }
 
 test.describe('生活订单', () => {
-  test('外卖订单配送中：两条状态线；可取消 → 估算 → 推 food.cancel 付款卡；不可取消只有「知道了」', async ({ page }) => {
+  test('外卖订单配送中：两条状态线；可取消 → 估算 → food.cancel 直接出确认卡；不可取消只有「知道了」', async ({ page }) => {
     const calls = recorder(page)
     let cancellable = true
     await page.route('**/api/scene/orders/o-food-1', (route) => json(route, FOOD_ORDER))
@@ -507,16 +507,15 @@ test.describe('生活订单', () => {
     await expect(est).toContainText('餐厅还没开始制作，可以取消。')
     await expect(est).toContainText('¥36')
     await expect(est).toContainText('原付款账户') // original_source 是来源引用，不当作展示文字
+    expect(calls('POST', '/api/scene/proposals')).toHaveLength(0) // 估算阶段不生成提议
     await card.getByRole('button', { name: '提交取消' }).click()
-    await expect(card.getByTestId('estimate-submitted')).toContainText('已生成取消付款卡，请在下方确认。')
-    const checkout = cards(page, 'scene-checkout-card')
-    await expect(checkout).toContainText('取消午餐订单')
-    await expect(checkout).toContainText('¥36')
-    expect(calls('POST', '/api/scene/proposals')).toHaveLength(0) // 订单卡自己不生成提议
-    await checkout.getByRole('button', { name: '生成确认卡' }).click()
+    // 退款类不推付款卡（scene_checkout 只用于扣款），订单卡直接调 H06 出确认卡
+    await expect(card.getByTestId('estimate-submitted')).toContainText('已生成取消确认卡，请在下方确认。')
     await expect(cards(page, 'confirm-card')).toHaveCount(1)
+    await expect(cards(page, 'checkout-card')).toHaveCount(0)
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(1)
-    expect(calls('POST', '/api/scene/proposals')[0]).toMatchObject({ operation: 'food.cancel', ref: 'q-cancel-1', ref_version: 2 })
+    expect(calls('POST', '/api/scene/proposals')[0]).toMatchObject({ operation: 'food.cancel', ref: 'q-cancel-1', ref_version: 2,
+      session_id: 's-food-shop', request_id: expect.any(String) })
     expect(calls('POST', '/api/scene/proposals')[0]).not.toHaveProperty('source_ref') // 原路退款不选来源
     expect(calls('GET', '/api/scene/funding-sources')).toHaveLength(0)
 
@@ -531,7 +530,7 @@ test.describe('生活订单', () => {
     expect(calls('POST', '/api/scene/orders/o-food-1/cancel-quote')).toHaveLength(2)
   })
 
-  test('网购订单已发货：申请退货 → 推 shop.return；退款中和已退款分开写', async ({ page }) => {
+  test('网购订单已发货：申请退货 → shop.return 直接出确认卡；退款中和已退款分开写', async ({ page }) => {
     const calls = recorder(page)
     let view = SHOP_ORDER
     await page.route('**/api/scene/orders/o-shop-1', (route) => json(route, view))
@@ -553,13 +552,11 @@ test.describe('生活订单', () => {
     await expect(est).toContainText('退货运费')
     await expect(est.locator('.row', { hasText: '退货运费' })).toContainText('¥0')
     await expect(est.locator('.row', { hasText: '预计退回' })).toContainText('¥329')
-    await card.getByRole('button', { name: '提交退货申请' }).click()
-    const checkout = cards(page, 'scene-checkout-card')
-    await expect(checkout).toContainText('申请退货')
-    await expect(checkout).toContainText('¥329')
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
-    await checkout.getByRole('button', { name: '生成确认卡' }).click()
+    await card.getByRole('button', { name: '提交退货申请' }).click()
+    await expect(card.getByTestId('estimate-submitted')).toContainText('已生成退货确认卡，请在下方确认。')
     await expect(cards(page, 'confirm-card')).toHaveCount(1)
+    await expect(cards(page, 'checkout-card')).toHaveCount(0)
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(1)
     expect(calls('POST', '/api/scene/proposals')[0]).toMatchObject({ operation: 'shop.return', ref: 'q-return-1', ref_version: 1 })
     expect(calls('POST', '/api/scene/proposals')[0]).not.toHaveProperty('source_ref')
@@ -602,7 +599,7 @@ test.describe('生活订单', () => {
     await card.getByRole('button', { name: '重新查询' }).click()
     await expect.poll(() => calls('POST', '/api/scene/orders/o-food-1/cancel-quote').length).toBe(2)
     await expect(card.getByTestId('order-estimate')).toHaveText('估算已过期，请重新查询。')
-    await expect(cards(page, 'scene-checkout-card')).toHaveCount(0)
+    await expect(cards(page, 'checkout-card')).toHaveCount(0)
     expect(calls('POST', '/api/scene/proposals')).toHaveLength(0)
   })
 
