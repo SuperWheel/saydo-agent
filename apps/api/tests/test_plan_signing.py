@@ -10,7 +10,7 @@ from app.core_mock import shops
 from app.db import new_session
 from app.models import AuthChallenge, MerchantOrder, PendingAction, TaskPlan, Transaction
 
-from .conftest import confirm, say
+from .conftest import confirm_only, say
 from .helpers import pass_auth
 from .test_plan import card, op, plan_of, sync
 from .test_plan_funds import scan
@@ -43,7 +43,7 @@ def test_bank_signature_and_quote_cap(client, monkeypatch, due_fen, expected):
     sid, plan = draft(client, monkeypatch)
     sign = plan["sign_action"]
     assert sign["level"] == "YELLOW" and dict(sign["rows"])["单项上限"] == "¥100.00"
-    auth = confirm(client, sign).json()
+    auth = confirm_only(client, sign).json()
     assert auth["status"] == "awaiting_auth"
     with new_session() as db:
         assert db.get(TaskPlan, plan["plan_id"]).status == "draft"
@@ -75,7 +75,7 @@ def test_legacy_plan_prompts_for_real_signature(client, monkeypatch):
     assert plan_of(event)["steps"][-1]["status"] == "awaiting_signature" and paid_counts() == (0, 0)
     sign = card(event)
     assert sign["title"] == "签署购物计划" and sign["action_id"] != plan["sign_action"]["action_id"]
-    assert pass_auth(client, confirm(client, sign).json()["card"])["status"] == "succeeded"
+    assert pass_auth(client, confirm_only(client, sign).json()["card"])["status"] == "succeeded"
     assert plan_of(sync(client, sid))["status"] == "done"
     scan()
     assert paid_counts() == (1, 1)
@@ -84,7 +84,7 @@ def test_legacy_plan_prompts_for_real_signature(client, monkeypatch):
 def test_cancelled_plan_cannot_be_signed(client, monkeypatch):
     sid, plan = draft(client, monkeypatch)
     op(client, sid, plan, "cancel")
-    response = confirm(client, plan["sign_action"])
+    response = confirm_only(client, plan["sign_action"])
     if response.status_code == 200 and response.json()["status"] == "awaiting_auth":
         assert pass_auth(client, response.json()["card"])["status"] != "succeeded"
     scan(plan["due_at"])
