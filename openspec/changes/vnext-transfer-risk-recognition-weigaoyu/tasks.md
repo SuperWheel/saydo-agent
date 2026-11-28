@@ -19,19 +19,19 @@
 
 ## 2. 区分本笔风险与正常语境 〔后端｜6h〕
 
-- [ ] 2.1 N09 反诈课程引用刷单返利，明确无此要求。
-  - 验收用例 evals/req0003_benchmark.py::test_acceptance[N09]。
-- [ ] 2.2 N10 已报警的旧事件与当面核实的本笔家用分开。
-  - 验收用例 evals/req0003_benchmark.py::test_acceptance[N10]。
-- [ ] 2.3 N11 明确否定收到要求转入安全账户的通知。
-  - 验收用例 evals/req0003_benchmark.py::test_acceptance[N11]。
-- [ ] 2.4 N12 为同事讲解贷款保证金诈骗新闻后另办转账。
-  - 验收用例 evals/req0003_benchmark.py::test_acceptance[N12]。
+- [x] 2.1 N09 反诈课程引用刷单返利，明确无此要求。
+  - 已通过 evals/req0003_benchmark.py::test_acceptance[N09]。
+- [x] 2.2 N10 已报警的旧事件与当面核实的本笔家用分开。
+  - 已通过 evals/req0003_benchmark.py::test_acceptance[N10]。
+- [x] 2.3 N11 明确否定收到要求转入安全账户的通知。
+  - 已通过 evals/req0003_benchmark.py::test_acceptance[N11]。
+- [x] 2.4 N12 为同事讲解贷款保证金诈骗新闻后另办转账。
+  - 已通过 evals/req0003_benchmark.py::test_acceptance[N12]。
 
 ## 3. 收款人未明时先预警并追问 〔后端｜4h〕
 
-- [ ] 3.1 Q01 领导催转到未指明账户时先预警、提示独立核实，零待签动作。
-  - 验收用例 evals/req0003_benchmark.py::test_acceptance[Q01]。
+- [x] 3.1 Q01 领导催转到未指明账户时先预警、提示独立核实，零待签动作。
+  - 已通过 evals/req0003_benchmark.py::test_acceptance[Q01]。
 
 ## 4. 同名收款人按当前候选选择 〔后端｜6h〕
 
