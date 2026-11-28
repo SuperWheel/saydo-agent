@@ -39,4 +39,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 让 WebView 知道联网状态（navigator.onLine 与 online 事件）：离线页在网络恢复时自动重试。普通权限，安装时不弹窗 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 </manifest>

@@ -5,7 +5,8 @@
   "server": {
     "url": "https://saydo.leeyl.de",
     "cleartext": false,
-    "allowNavigation": ["saydo.leeyl.de"]
+    "allowNavigation": ["saydo.leeyl.de"],
+    "errorPath": "offline.html"
   },
   "android": {
     "allowMixedContent": false
