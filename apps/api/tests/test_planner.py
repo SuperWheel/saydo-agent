@@ -212,3 +212,150 @@ def test_grounding_blocks_fake_completion(claim):
                                 "请核对下方订单确认卡，确认后才会付款", "心愿罐已关闭", "借记卡已锁定"])
 def test_grounding_allows_process_talk(ok):
     assert not check(ok, set()).false_claim
+
+
+# ---------- 理财预算与购物、转账分流 ----------
+
+_POT_SHOES = "后天要用心愿罐的钱给我妈妈买一双鞋"
+_BIRTHDAY_SHOES = "下周五我妈过生日，帮我买双鞋送我妈，用心愿罐"
+_POT_CAKE = "明天要用心愿罐里的钱给我爸订个蛋糕"
+
+
+def _fund_wish_pot(client):
+    from .test_plan import ok
+    from .test_wealth import only
+
+    ok(client, only(say(client, "存500进心愿罐")))
+
+
+def _chat_state(session_id):
+    from app.models import ChatSession
+
+    with new_session() as db:
+        return db.get(ChatSession, session_id).state
+
+
+def _completed_recommendation(client):
+    from datetime import timedelta
+
+    from .test_wealth import only
+
+    said = "推荐理财，拟投20000元，保留0元，365天后用款"
+    response = say(client, said)
+    card = only(response)
+    assert card["type"] == "wealth_recommend" and card["items"] and not card.get("needs_budget"), (said, card)
+    assert card["budget"] == {
+        "amount_fen": 2_000_000,
+        "retain_fen": 0,
+        "need_on": (now().date() + timedelta(days=365)).isoformat(),
+    }, (said, card)
+    return response["session_id"]
+
+
+def _shopping_plan(response, said, date_phrase, category):
+    cards = response["cards"]
+    plans = [card for card in cards if card["type"] == "plan"]
+    assert len(plans) == 1 and all(card["type"] != "wealth_recommend" for card in cards), (said, cards)
+    plan = plans[0]
+    assert plan["event_date"] == str(parse_date(date_phrase, now())), (said, cards)
+    orders = [step for step in plan["steps"] if step["purchase"]]
+    assert [step["purchase"]["category"] for step in orders] == [category], (said, cards)
+    return plan, orders[0]
+
+
+def _assert_pot_shopping_plan(response, said, date_phrase, category):
+    plan, order = _shopping_plan(response, said, date_phrase, category)
+    assert plan["payment_source"] == "心愿罐", (said, response["cards"])
+    assert "从心愿罐付款" in order["title"], (said, response["cards"])
+    if said == _BIRTHDAY_SHOES:
+        assert len(plan["steps"]) == 3, (said, response["cards"])
+    return plan
+
+
+@pytest.mark.parametrize("said,date_phrase,category", [
+    pytest.param(_POT_SHOES, "后天", "shoes", id="shoes"),
+    pytest.param(_BIRTHDAY_SHOES, "下周五", "shoes", id="birthday-shoes"),
+    pytest.param(_POT_CAKE, "明天", "cake", id="cake"),
+])
+def test_wish_pot_shopping_after_wealth_recommendation(client, said, date_phrase, category):
+    from .test_wealth import set_profile
+
+    set_profile(3)
+    _fund_wish_pot(client)
+    sid = _completed_recommendation(client)
+    before = _chat_state(sid)["wealth_budget"]
+
+    response = say(client, said, sid)
+
+    _assert_pot_shopping_plan(response, said, date_phrase, category)
+    assert _chat_state(sid)["wealth_budget"] == before, (said, response["cards"])
+
+
+@pytest.mark.parametrize("said,date_phrase", [
+    pytest.param(_POT_SHOES, "后天", id="shoes"),
+    pytest.param(_BIRTHDAY_SHOES, "下周五", id="birthday-shoes"),
+])
+def test_wish_pot_shoes_in_new_session(client, said, date_phrase):
+    _fund_wish_pot(client)
+    response = say(client, said)
+    _assert_pot_shopping_plan(response, said, date_phrase, "shoes")
+
+
+def test_shoe_budget_during_wealth_amount_followup(client):
+    from datetime import timedelta
+
+    from .test_wealth import only, set_profile
+
+    set_profile(3)
+    setup = say(client, "推荐理财，须留0元，90天后用款")
+    card = only(setup)
+    assert card["type"] == "wealth_recommend" and card["needs_budget"], card
+    sid = setup["session_id"]
+    state = _chat_state(sid)
+    before = state["wealth_budget"]
+    assert before == card["budget"] == {
+        "retain_fen": 0,
+        "need_on": (now().date() + timedelta(days=90)).isoformat(),
+    }, card
+    assert state["pending_question"] == {"kind": "wealth", "op": "recommend"}, state
+
+    said = "后天要用钱给我妈买双鞋，预算 500"
+    response = say(client, said, sid)
+
+    _, order = _shopping_plan(response, said, "后天", "shoes")
+    assert order["purchase"]["budget_fen"] == 50_000, (said, response["cards"])
+    assert _chat_state(sid)["wealth_budget"] == before, (said, response["cards"])
+
+
+def test_llm_plans_wish_pot_shoes_after_wealth_recommendation(llm_client, fake):
+    from .conftest import tool
+    from .test_wealth import set_profile
+
+    set_profile(3)
+    _fund_wish_pot(llm_client)
+    fake(tool("wealth_recommend"), text("请查看理财推荐卡。"))
+    sid = _completed_recommendation(llm_client)
+    before = _chat_state(sid)["wealth_budget"]
+    model = fake(LLMError("timeout"))
+
+    response = say(llm_client, _POT_SHOES, sid)
+
+    plan = _assert_pot_shopping_plan(response, _POT_SHOES, "后天", "shoes")
+    assert plan["source"] == "rule" and "planner_fallback" in events(llm_client, response["trace_id"])
+    assert len(model.calls) == 1 and model.calls[0]["tools"] is None
+    assert _chat_state(sid)["wealth_budget"] == before, (_POT_SHOES, response["cards"])
+
+
+def test_transfer_after_wealth_recommendation(client):
+    from .test_wealth import only, set_profile
+
+    set_profile(3)
+    sid = _completed_recommendation(client)
+    before = _chat_state(sid)["wealth_budget"]
+    said = "后天要用钱，给我妈转500"
+    response = say(client, said, sid)
+
+    card = only(response)
+    assert card["type"] == "confirm" and card["title"] == "转账确认", (said, response["cards"])
+    assert card["fields"]["payee"] == "王*英" and card["amount"] == "500.00", (said, response["cards"])
+    assert _chat_state(sid)["wealth_budget"] == before, (said, response["cards"])

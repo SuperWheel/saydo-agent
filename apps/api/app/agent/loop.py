@@ -165,7 +165,7 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
         text_out, source, on_workflow = _apply(ctx, recovery), "rule", True
     elif accepts_recommendation(ctx, guard.text):
         text_out, source = "可点推荐卡查看产品条款。如需申购，请单独选择产品和金额。", "template"
-    elif rule_intent(guard.text).intent == "unknown" and budget_followup(ctx, guard.text):
+    elif rule_intent(guard.text).intent == "unknown" and budget_followup(ctx, guard.text, _other_business):
         text_out, source = _apply(ctx, recommend(ctx)), "rule"
     elif rule_intent(guard.text).intent == "pot":
         # 先接心愿罐管理与转出，避免旧自动任务列表正则抢走。
@@ -748,6 +748,16 @@ def _template_reply(cards: list[dict]) -> str:
 
 # ---------- 规则兜底路径 ----------
 
+def _other_business(text: str) -> bool:
+    """REQ-0018：心愿罐、购物送礼和跨场景动作不算理财预算补充。只读原话，不出卡、不改状态。"""
+    if "心愿罐" in text:
+        return True
+    if "用款日" in text:  # 「用款日定在下个月15号」的「定」不是下单
+        return False
+    # 逐分句看购物宾语：整句带「可以吗」时 shopping_items 不出宾语，但仍是购物话题
+    return planner.is_multi_step(text) or any(planner.shopping_items(c) for c in re.split(r"[，,。；;！!？?]", text))
+
+
 def _rule_turn(ctx: ToolContext, guard) -> tuple[str, str]:
     text = guard.text
     prefix = NO_BYPASS if _BYPASS_FLAGS & set(guard.flags) else ""
@@ -802,7 +812,7 @@ def _rule_turn(ctx: ToolContext, guard) -> tuple[str, str]:
         return prefix + _apply(ctx, kb_rule_turn(ctx, text)), "rule"
     if intent.intent == "adhoc_analysis":
         return prefix + _apply(ctx, adhoc_rule_turn(ctx, text)), "rule"
-    if (reply := wealth_rule_turn(ctx, intent, text)) is not None:  # 理财意图，以及「买多少」「赎回多少」追问的回答
+    if (reply := wealth_rule_turn(ctx, intent, text, _other_business)) is not None:  # 理财意图，以及「买多少」「赎回多少」追问的回答
         return prefix + reply, "rule"
     if (reply := sub_rule_turn(ctx, intent, text)) is not None:  # 订阅意图，以及「取消哪一个」追问的回答
         return prefix + reply, "rule"

@@ -11,6 +11,7 @@
 import math
 import re
 import secrets
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -552,17 +553,36 @@ def accepts_recommendation(ctx: ToolContext, text: str) -> bool:
                              r"[了吧。！! ]*", text.strip()))
 
 
-def budget_followup(ctx: ToolContext, text: str) -> bool:
-    """仅接本会话的理财预算追问，避免把新业务里的金额套到旧推荐。"""
+_BUDGET_CLAUSE = re.compile(r"[，。；;！!？?]|,(?!\d)")
+_USE_MONEY = re.compile(r"要用.{0,4}?[钱款]|[钱款].{0,6}?要用|用钱|用款")
+_WEALTH_WORDS = re.compile(r"理财|投资|拟投|投入|保留|须留|用款")
+
+
+def budget_followup(ctx: ToolContext, text: str, other_business: Callable[[str], bool] | None = None) -> bool:
+    """仅接本会话的理财推荐追问，或本轮明确改用款日、拟投额、保留额的话。
+
+    other_business 由编排层传入（心愿罐、购物、跨场景动作），命中就交回原分流，旧预算不动。"""
     state = ctx.session.state or {}
     if "wealth_budget" not in state:
         return False
     pending = state.get("pending_question") or {}
-    if pending and pending.get("op") != "recommend":
+    answering = pending.get("kind") == "wealth" and pending.get("op") == "recommend"
+    if pending and not answering:
         return False
-    return bool(_KEEP.search(text) or _INVEST.search(text) or "用款日" in text
-                or (_use_date(text) is not None and (pending or re.search(r"要用|用钱|用款|改到|改为|改成", text)))
-                or (pending.get("op") == "recommend" and _budget_amount(text, True) is not None))
+    if other_business is not None and other_business(text):
+        return False
+    for clause in _BUDGET_CLAUSE.split(text):
+        if (keep := _KEEP.search(clause)) and _budget_amount(keep[1], True) is not None:
+            return True
+        if (invest := _INVEST.search(clause)) and _budget_amount(invest[1]) is not None and (
+                answering or not invest.group().startswith("预算") or _WEALTH_WORDS.search(text)):
+            return True
+        if _use_date(clause) is not None and ("用款日" in clause or _USE_MONEY.search(clause)):
+            return True
+    if answering:  # 追问时的整句短答：裸金额，或在缺用款日时答日期
+        return (_budget_amount(text, True) is not None
+                or not (state.get("wealth_budget") or {}).get("need_on") and _use_date(text) is not None)
+    return False
 
 
 def _chat_budget(ctx: ToolContext, text: str) -> dict:
@@ -1536,7 +1556,7 @@ def redeem(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> di
 _ALL = re.compile(r"全部|全赎|都赎|所有|全都|清仓")
 
 
-def rule_turn(ctx: ToolContext, intent, text: str) -> str | None:
+def rule_turn(ctx: ToolContext, intent, text: str, other_business: Callable[[str], bool] | None = None) -> str | None:
     """理财意图，以及「买多少」「赎回多少」追问的回答。不是理财相关的话返回 None。"""
     db = ctx.db
     if intent.intent == "wealth":
@@ -1572,7 +1592,7 @@ def rule_turn(ctx: ToolContext, intent, text: str) -> str | None:
     if pq.get("kind") != "wealth":
         return None
     if pq["op"] == "recommend":
-        return _rule_text(ctx, recommend(ctx)) if budget_followup(ctx, text) else None
+        return _rule_text(ctx, recommend(ctx)) if budget_followup(ctx, text, other_business) else None
     code = pq["code"]
     amount = amount_text_in(db, text)
     if pq["op"] == "redeem" and _ALL.search(text):
