@@ -23,13 +23,13 @@ from ..cards import action_display, clarify_card, confirm_card, notice_card
 from ..clock import now
 from ..core_mock import shops
 from ..core_mock.ledger import LedgerError, post
-from ..models import (Account, ChatMessage, Contact, LedgerEntry, MerchantOrder, PendingAction, ScheduledTransfer, TaskPlan,
-                      Transaction, WishPot)
+from ..models import (Account, ChatMessage, ChatSession, Contact, LedgerEntry, MerchantOrder, PendingAction,
+                      ScheduledTransfer, TaskPlan, Transaction, WishPot)
 from ..money import fmt_yuan, parse_amount
 from ..nlu import amount_from_user, ordinal_index, resolve_payee, rule_intent
 from ..nlu.when import MONTH_END, next_monthly, parse_date, parse_when
 from ..policy import PolicyContext, Risk
-from ..security import breaker, mask_pii
+from ..security import breaker, mask_pii, ownership
 from . import ToolContext, ToolResult, bank_tool
 
 DOMAIN = "automation"
@@ -46,13 +46,16 @@ def _debit(db: Session, user_id: int) -> Account:
 
 
 def active_pots(db: Session, user_id: int) -> list[WishPot]:
-    return list(db.scalars(select(WishPot).where(WishPot.user_id == user_id, WishPot.status == "active")
+    return list(db.scalars(select(WishPot).join(Account).where(WishPot.user_id == user_id, Account.user_id == user_id,
+                                                           WishPot.status == "active")
                            .order_by(WishPot.created_at)))
 
 
 def _own_pot(db: Session, user_id: int, pot_id: str | None) -> WishPot | None:
-    pot = db.get(WishPot, pot_id) if pot_id else None
-    return pot if pot is not None and pot.user_id == user_id else None
+    if not pot_id:
+        return None
+    return db.scalar(select(WishPot).join(Account).where(WishPot.id == pot_id, WishPot.user_id == user_id,
+                                                        Account.user_id == user_id))
 
 
 def _pot_view(db: Session, pot: WishPot) -> dict:
@@ -86,15 +89,19 @@ def _need_amount_from_user(ctx: ToolContext, amount_text: str) -> tuple[int | No
 
 # ---------- 心愿罐（F-XS-02） ----------
 
-def pot_txns(db: Session, user_id: int, pot_id: str) -> dict:
+def pot_txns(db: Session, user_id: int, pot_id: str, *, commit_denial: bool = True) -> dict:
     """按存款分录取心愿罐实际进出，释放后的罐也可查历史。"""
     pot = _own_pot(db, user_id, pot_id)
     acct = db.get(Account, pot.account_id) if pot else None
     if pot is None or acct is None or acct.user_id != user_id:
+        ownership.record_denied(db, user_id, WishPot, pot_id)
+        if commit_denial:
+            db.commit()
         raise LookupError("心愿罐不存在")
     items = []
     entries = db.execute(select(Transaction, LedgerEntry).join(LedgerEntry, LedgerEntry.txn_id == Transaction.id)
-                         .where(LedgerEntry.account_code == f"DEP:{pot.account_id}", Transaction.status == "succeeded")
+                         .join(Account, Account.id == Transaction.account_id).where(Account.user_id == user_id,
+                                LedgerEntry.account_code == f"DEP:{pot.account_id}", Transaction.status == "succeeded")
                          .order_by(Transaction.created_at.desc(), Transaction.id.desc(), LedgerEntry.id.desc()))
     withdraw_keys = set(db.scalars(select(PendingAction.id).where(
         PendingAction.user_id == user_id, PendingAction.tool == "pot.withdraw")))
@@ -122,11 +129,12 @@ def pot_detail(ctx: ToolContext, pot_hint: str = "", *, pot_id: str | None = Non
         if not isinstance(pot_id, str):
             return ToolResult({"status": "not_found"}, notice_card("心愿罐不存在", "warning"))
         try:
-            data = pot_txns(ctx.db, ctx.user_id, pot_id)
+            data = pot_txns(ctx.db, ctx.user_id, pot_id, commit_denial=False)
         except LookupError:
             return ToolResult({"status": "not_found"}, notice_card("心愿罐不存在", "warning"))
         return ToolResult({"status": "ok", **data}, {"type": "pot_detail", **data})
-    pots = list(ctx.db.scalars(select(WishPot).where(WishPot.user_id == ctx.user_id)
+    pots = list(ctx.db.scalars(select(WishPot).join(Account).where(WishPot.user_id == ctx.user_id,
+                                                                       Account.user_id == ctx.user_id)
                                .order_by(WishPot.created_at.desc(), WishPot.id)))
     hint = pot_hint or (ctx.user_texts[0] if ctx.user_texts else "")
     hint = hint.replace("心愿罐", "").strip() if not pot_hint else hint
@@ -198,8 +206,10 @@ def pot_lock(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> 
     debit = db.get(Account, args["from_account_id"])
     if debit is None or debit.user_id != user_id:
         raise LedgerError("转出账户校验失败")
-    existing = db.scalars(select(WishPot).where(WishPot.idempotency_key == idempotency_key)).first()
+    existing = ownership.replay(db, WishPot, idempotency_key, user_id)
     pot = existing or _own_pot(db, user_id, args.get("pot_id"))
+    if pot is None and args.get("pot_id"):
+        raise ownership.OwnershipError(WishPot, args["pot_id"])
     if pot is None:
         acct = Account(user_id=user_id, kind="pot", name=f"心愿罐·{args['purpose']}", card_tail="", balance_fen=0)
         db.add(acct)
@@ -210,8 +220,8 @@ def pot_lock(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> 
         db.flush()
     elif pot.status != "active":
         raise LedgerError("心愿罐已经释放")
-    acct = db.get(Account, pot.account_id)
-    if db.scalars(select(Transaction).where(Transaction.idempotency_key == idempotency_key)).first() is None:
+    acct = ownership.require_link(db, Account, pot.account_id, user_id)
+    if ownership.replay(db, Transaction, idempotency_key, user_id) is None:
         post(db, account=debit, direction="out", amount_fen=args["amount_fen"], counterparty=acct.name,
              contra_code=f"DEP:{acct.id}", category="心愿罐", channel="system", idempotency_key=idempotency_key)
         acct.balance_fen += args["amount_fen"]
@@ -620,7 +630,7 @@ def order_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     policy_context=order_context, description="向模拟商户下单并付款。只能由工具网关凭执行令牌调用。",
 )
 def order_pay(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    existing = db.scalars(select(MerchantOrder).where(MerchantOrder.idempotency_key == idempotency_key)).first()
+    existing = ownership.replay(db, MerchantOrder, idempotency_key, user_id)
     if existing:  # 幂等：同一个动作只下一单
         return _order_result(db, existing)
     q = shops.lookup_quote(args["quote_id"])
@@ -646,7 +656,10 @@ def order_pay(db: Session, args: dict, *, idempotency_key: str, user_id: int) ->
 def _order_result(db: Session, order: MerchantOrder) -> dict:
     rows = [["订单号", order.id], ["商户", shops.SHOPS[order.shop_id].label], ["配送", order.delivery]]
     if order.pot_id:
-        rows.append(["心愿罐余额", f"¥{fmt_yuan(db.get(Account, db.get(WishPot, order.pot_id).account_id).balance_fen)}"])
+        pot = _own_pot(db, order.user_id, order.pot_id)
+        if pot is None:
+            raise ownership.OwnershipError(WishPot, order.pot_id)
+        rows.append(["心愿罐余额", f"¥{fmt_yuan(db.get(Account, pot.account_id).balance_fen)}"])
     return {"status": "succeeded", "order_id": order.id, "txn_no": order.txn_no, "amount_fen": order.amount_fen,
             "receipt_rows": rows}
 
@@ -700,7 +713,8 @@ def cancel_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     block = None
     if order is None or order.user_id != env.user_id or order.status != "paid":
         block = "订单已经取消或不存在"
-    elif args.get("refund_to_pot") and _own_pot(db, env.user_id, args["refund_to_pot"]).status != "active":
+    elif args.get("refund_to_pot") and (not (pot := _own_pot(db, env.user_id, args["refund_to_pot"]))
+                                        or pot.status != "active"):
         block = "心愿罐已经释放，请重新发起取消"
     return base_context(db, env, tool="order.cancel", block_reason=block)
 
@@ -716,6 +730,10 @@ def order_cancel(db: Session, args: dict, *, idempotency_key: str, user_id: int)
     if order.status == "paid":
         pot = _own_pot(db, user_id, args.get("refund_to_pot")) if args.get("refund_to_pot") else None
         acct = db.get(Account, pot.account_id) if pot and pot.status == "active" else db.get(Account, args["to_account_id"])
+        if args.get("refund_to_pot") and pot is None:
+            raise ownership.OwnershipError(WishPot, args["refund_to_pot"])
+        if acct is None or acct.user_id != user_id:
+            raise ownership.OwnershipError(Account, args["to_account_id"])
         shop = shops.SHOPS[order.shop_id]
         txn = post(db, account=acct, direction="in", amount_fen=order.amount_fen, counterparty=shop.name,
                    contra_code="CLEARING:UNIONPAY", merchant=shop.name, mcc=shop.mcc, category="退款",
@@ -788,9 +806,10 @@ def schedule_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     policy_context=schedule_context, description="创建定时转账授权。只能由工具网关凭执行令牌调用。",
 )
 def schedule_transfer_create(db: Session, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    st = db.scalars(select(ScheduledTransfer).where(ScheduledTransfer.idempotency_key == idempotency_key)).first()
+    st = ownership.replay(db, ScheduledTransfer, idempotency_key, user_id)
     if st is None:
-        action = db.get(PendingAction, idempotency_key)
+        ownership.require_link(db, Contact, args["contact_id"], user_id)
+        action = ownership.owned(db, PendingAction, idempotency_key, user_id)
         st = ScheduledTransfer(
             id="ST" + secrets.token_hex(5), user_id=user_id, session_id=action.session_id if action else None,
             contact_id=args["contact_id"], account_no=args["account_no"], amount_fen=args["amount_fen"],
@@ -804,13 +823,14 @@ def schedule_transfer_create(db: Session, args: dict, *, idempotency_key: str, u
 
 
 def active_schedules(db: Session, user_id: int) -> list[ScheduledTransfer]:
-    return list(db.scalars(select(ScheduledTransfer).where(ScheduledTransfer.user_id == user_id,
+    return list(db.scalars(select(ScheduledTransfer).join(Contact).where(Contact.user_id == user_id,
+                                                           ScheduledTransfer.user_id == user_id,
                                                            ScheduledTransfer.status == "active")
                            .order_by(ScheduledTransfer.created_at)))
 
 
 def _schedule_label(db: Session, st: ScheduledTransfer) -> str:
-    c = db.get(Contact, st.contact_id)
+    c = ownership.require_link(db, Contact, st.contact_id, st.user_id)
     if st.recurrence == "monthly":
         when = "每月最后一天" if st.day_of_month == MONTH_END else f"每月 {st.day_of_month} 日"
     else:
@@ -901,6 +921,7 @@ def handoff(db: Session, *, user_id: int, session_id: str, trace_id: str, reason
     坐席在运营后台解除后交还。返回给用户的提示卡。"""
     from ..models import BreakerTrip
 
+    ownership.require_link(db, ChatSession, session_id, user_id)
     trip = next((t for t in breaker.active_trips(db, user_id, session_id) if t.level == "handoff"), None)
     if trip is None:
         trip = BreakerTrip(id="B" + secrets.token_hex(8), user_id=user_id, session_id=session_id, trigger="user_handoff",
@@ -912,7 +933,7 @@ def handoff(db: Session, *, user_id: int, session_id: str, trace_id: str, reason
                      session_id)
     texts = db.scalars(select(ChatMessage.content).where(ChatMessage.session_id == session_id, ChatMessage.role == "user")
                        .order_by(ChatMessage.id.desc()).limit(5)).all()
-    pending = db.scalars(select(PendingAction).where(PendingAction.session_id == session_id,
+    pending = db.scalars(select(PendingAction).where(PendingAction.user_id == user_id, PendingAction.session_id == session_id,
                                                      PendingAction.status.in_(actions.ACTIVE))).all()
     ticket = "H" + trip.id[1:9].upper()
     audit.record(db, trace_id, "handoff_requested", {
@@ -978,9 +999,15 @@ def run_due_transfers(db: Session, user_id: int, trace_id: str) -> list[tuple[st
     for st in db.scalars(select(ScheduledTransfer).where(ScheduledTransfer.user_id == user_id,
                                                          ScheduledTransfer.status == "active",
                                                          ScheduledTransfer.next_run_at <= at)).all():
+        if st.session_id and ownership.owned(db, ChatSession, st.session_id, user_id) is None:
+            ownership.record_denied(db, user_id, ChatSession, st.session_id, trace_id=trace_id)
+            continue
+        c = ownership.owned(db, Contact, st.contact_id, user_id)
+        if c is None:
+            ownership.record_denied(db, user_id, Contact, st.contact_id, trace_id=trace_id)
+            continue
         occurrence, label = st.next_run_at, _schedule_label(db, st)
         _advance_schedule(st, at)
-        c = db.get(Contact, st.contact_id)
         debit = _debit(db, user_id)
         args = {"from_account_id": debit.id, "contact_id": c.id, "account_no": st.account_no,
                 "amount_fen": st.amount_fen, "memo": st.memo or "", "schedule_id": st.id,
@@ -1015,7 +1042,9 @@ def release_expired_pots(db: Session, user_id: int, trace_id: str) -> list[tuple
                                  rows=[["心愿罐", f"「{pot.purpose}」"], ["到期日", f"{pot.until}"]],
                                  summary=f"心愿罐「{pot.purpose}」到期，{fmt_yuan(acct.balance_fen)}元退回活期",
                                  fields={"pot_id": pot.id})
-        session_id = db.scalar(select(PendingAction.session_id).where(PendingAction.id == pot.idempotency_key))
+        session_id = db.scalar(select(ChatSession.id).join(PendingAction, PendingAction.session_id == ChatSession.id)
+                               .where(PendingAction.id == pot.idempotency_key, PendingAction.user_id == user_id,
+                                      ChatSession.user_id == user_id))
         status, card = run_authorized(db, user_id=user_id, session_id=session_id, trace_id=trace_id, tool="pot.release",
                                       args=args, display=display, authorized=Risk.YELLOW, label="心愿罐到期释放")
         note = f"心愿罐「{pot.purpose}」已到期，剩余 {fmt_yuan(args['amount_fen'])} 元已退回活期。" if status == "succeeded" \

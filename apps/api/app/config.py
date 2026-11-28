@@ -2,6 +2,7 @@
 
 import os
 from functools import lru_cache
+from typing import Literal
 from pathlib import Path
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
@@ -124,6 +125,11 @@ class Settings(BaseSettings):
     entry_face_ttl_s: int = 1800  # 进入凭证有效期（按真实时间，不受演示时间快进影响）
     app_h5_url: str = "http://127.0.0.1:5173"  # IM 里需要确认的操作，引导用户到这个地址的言行 App 办理
 
+    # ---------- 公网与账号（REQ-0011）：本机默认值保持原有行为 ----------
+    dev_routes: bool = True  # false 时不挂载 /dev 开发接口（请求返回 404）；和 DEMO_MODE 无关，模拟验证码照常回显
+    auth_mode: Literal["demo", "session"] = "demo"  # demo：固定演示用户 DEMO_USER_ID；session：手机号登录后从会话取用户
+    max_demo_users: int = 200  # 可创建的演示账号上限（不含种子用户），满额后新手机号不能注册，已有账号照常登录
+
     # 企业微信智能机器人（长连接模式，channels/wecom.py）。BotID 和 Secret 都填了才启动
     wecom_bot_id: str = ""
     wecom_bot_secret: str = ""
@@ -138,6 +144,11 @@ class Settings(BaseSettings):
     def _blank_is_preset(cls, v):
         # 设置页切换供应商时会写 EMBEDDING_MODEL= 这样的空值：空值表示用预设。查询指令要关掉时写一个空格
         return None if isinstance(v, str) and v == "" else v
+
+    @field_validator("auth_mode", mode="before")
+    @classmethod
+    def _auth_mode_lower(cls, v):
+        return v.strip().lower() if isinstance(v, str) else v
 
     @model_validator(mode="after")
     def _apply_provider(self) -> "Settings":

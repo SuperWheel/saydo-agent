@@ -4,23 +4,24 @@ import hmac
 from datetime import datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import agentic_setup, audit, clock, embedding_setup, llm_setup, payments, rerank_setup, wecom_setup
 from ..agent.loop import handle_turn
-from ..auth import actions, entry
+from ..cards import notice_card
+from ..auth import actions, entry, login, session
 from ..channels import take_handoff, wecom
 from ..config import get_settings
 from ..core_mock.ledger import is_balanced, ledger_balance
 from ..core_mock.seed import catch_up, seed
 from ..db import Base, get_db, get_engine, new_session
 from ..flags import kill_switch_on, set_flag
-from ..models import Account, AuditLog, PaymentMandate, PendingAction
+from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User
 from ..money import fmt_yuan
-from ..security import breaker, support
+from ..security import breaker, ownership, support
 from ..tools.bill import DETAIL_MAX_DAYS, txn_detail
 from ..tools import card as card_tools
 from ..tools.wealth import product_detail
@@ -34,12 +35,26 @@ def require_admin(x_admin_password: str = Header(default="")) -> None:
     if s.admin_password:
         if not hmac.compare_digest(x_admin_password.encode(), s.admin_password.encode()):
             raise HTTPException(401, "需要运营后台口令")
-    elif not s.demo_mode:
+    elif not s.demo_mode or s.auth_mode == "session":
         raise HTTPException(403, "运营后台未设口令：请在 .env 里设置 ADMIN_PASSWORD")
 
 
-def current_user_id() -> int:
-    return get_settings().demo_user_id
+_LOGIN_REQUIRED = {"X-Login-Required": "1"}  # 前端据此回到登录页
+
+
+def current_user_id(request: Request, db: Session = Depends(get_db)) -> int:
+    """当前用户。AUTH_MODE=demo（默认）固定为 DEMO_USER_ID；AUTH_MODE=session 从登录会话取用户，
+    并核对用户仍存在、会话版本和用户记录一致（退出登录后旧会话作废）。未登录抛 401。"""
+    s = get_settings()
+    if s.auth_mode != "session":
+        return s.demo_user_id
+    claims = session.read(request)
+    if claims is None:
+        raise HTTPException(401, "请先登录", headers=_LOGIN_REQUIRED)
+    user = db.get(User, claims["uid"])
+    if user is None or user.session_ver != claims.get("ver"):
+        raise HTTPException(401, "登录已失效，请重新登录", headers=_LOGIN_REQUIRED)
+    return user.id
 
 
 def require_entry(x_entry_token: str = Header(default=""), db: Session = Depends(get_db),
@@ -69,7 +84,14 @@ class ChatIn(BaseModel):
 def chat(body: ChatIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     if not body.text.strip() and not body.selection:
         raise HTTPException(400, "消息不能为空")
-    r = handle_turn(db, user_id=user_id, session_id=body.session_id, text=body.text, selection=body.selection)
+    # 别人的会话或记录按不存在处理：记拒绝审计；别人的会话改用新会话，选择里有别人的记录直接回失效提示
+    foreign_session, foreign_selection = ownership.foreign_chat_refs(db, user_id, body.session_id, body.selection)
+    session_id = None if foreign_session else body.session_id
+    if foreign_selection:
+        notice = "这条记录不存在或已失效，请重新查询后再操作。"
+        return {"session_id": session_id, "trace_id": None, "reply": {"text": notice, "source": "template",
+                "ai_generated": False, "workflow": None, "elapsed_ms": 0}, "cards": [notice_card(notice, "warning")]}
+    r = handle_turn(db, user_id=user_id, session_id=session_id, text=body.text, selection=body.selection)
     return {"session_id": r.session_id, "trace_id": r.trace_id, "reply": {"text": r.text, "source": r.source,
             "ai_generated": r.ai_generated, "workflow": r.workflow, "elapsed_ms": r.elapsed_ms}, "cards": r.cards}
 
@@ -186,6 +208,8 @@ def handoff(code: str, db: Session = Depends(get_db), user_id: int = Depends(cur
     """企业微信引导链接里的转交码 → 用户在企业微信里说的那句话，App 填进输入框（不自动发送）。"""
     text = take_handoff(db, code[:16], user_id)
     if text is None:
+        ownership.record_denied(db, user_id, ImHandoff, code[:16])  # 过期、不存在或别人的转交码都记一条拒绝
+        db.commit()
         raise HTTPException(404, "链接已过期，请在这里重新说一下要办理什么")
     return {"text": text}
 
@@ -493,12 +517,12 @@ def _demo_only():
 
 
 @dev.post("/payment-agreement/reset", dependencies=[Depends(_demo_only)])
-def reset_payment_agreement(db: Session = Depends(get_db)):
-    """演示协议流程时撤回用户1的协议和免密授权，不重建银行账本。"""
-    row = payments.consent(db, 1)
+def reset_payment_agreement(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    """演示协议流程时撤回当前用户的协议和免密授权，不重建银行账本。"""
+    row = payments.consent(db, user_id)
     row.agreement_version, row.agreement_signed_at = None, None
     row.agreement_revoked_at, row.mandate_offer_dismissed_at = clock.now(), None
-    for mandate in db.scalars(select(PaymentMandate).where(PaymentMandate.user_id == 1,
+    for mandate in db.scalars(select(PaymentMandate).where(PaymentMandate.user_id == user_id,
                                                          PaymentMandate.status == "active")):
         mandate.status, mandate.revoked_at = "revoked", clock.now()
     db.commit()
@@ -582,3 +606,68 @@ def fast_forward(body: FastForwardIn, db: Session = Depends(get_db), user_id: in
     events = planner.tick(db, user_id=user_id)
     db.commit()
     return {"now": at.isoformat(), "events": events}
+
+
+# ---------- 账号（REQ-0011） ----------
+
+
+class SmsIn(BaseModel):
+    phone: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_phone(cls, data):
+        phone = data.get("phone") if isinstance(data, dict) else None
+        if not isinstance(phone, str) or not login.PHONE.fullmatch(phone):
+            raise HTTPException(400, "手机号格式不正确")
+        return data
+
+
+class LoginIn(BaseModel):
+    phone: str
+    code: str
+
+    @field_validator("phone", "code", mode="before")
+    @classmethod
+    def login_text(cls, value):
+        # 格式错误的值也走登录失败流程，错误验证码同样计入尝试次数。
+        return value if isinstance(value, str) else ""
+
+
+def _account_view(user: User) -> dict:
+    return {"id": user.id, "display_name": user.name, "phone_tail": user.phone_tail}
+
+
+@public.post("/auth/sms")
+def account_sms(body: SmsIn, db: Session = Depends(get_db)):
+    return login.send_sms(db, body.phone)
+
+
+@public.post("/auth/login")
+def account_login(body: LoginIn, response: Response, db: Session = Depends(get_db)):
+    user, created = login.authenticate(db, body.phone, body.code)
+    session.issue(response, user.id, user.session_ver)
+    return {"user": _account_view(user), "created": created}
+
+
+@public.post("/auth/logout")
+def account_logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    claims = session.read(request)
+    if claims:
+        user = db.get(User, claims["uid"])
+        if user is not None and user.session_ver == claims.get("ver"):
+            user.session_ver += 1
+            db.commit()
+    session.clear(response)
+    return {"ok": True}
+
+
+@public.get("/me")
+def account_me(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    return {"user": _account_view(db.get(User, user_id)), "auth_mode": get_settings().auth_mode}
+
+
+@public.post("/me/reset")
+def account_reset(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    login.reset(db, user_id)
+    return {"ok": True}

@@ -15,6 +15,22 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(32))
     phone_masked: Mapped[str] = mapped_column(String(16))
     elder_mode: Mapped[bool] = mapped_column(default=False)
+    # 手机号登录（REQ-0011）：只存手机号哈希和尾号，不存完整手机号；种子用户（李明）这三项为空 / 0
+    phone_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    phone_tail: Mapped[str | None] = mapped_column(String(4))
+    session_ver: Mapped[int] = mapped_column(Integer, default=0)  # 会话版本：退出登录加一，之前签发的会话全部作废
+    entry_ver: Mapped[int] = mapped_column(Integer, default=0)  # 进入凭证批次：重置本人演示数据加一，本人的进入凭证作废
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=now)
+
+
+class SmsLogin(Base):
+    """登录验证码（模拟短信）。每个手机号一行，只存验证码哈希；时间按真实时间（epoch 秒），不受演示时间快进影响。"""
+
+    __tablename__ = "sms_logins"
+    phone_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    sent_at: Mapped[float] = mapped_column()  # 发送时刻（time.time()）
+    attempts: Mapped[int] = mapped_column(Integer, default=0)  # 输错次数，超过上限作废这条验证码
 
 
 class Account(Base):

@@ -1,16 +1,38 @@
 # Tasks
 
 ## 1. 公网安全开关 〔后端｜3h〕
-- [ ] 1.1 新增 `DEV_ROUTES` 配置，关闭时不挂载 `/dev` 路由，与 `DEMO_MODE` 解耦；pytest 覆盖关闭时 `/dev/seed`、`/dev/time-travel` 返回 404、模拟验证码仍回显
-- [ ] 1.2 公网配置下未设 `ADMIN_PASSWORD` 时后台拒绝访问，未带口令请求 `/admin` 返回 401；pytest 覆盖
-- [ ] 1.3 检查前端构建产物、接口响应与日志中不含模型密钥、公众号与企业微信凭据；新增一条扫描构建产物的测试或脚本
+- [x] 1.1 新增 `DEV_ROUTES` 配置，关闭时不挂载 `/dev` 路由，与 `DEMO_MODE` 解耦；pytest 覆盖关闭时 `/dev/seed`、`/dev/time-travel` 返回 404、模拟验证码仍回显
+  - 证据：`apps/api/app/main.py` 在 `create_app()` 内按 `DEV_ROUTES` 决定是否挂载 `/dev`；`apps/api/app/config.py` 新增 `dev_routes`（默认 true）
+  - 证据：`cd apps/api && uv run pytest -q tests/test_public_access.py` → 12 passed（含 `/dev/seed`、`/dev/time-travel`、`/dev/fast-forward` 等关闭时 404 且余额与演示时间不变、`DEMO_MODE=true` 时模拟短信验证码仍回显并能完成验证、默认开启时 `/dev/seed` 200）
+- [x] 1.2 公网配置下未设 `ADMIN_PASSWORD` 时后台拒绝访问，未带口令请求 `/admin` 返回 401；pytest 覆盖
+  - 证据：`apps/api/app/routes/__init__.py` 的 `require_admin` 在 `AUTH_MODE=session` 或 `DEMO_MODE=false` 且未设口令时返回 403；设了口令时未带或带错 `X-Admin-Password` 返回 401
+  - 证据：`uv run pytest -q tests/test_public_access.py -k admin` → 5 条通过（设口令时未带 / 带错 401、带对 200；session 与非演示模式未设口令 403；本机默认 200）
+- [x] 1.3 检查前端构建产物、接口响应与日志中不含模型密钥、公众号与企业微信凭据；新增一条扫描构建产物的测试或脚本
+  - 证据：新增 `apps/api/scripts/scan_secrets.py`，从进程环境变量取凭据值扫描文件与接口响应，只报位置和变量名，发现即非零退出
+  - 证据：`cd apps/web && npm run build` 成功后，`cd apps/api && LLM_API_KEY=<夹具值> WECOM_BOT_SECRET=<夹具值> WECHAT_MP_TOKEN=<夹具值> WECHAT_MP_AES_KEY=<夹具值> uv run python scripts/scan_secrets.py ../web/dist` → 「扫描了 19 个文件、0 个接口，未发现凭据原文」，退出码 0
+  - 证据：`tests/test_public_access.py` 用夹具凭据请求 `/api/health`、`/admin/*-config` 与一轮对话，响应中不含任何夹具值；扫描函数能在含夹具值的文件里报出变量名
+  - 服务器日志的扫描放到部署后执行（未执行：本机没有公网服务日志，见 5.3）
 
 ## 2. 账号与数据隔离 〔后端｜8h｜前置 1〕
-- [ ] 2.1 新增手机号加模拟验证码的登录接口与签名会话 cookie，`current_user_id()` 改为从会话取用户，新增 `AUTH_MODE=session|demo`；pytest 覆盖登录成功、验证码错误、未登录 401
-- [ ] 2.2 `seed()`、`catch_up()` 按 `user_id` 参数化，新手机号首次登录时生成整套种子数据；用户表存手机号哈希与尾号；pytest 比对新账号与种子数据一致
-- [ ] 2.3 所有按 ID 取记录的接口校验归属，越权拒绝并审计（与 REQ-0008 合并）；pytest 用账号 A、B 逐个接口验证越权被拒
-- [ ] 2.4 新增「重置我的演示数据」，只重建本人数据，保留会话与 IM 绑定；新增 `MAX_DEMO_USERS` 上限；pytest 覆盖重置隔离与名额已满
+- [x] 2.1 新增手机号加模拟验证码的登录接口与签名会话 cookie，`current_user_id()` 改为从会话取用户，新增 `AUTH_MODE=session|demo`；pytest 覆盖登录成功、验证码错误、未登录 401
+  - 证据：新增 `apps/api/app/auth/login.py` 与 `POST /api/auth/sms`、`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/me`、`POST /api/me/reset`，请求与响应按 design「接口约定」；验证码 6 位、5 分钟、只存哈希，30 秒内重发 429，输错 5 次作废
+  - 证据：`current_user_id` 在 `AUTH_MODE=session` 时从 `session.read` 取用户并核对 `User.session_ver`，未登录 401 带 `X-Login-Required: 1`；退出登录让 `session_ver` 加一
+  - 证据：`uv run pytest -q tests/test_account_session.py` → 24 passed（登录成功、验证码错误与过期、未登录 401、登出后旧会话失效、篡改 cookie、名额已满、并发核销）
+- [x] 2.2 `seed()`、`catch_up()` 按 `user_id` 参数化，新手机号首次登录时生成整套种子数据；用户表存手机号哈希与尾号；pytest 比对新账号与种子数据一致
+  - 证据：`apps/api/app/core_mock/seed.py` 拆出 `seed_global`、`seed_user`、`reset_user`，`catch_up` 按用户进度补日历流水；流水编号从当前最大值往后排，卡号中段随用户变化，用户 1 的种子不变
+  - 证据：`uv run pytest -q tests/test_seed_users.py` → 5 passed（新用户与用户 1 数据一致、txn_no 全库唯一、账本平衡、连续建 3 个用户、快进后各自补账）
+  - 证据：子 agent 用临时库实测 200 个用户，651,200 个流水号全部唯一，单用户建账中位 0.745 秒
+- [x] 2.3 所有按 ID 取记录的接口校验归属，越权拒绝并审计（与 REQ-0008 合并）；pytest 用账号 A、B 逐个接口验证越权被拒
+  - 证据：新增 `apps/api/app/security/ownership.py`，确认、取消、验证、卡片、心愿罐、转交码、熔断客服、计划同步、AA、免密授权、定时转账、订单、交易等按 ID 取记录处校验归属，越权返回 404 并写 `access_denied` 审计；`/api/chat` 带别人的会话改用新会话、带别人的记录回失效提示卡，同样审计
+  - 证据：`uv run pytest -q tests/test_ownership.py` → 56 passed（以用户 1 逐个请求用户 2 的记录：状态码、响应不含对方数据、审计新增、对方记录不变）
+  - 证据：`tests/test_account_session.py::test_transfer_by_a_leaves_b_unchanged_and_b_cannot_touch_a_action` 两个手机号真实登录：A 转账 500 元后 B 余额与流水不变，B 确认 A 的确认卡返回 404 并审计
+- [x] 2.4 新增「重置我的演示数据」，只重建本人数据，保留会话与 IM 绑定；新增 `MAX_DEMO_USERS` 上限；pytest 覆盖重置隔离与名额已满
+  - 证据：`POST /api/me/reset` 调用 `reset_user`，保留用户行、会话、IM 绑定与审计日志，不改全局 `entry_epoch`，本人进入凭证改用 `User.entry_ver` 作废；`MAX_DEMO_USERS` 默认 200，满额时新手机号 403 `体验名额已满`
+  - 证据：`tests/test_account_session.py::test_personal_reset_preserves_sessions_and_only_revokes_own_entry`、`test_capacity_rejects_new_phone_and_admits_existing_phone`、`tests/test_seed_users.py` 的重置用例通过
 - [ ] 2.5 `AUTH_MODE=demo` 下现有后端测试、`make smoke-llm` 规则模式与评测脚本全部通过
+  - 证据：`cd apps/api && uv run pytest -q` → 2009 passed（main 原有 1912 条加本次新增 97 条）
+  - 证据：`SAYDO_ENV_FILE=/dev/null uv run python scripts/kb_eval.py --bm25` → 命中率 100%（91/91），超范围拒答率 100%（12/12）
+  - `make smoke-llm`、`make eval-llm`（未执行：两个脚本都要求可用的模型密钥，本会话不读取 `.env`）
 
 ## 3. 登录、绑定与重置页面 〔前端｜5h｜前置 2〕
 - [ ] 3.1 新增手机号登录页（回显模拟验证码），登录后进入现有进入人脸；未登录 401 时回到登录页；页面显示「用户 + 手机尾号」
