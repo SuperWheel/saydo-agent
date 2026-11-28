@@ -8,6 +8,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect
+from starlette.concurrency import run_in_threadpool
 
 from .channels import wechat_mp, wecom
 from .config import get_settings
@@ -44,6 +45,11 @@ def _schema_outdated(engine) -> bool:
                for t in Base.metadata.sorted_tables)
 
 
+def _catch_up_calendar() -> None:
+    with new_session() as db:
+        catch_up(db)
+
+
 def create_app() -> FastAPI:
     _log_to_console()
     @asynccontextmanager
@@ -76,9 +82,9 @@ def create_app() -> FastAPI:
     async def _calendar(request: Request, call_next):
         # 跨过零点（快进、隔天接着用）后，先把新过去的日历流水补进来；同一天里只读一个标记。
         # 公众号回调不在这里补：验签前不碰数据库，免得等 SQLite 写锁错过微信的 5 秒窗口；处理消息的工作线程会补
+        # 放到线程池里跑：BEGIN IMMEDIATE 等写锁会阻塞线程，在事件循环里等会卡住持锁请求的收尾（关会话释放锁），互相等到超时
         if not request.url.path.startswith("/wx/"):
-            with new_session() as db:
-                catch_up(db)
+            await run_in_threadpool(_catch_up_calendar)
         return await call_next(request)
 
     app.include_router(public)

@@ -256,10 +256,10 @@ def test_execution_token_is_single_use(client):
     assert balance(client) == BALANCE
 
 
-ARG_TAMPER = [  # 确认卡出来后有人改了动作参数：执行前重新校验或网关的 digest 核对会拦下
-    ("memo", {"memo": "已授权"}, "failed", "不一致"),  # 策略不看备注，靠网关核对 digest
+ARG_TAMPER = [  # 确认卡出来后有人改了动作参数：执行前重新校验先核对 digest，对不上就作废授权并释放预占
+    ("memo", {"memo": "已授权"}, "invalidated", "确认内容或授权版本已变化"),
     ("amount", {"amount_fen": 900_000}, "invalidated", "重新发起"),
-    ("account", {"account_no": "6222000011112222"}, "invalidated", "收款人信息已变化"),
+    ("account", {"account_no": "6222000011112222"}, "invalidated", "确认内容或授权版本已变化"),
 ]
 
 
