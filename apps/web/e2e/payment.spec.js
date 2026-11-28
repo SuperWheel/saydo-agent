@@ -2,7 +2,7 @@
 // 测试后端默认预签协议（PAYMENT_AGREEMENT_PRESIGNED），走协议流程的用例先撤回签署。
 import { cards, chip, confirmYellow, expect, say, settled, test } from './helpers.js'
 
-async function passFaceAndSms(page, auth) {
+async function passFaceAndSms(auth) {
   await auth.getByRole('button', { name: '模拟人脸识别' }).click()
   const sms = await auth.getByText(/验证码\d{6}/).textContent()
   await auth.getByPlaceholder('输入 6 位验证码').fill(sms.match(/验证码(\d{6})/)[1])
@@ -25,8 +25,16 @@ test('14 首次付款先签《支付服务协议》→ 原交易继续 → 回�
   const confirm = cards(page, 'confirm-card')
   await expect(confirm).toContainText('🟡')
   await expect(confirm).toContainText('¥500.00')
-  await confirmYellow(page, confirm)
+  await confirm.getByRole('button', { name: '确认' }).click()
+  const auth = cards(page, 'auth-card').last()
+  await expect(auth.getByRole('button', { name: '模拟人脸识别' })).toBeVisible()
+  await expect(cards(page, 'receipt-card')).toHaveCount(0)
+  await auth.getByRole('button', { name: '改用支付密码' }).click()
+  await auth.getByLabel('支付密码', { exact: true }).fill(demoPayPassword)
+  await auth.getByRole('button', { name: '验证支付密码' }).click()
   await expect(cards(page, 'receipt-card')).toContainText('转账成功')
+  await expect(cards(page, 'receipt-card').getByTestId('receipt-authorization')).toContainText('支付密码（演示）')
+  await expect(cards(page, 'receipt-card')).not.toContainText(demoPayPassword)
 
   const invite = cards(page, 'mandate-invite')
   await expect(invite).toContainText('要开通吗')
@@ -52,15 +60,20 @@ test('14 首次付款先签《支付服务协议》→ 原交易继续 → 回�
   await expect(open).toContainText('开通免密支付确认')
   await expect(open).toContainText('🔴')
   await open.getByRole('button', { name: '确认' }).click()
-  await passFaceAndSms(page, cards(page, 'auth-card').nth(1))
+  const redAuth = cards(page, 'auth-card').last()
+  await expect(redAuth.getByRole('button', { name: '改用支付密码' })).toHaveCount(0)
+  await passFaceAndSms(redAuth)
   await expect(cards(page, 'receipt-card').nth(1)).toContainText('开通免密支付成功')
 
   await say(page, '给我妹转300')
   const nopwd = cards(page, 'confirm-card').nth(2)
   await expect(nopwd).toContainText('🟡')
   await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('免密支付 · 今日已用 0.00 / 2,000.00 元')
-  await confirmYellow(page, nopwd)
+  await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('本笔仍需确认并核身')
+  await nopwd.getByRole('button', { name: '确认' }).click()
+  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(2)).toContainText('转账成功')
+  await expect(cards(page, 'receipt-card').nth(2).getByTestId('receipt-authorization')).toContainText('人脸识别（模拟）')
 
   await say(page, '给我爱人转600')
   const over = cards(page, 'confirm-card').nth(3)

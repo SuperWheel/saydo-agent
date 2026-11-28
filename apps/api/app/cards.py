@@ -108,6 +108,7 @@ def auth_card(challenge, action, *, sms_preview: str | None, attempts_left: int,
         "sms_preview": sms_preview,
         "attempts_left": attempts_left,
         "status": challenge.status,
+        "expires_in_s": max(0, int((action.expires_at - now()).total_seconds())),
     }
 
 
@@ -122,6 +123,7 @@ def receipt_card(action, result: dict) -> dict:
         "title": d["title"],
         "rows": [*d["rows"], *result.get("receipt_rows", [])],
         "txn_no": result.get("txn_no"),
+        "action_id": action.id,
         "watermark": "模拟回执 · 非真实交易",
         "source": SOURCE_CORE,
     }

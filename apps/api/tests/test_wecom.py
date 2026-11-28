@@ -286,7 +286,7 @@ def test_other_read_only_queries_are_answered(client, text):
 def test_write_requests_are_downgraded_before_agent(client, text):
     r = turn(text)
     assert r.downgraded
-    assert re.fullmatch(rf"这项操作需要在言行 App 内确认。点开链接，这句话会自动带进言行 App，核对后点发送：{H5}/\?r=[\w-]{{8}}", r.text)
+    assert re.fullmatch(rf"这项操作需在言行银行网页确认和核身。打开网页后核对带入的请求，再点发送：{H5}/\?r=[\w-]{{8}}", r.text)
     assert text not in r.text  # 原话不进链接
     with new_session() as db:
         assert db.scalars(select(PendingAction)).all() == []

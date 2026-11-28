@@ -42,7 +42,9 @@ let seq = 1
 // 凭证过期、后端说无效（重置演示数据）都回到人脸页；聊天记录留在内存里，验证后接着聊
 const entered = ref(!!entryPass.get())
 const entryNotice = ref('')
-const fromHandoff = ref(new URLSearchParams(location.search).has('r')) // 企业微信引导链接打开的，人脸页上提示一句
+const fromHandoff = ref(new URLSearchParams(location.search).has('r'))
+const handoffDraft = ref(false)
+let takingHandoff = false
 let entryTimer
 
 function armEntryExpiry() {
@@ -65,8 +67,7 @@ async function onEntered() {
   entered.value = true
   entryNotice.value = ''
   armEntryExpiry()
-  await takeHandoff() // 企业微信引导链接：过了人脸再带入那句话
-  fromHandoff.value = false
+  await takeHandoff()
 }
 
 const waitText = computed(() => {
@@ -87,18 +88,29 @@ onMounted(async () => {
   await takeHandoff()
 })
 
-// 从企业微信的引导链接（?r=转交码）打开：把用户在企业微信里说的那句话填进输入框，核对后自己点发送
+// IM 链接只带转交码。网页核身后取回原话，用户核对后自行发送。
 async function takeHandoff() {
-  const code = new URLSearchParams(location.search).get('r')
-  if (!code) return
-  history.replaceState(null, '', location.pathname)  // 刷新页面不重复带入
+  const url = new URL(location.href)
+  const code = url.searchParams.get('r')
+  if (!code || takingHandoff) return
+  takingHandoff = true
   try {
     input.value = (await api.handoff(code)).text
-    showToast('已带入你在企业微信里的请求，核对后点发送')
+    handoffDraft.value = true
+    await nextTick()
     inputRef.value?.focus()
   } catch (e) {
+    if (e.status !== 404) {
+      if (entered.value) showToast('暂时无法带入原请求，请重新打开引导链接')
+      return
+    }
     showToast(e.message)
+  } finally {
+    takingHandoff = false
   }
+  url.searchParams.delete('r')
+  history.replaceState(history.state, '', url)
+  fromHandoff.value = false
 }
 
 async function scrollDown() {
@@ -107,19 +119,23 @@ async function scrollDown() {
 }
 
 function push(msg) {
-  messages.value.push({ id: seq++, cards: [], ...msg })
-  voidStaleCards(msg.cards || [])
+  const cards = (msg.cards || []).map((card) => card.expires_in_s == null ? card : {
+    ...card, deadline_at: Date.now() + card.expires_in_s * 1000,
+  })
+  messages.value.push({ id: seq++, ...msg, cards })
+  voidStaleCards(cards)
   scrollDown()
 }
 
-// 计划重新规划（「蛋糕不要了」）后，被移出计划那一步的确认卡在后端已作废，这里把画面上的旧卡也盖上遮罩
-// 熔断提示卡同理：被安全保护拦下的旧确认卡也盖上遮罩（void_reason 是遮罩文字）
+// 服务端作废动作后，关闭画面上的旧确认卡和验证卡。
 function voidStaleCards(cards) {
   for (const card of cards) {
     const ids = new Set(card.void_action_ids || [])
     if (!ids.size) continue
     for (const m of messages.value) {
-      for (const c of m.cards) if (c.type === 'confirm' && ids.has(c.action_id)) c.voided = card.void_reason || true
+      for (const c of m.cards) {
+        if ((c.type === 'confirm' || c.type === 'auth') && ids.has(c.action_id)) c.voided = card.void_reason || true
+      }
     }
   }
 }
@@ -128,6 +144,8 @@ async function send(text, selection) {
   const t = (text ?? input.value).trim()
   if ((!t && !selection) || sending.value) return
   if (t) push({ role: 'user', text: t })
+  const wasHandoffDraft = handoffDraft.value
+  handoffDraft.value = false
   input.value = ''
   sending.value = true
   waited.value = 0
@@ -139,7 +157,7 @@ async function send(text, selection) {
            ms: r.reply.elapsed_ms, cards: r.cards, trace: r.trace_id })
   } catch (e) {
     if (!entered.value) { // 核身过期 / 演示数据重置，已回到人脸页：撤回这句，验证后原话还在输入框里
-      if (t) { messages.value.pop(); input.value = t }
+      if (t) { messages.value.pop(); input.value = t; handoffDraft.value = wasHandoffDraft }
       return
     }
     push({ role: 'assistant', text: `出错了：${e.message}`, source: 'template' })
@@ -149,10 +167,11 @@ async function send(text, selection) {
   }
 }
 
-function onOutcome(out) {
+function onOutcome(out, sourceCard) {
+  if (out.closed_label && sourceCard) sourceCard.closed_label = out.closed_label
   // extra_cards：追加在回执后面的卡（如首次支付成功后的免密邀请）
   const cards = out.cards || [out.card, ...(out.extra_cards || [])].filter(Boolean)
-  push({ role: 'assistant', text: out.message || '', source: 'template', cards, trace: out.trace })
+  if (out.message || cards.length) push({ role: 'assistant', text: out.message || '', source: 'template', cards, trace: out.trace })
   if (['succeeded', 'cancelled', 'invalidated', 'failed', 'expired'].includes(out.status)) syncPlan()
 }
 
@@ -264,12 +283,15 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
           <i class="dot" />{{ tagText(m) }}<span v-if="m.trace" class="replay" @click="openAudit(m.trace)"> · 回放</span>
         </div>
         <CardHost v-for="(c, i) in m.cards" :key="i" :card="c"
-                  @outcome="onOutcome" @modify="onModify" @select="onSelect" @say="send" />
+                  @outcome="onOutcome($event, c)" @modify="onModify" @select="onSelect" @say="send" />
       </div>
       <div v-if="sending" class="msg assistant"><div class="bubble typing"><van-loading size="16" /> {{ waitText }}</div></div>
     </main>
 
     <footer class="bottom">
+      <div v-if="handoffDraft" class="handoff-draft" role="status" data-testid="handoff-draft">
+        已带入聊天中的请求。请核对后发送，并按银行网页提示确认和核身。
+      </div>
       <div class="quick">
         <span v-for="q in QUICK" :key="q" class="chip" @click="send(q)">{{ q }}</span>
       </div>
@@ -356,6 +378,8 @@ const tagKind = (m) => (m.workflow || m.source === 'rule' ? 'det' : m.source ===
   background: var(--surface); box-shadow: 0 -1px 0 var(--line);
   padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
 }
+.handoff-draft { margin: 0 var(--space-4) var(--space-2); padding: var(--space-2) 10px; border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-sm); line-height: 1.5; }
 .quick { display: flex; gap: 6px; overflow-x: auto; padding: 0 var(--space-4) 10px; scrollbar-width: none; }
 .quick::-webkit-scrollbar { display: none; }
 .chip {

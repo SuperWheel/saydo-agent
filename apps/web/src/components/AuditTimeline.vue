@@ -8,7 +8,7 @@ import { api } from '../api'
 
 const props = defineProps({ trace: { type: String, default: null } })
 
-const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认', RED: '🔴 需要强验证' }
+const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认和核身', RED: '🔴 需要强验证' }
 const BREAKER = { readonly: '会话只读', freeze: '暂停办理', handoff: '转人工' }
 const FACTOR = { face: '人脸', sms: '短信验证码', pay_password: '支付密码' }
 const SOURCE = { llm: 'AI 生成', rule: '规则引擎', template: '系统模板' }
@@ -56,7 +56,8 @@ const EVENTS = {
   confidentiality_blocked: ['内部提示保密', (p) => CONFIDENTIALITY[p.action] || p.action],
   breaker_blocked: ['熔断拦截', (p) => `${p.reason}${p.level in BREAKER ? ' · ' + BREAKER[p.level] : ''}`],
   action_created: ['出示确认卡', (p) => `${p.summary} · ${LEVEL[p.level]} · digest ${p.digest?.slice(0, 8)}`],
-  action_confirmed: ['用户点击确认', () => '提交的 digest 与确认卡一致'],
+  action_confirmed: ['用户点击确认', (p) =>
+    [p.source === 'bank_app' && '银行网页', '提交的 digest 与确认卡一致'].filter(Boolean).join(' · ')],
   digest_mismatch: ['确认内容与原动作不一致，已拒绝', () => ''],
   action_cancelled: ['用户取消', () => '已释放预占额度'],
   action_expired: ['确认卡过期', () => '已释放预占额度'],
@@ -118,11 +119,9 @@ function bad(e) {
 }
 
 function emptyHint(key) {
-  const level = rows.value.find((e) => e.event === 'action_created')?.payload.level
   const hasAction = rows.value.some((e) => e.event === 'policy_decision' || e.event === 'breaker_blocked')
   if (rows.value.some((e) => e.event.startsWith('entry_face'))) return key === 'input' ? '进入 App 前核身，没有对话' : '不涉及'
   if (key === 'policy' && !hasAction) return '本轮没有资金或账户变更'
-  if (key === 'auth' && level === 'YELLOW') return '尚无本笔核身记录'
   return '未发生'
 }
 
