@@ -46,7 +46,7 @@
   - 证据：按 `apps/web/design.md` 与 Claude Design 画布重做登录页、链接落地页、账号页与原话带入提示，390×844 截图逐页对照画板
 - [ ] 3.5 接上任务 2、4 的真实后端，在 `AUTH_MODE=session` 下走一遍登录、重置与公众号链接（真实验收）
   - 证据（2026-11-28，线上 `AUTH_MODE=session`）：用户在手机微信里点公众号绑定卡片 → 打开 `https://saydo.leeyl.de/l/<token>` → 手机号登录 → 绑定完成；之后在公众号发转账类消息收到办理卡片（卡片打开后的原话带入未单独记录）
-  - 证据：安卓模拟器加载线上网页，用测试号登录 → 人脸页 → 聊天页，顶栏显示「用户 1234」（见 6.3）
+  - 证据：安卓模拟器加载线上网页，用测试号登录 → 人脸页 → 聊天页，顶栏显示「用户 1234」（见 6.2）
   - 未执行：线上「重置我的演示数据」与退出登录尚未在真实后端走一遍
 
 ## 4. 公众号通道与签名链接 〔后端｜8h｜前置 2〕
@@ -99,9 +99,8 @@
 ## 6. PWA 与安卓套壳 〔前端｜3h｜前置 5〕
 - [x] 6.1 网页补 manifest、图标、standalone 显示与安全区样式
   - 证据：`apps/web/public/manifest.webmanifest`、`apps/web/public/icons/`（192、512、maskable 512、apple-touch-icon 180）、`index.html` 的 manifest 与 apple meta、`style.css` 末尾 standalone 安全区样式；`npm run build` → `dist/manifest.webmanifest` 与 `dist/icons/` 四个图标存在；`vite preview` 下 manifest 返回 200 `application/manifest+json`
-- [ ] 6.2 iPhone 添加到主屏幕后全屏打开（真机验收）
-  - （未执行：需真机与公网部署）
-- [x] 6.3 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
+  - 说明（2026-11-28）：用户决定不做 iPhone，删除原 6.2「iPhone 添加到主屏幕后全屏打开」，规格里对应的场景一并删除
+- [x] 6.2 新增 Capacitor 安卓工程加载 `https://saydo.leeyl.de`，处理返回键与站外链接
   - 证据：`apps/android-shell/`（Capacitor 8.6.3，`capacitor.config.json` 的 `server.url` 与 `allowNavigation` 只含 saydo.leeyl.de）；`npx cap add android`、`npx cap sync android` 成功；`MainActivity.java` 用 `OnBackPressedDispatcher` 处理返回键；站外链接由 Capacitor `BridgeWebViewClient` 交给系统浏览器
   - 证据：网页弹层打开时写一条浏览器历史，返回键先关弹层（`apps/web/src/backstack.js`、`backAware.js` 全局包装 Vant Popup / ActionSheet / Dialog）；`npx playwright test e2e/back.spec.js` → 4 passed
   - 证据（2026-11-28）：本机装 Temurin JDK 21.0.13.1（Adoptium 压缩包，校验和已核对）与 Android 命令行工具（platform-tools、platforms;android-36、build-tools;36.0.0），`npx cap sync android` 后 `./gradlew assembleDebug` → BUILD SUCCESSFUL；`aapt2 dump badging`：包名 de.leeyl.saydo、versionName 0.2.0、targetSdk 36、权限只有 INTERNET 与 ACCESS_NETWORK_STATE
@@ -114,12 +113,12 @@
     - 没网：飞行模式下冷启动显示离线页「网络未连接」，不白屏；断网时点「重新加载」仍停在离线页；离线页按返回键回到桌面；关闭飞行模式约 1 秒后自动回到线上首页，history.length 为 1，再按返回键回到桌面
     - 安全区：WebView 134 低于 140，Capacitor 按原生方式给页面四周留出系统栏边距（WebView 起点 y=136px），状态栏白底深色图标，与网页白色顶栏一致
   - 未验证：WebView 140 以上的贴边模式（`env(safe-area-inset-*)` 生效的路径）；Android 11 及以下的启动页（无底部徽标，图标尺寸未实测）
-- [x] 6.4 新增 GitHub Actions 工作流构建 debug APK
+- [x] 6.3 新增 GitHub Actions 工作流构建 debug APK
   - 证据：`.github/workflows/android-apk.yml`（手动触发与 `apps/android-shell/**` 变更触发，JDK 21、Android SDK、上传 `app-debug.apk`）；PyYAML 解析通过，各 Action 主版本经 `gh api` 核对为最新发行版
   - 证据（2026-11-28，用户同意推送后）：推送 `claude/req11-android-898db8`（d156389）自动触发 run 46123533231（https://github.com/SuperWheel/saydo-agent/actions/runs/46123533231），07:57:13–07:59:13 UTC 共 2 分钟，conclusion success，13 个步骤全部 success
   - 证据：产物 `saydo-android-debug-apk`（zip 3.5 MB，2026-12-28 过期），解压得 `app-debug.apk`（sha256 `58be321c…efa1`）；`aapt2 dump badging` 包名、版本、targetSdk 36、权限与本机构建相同；APK 文件清单、`offline.html`、`capacitor.config.json` 与本机构建一致
-- [x] 6.5 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
-  - 模拟器上已通过的项见 6.3；APK 为本机构建的 debug 包（sha256 `991c6788…8a01`，4.1 MB），CI 产物见 6.4
+- [x] 6.4 安卓真机安装后验证返回键、站外链接与网页更新免重装（真实验收）
+  - 模拟器上已通过的项见 6.2；APK 为本机构建的 debug 包（sha256 `991c6788…8a01`，4.1 MB），CI 产物见 6.3
   - 证据（2026-11-28）：用户在安卓真机上安装并验收，反馈「已经通过了」；机型、系统版本和逐项结果未记录
 
 ## 7. 切换正式公众号、外网验收与文档 〔测试｜4h｜前置 3, 4, 5, 6〕
