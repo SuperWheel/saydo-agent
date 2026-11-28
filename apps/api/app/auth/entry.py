@@ -8,9 +8,11 @@
 """
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 
@@ -23,6 +25,7 @@ from ..models import User
 
 LIVENESS_OK = "face-ok:entry"  # 模拟活体检测通过的断言
 _EPOCH_FLAG = "entry_epoch"
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{1,512}\.[A-Za-z0-9_-]{43}")  # 载荷与 SHA-256 签名都是不带填充的 base64url
 
 
 class EntryError(Exception):
@@ -63,12 +66,17 @@ def verify_face(db: Session, *, user_id: int, value: str, channel: str = "app") 
 
 def check(db: Session, token: str, user_id: int) -> dict:
     """校验进入凭证：签名、用户、有效期、批次（重置演示数据后作废）。不通过抛 EntryError。"""
+    # 先核对格式和签名再解码：非 ASCII、超长或嵌套过深的坏凭证都按「未核身」处理，不抛异常
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        raise EntryError("请先完成人脸验证")
+    body, sig = token.split(".")
+    if not hmac.compare_digest(sig, _sign(body.encode())):
+        raise EntryError("请先完成人脸验证")
     try:
-        body, sig = token.split(".")
         claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-    except (ValueError, json.JSONDecodeError) as e:
+    except (ValueError, binascii.Error, RecursionError) as e:
         raise EntryError("请先完成人脸验证") from e
-    if not hmac.compare_digest(sig, _sign(body.encode())) or claims.get("uid") != user_id:
+    if not isinstance(claims, dict) or claims.get("uid") != user_id:
         raise EntryError("请先完成人脸验证")
     if claims.get("exp", 0) < time.time():
         raise EntryError("人脸验证已过期，请重新验证")

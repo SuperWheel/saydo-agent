@@ -129,6 +129,7 @@ class Settings(BaseSettings):
     dev_routes: bool = True  # false 时不挂载 /dev 开发接口（请求返回 404）；和 DEMO_MODE 无关，模拟验证码照常回显
     auth_mode: Literal["demo", "session"] = "demo"  # demo：固定演示用户 DEMO_USER_ID；session：手机号登录后从会话取用户
     max_demo_users: int = 200  # 可创建的演示账号上限（不含种子用户），满额后新手机号不能注册，已有账号照常登录
+    session_secret: str = ""  # 登录会话的签名密钥；不设时用 APP_SECRET。从备份恢复数据库后轮换它，所有旧会话作废，手机号哈希不受影响
 
     # 企业微信智能机器人（长连接模式，channels/wecom.py）。BotID 和 Secret 都填了才启动
     wecom_bot_id: str = ""

@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from .. import agentic_setup, audit, clock, embedding_setup, llm_setup, payments, rerank_setup, wecom_setup
 from ..agent.loop import handle_turn
-from ..cards import notice_card
 from ..auth import actions, entry, login, session
 from ..channels import take_handoff, wecom
 from ..config import get_settings
@@ -19,7 +18,7 @@ from ..core_mock.ledger import is_balanced, ledger_balance
 from ..core_mock.seed import catch_up, seed
 from ..db import Base, get_db, get_engine, new_session
 from ..flags import kill_switch_on, set_flag
-from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User
+from ..models import Account, AuditLog, ImHandoff, PaymentMandate, PendingAction, User, new_session_ver
 from ..money import fmt_yuan
 from ..security import breaker, ownership, support
 from ..tools.bill import DETAIL_MAX_DAYS, txn_detail
@@ -89,14 +88,11 @@ class ChatIn(BaseModel):
 def chat(body: ChatIn, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     if not body.text.strip() and not body.selection:
         raise HTTPException(400, "消息不能为空")
-    # 别人的会话或记录按不存在处理：记拒绝审计；别人的会话改用新会话，选择里有别人的记录直接回失效提示
-    foreign_session, foreign_selection = ownership.foreign_chat_refs(db, user_id, body.session_id, body.selection)
+    # 别人的会话或记录按不存在处理：记拒绝审计；别人的会话改用新会话，选择里别人的编号换成不存在的编号，
+    # 响应和猜了一个不存在的编号完全一样
+    foreign_session, selection = ownership.foreign_chat_refs(db, user_id, body.session_id, body.selection)
     session_id = None if foreign_session else body.session_id
-    if foreign_selection:
-        notice = "这条记录不存在或已失效，请重新查询后再操作。"
-        return {"session_id": session_id, "trace_id": None, "reply": {"text": notice, "source": "template",
-                "ai_generated": False, "workflow": None, "elapsed_ms": 0}, "cards": [notice_card(notice, "warning")]}
-    r = handle_turn(db, user_id=user_id, session_id=session_id, text=body.text, selection=body.selection)
+    r = handle_turn(db, user_id=user_id, session_id=session_id, text=body.text, selection=selection)
     return {"session_id": r.session_id, "trace_id": r.trace_id, "reply": {"text": r.text, "source": r.source,
             "ai_generated": r.ai_generated, "workflow": r.workflow, "elapsed_ms": r.elapsed_ms}, "cards": r.cards}
 
@@ -656,7 +652,7 @@ def account_logout(request: Request, response: Response, db: Session = Depends(g
     if claims:
         user = db.get(User, claims["uid"])
         if user is not None and user.session_ver == claims.get("ver"):
-            user.session_ver += 1
+            user.session_ver = new_session_ver(user.session_ver)
             db.commit()
     session.clear(response)
     return {"ok": True}
