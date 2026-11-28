@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { showToast } from 'vant'
-import { adminPassword, api, entryPass } from './api'
+import { adminPassword, api, entryPass, onAdminPasswordNeeded } from './api'
 import { icon } from './icons'
 import AuditTimeline from './components/AuditTimeline.vue'
 import CardHost from './components/CardHost.vue'
@@ -183,6 +183,12 @@ async function unlockAdmin() {
   return new Promise((resolve) => { pwResolve = resolve })
 }
 
+// 重置演示数据、快进、AA 模拟付款走 /dev，设了口令时同样要先输口令；api.js 收到 401 时调这里，输完重试一次
+onAdminPasswordNeeded(() => {
+  showToast('需要运营后台口令')
+  return unlockAdmin()
+})
+
 async function submitPassword(action) {
   if (action !== 'confirm') { pwResolve?.(false); return true }
   adminPassword.set(pwInput.value)
@@ -212,7 +218,12 @@ async function openAudit(trace = null) {
 }
 
 async function resetDemo() {
-  await api.reset()
+  try {
+    await api.reset()
+  } catch (e) {
+    showToast(e.message) // 没输口令或口令不对：数据没动，不清空对话、不回人脸页
+    return
+  }
   sessionId.value = null
   messages.value = messages.value.slice(0, 1)
   lockEntry('演示数据已重置，请重新完成人脸验证') // 后端已作废之前的进入凭证

@@ -22,7 +22,7 @@ from ..config import get_settings
 from ..models import ChatMessage, ChatSession, Contact, PendingAction, User
 from ..nlu import amounts_in, names_merchant, narrow_payees, parse_amount, resolve_payee, rule_intent
 from ..nlu.transfer import phones_in
-from ..security import breaker, inspect, mask_pii
+from ..security import breaker, guardrails, inspect, mask_pii
 from ..tools import REGISTRY, ToolContext, ToolResult, by_llm_name, llm_tool_specs
 from ..tools.bank import get_balance
 from ..tools.bill import rule_turn as bill_rule_turn, workflow_args as bill_workflow_args
@@ -99,6 +99,9 @@ def handle_turn(db: Session, *, user_id: int, session_id: str | None, text: str,
     on_workflow = False
     if selection:
         text_out, source = _selection_turn(ctx, selection), "template"
+    elif refusal := guardrails.check(db, user_id, guard.text):
+        audit.record(db, trace_id, "scope_refused", {"category": refusal.category, "rule": refusal.rule}, session.id)
+        text_out, source = refusal.reply, "rule"
     elif rule_intent(guard.text).intent == "pot":
         # 先接心愿罐管理与转出，避免旧自动任务列表正则抢走。
         text_out, source = _rule_turn(ctx, guard)
