@@ -67,7 +67,8 @@ def create_app() -> FastAPI:
     app.include_router(public)
     app.include_router(api)
     app.include_router(admin)
-    app.include_router(dev)
+    if get_settings().dev_routes:
+        app.include_router(dev)
     return app
 
 

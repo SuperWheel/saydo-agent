@@ -11,6 +11,7 @@ from ..auth import actions
 from ..cards import action_display, clarify_card, notice_card
 from ..clock import now
 from ..core_mock.ledger import LedgerError, post
+from ..security import ownership
 from ..models import Account, PendingAction, TaskPlan, Transaction
 from ..money import fmt_yuan, parse_amount
 from ..nlu import pot_intent
@@ -40,7 +41,7 @@ def _plans(db, user_id: int, pot_id: str) -> tuple[list[dict], int]:
             args = step.get("args") or {}
             if _resolve(args.get("pot_id"), steps) != pot_id:
                 continue
-            action = db.get(PendingAction, step["action_id"]) if step.get("action_id") else None
+            action = ownership.owned(db, PendingAction, step.get("action_id"), user_id)
             if action and action.status == "succeeded":
                 continue
             purchase = step.get("purchase") or {}
@@ -82,7 +83,7 @@ def manage(ctx: ToolContext) -> ToolResult:
     debit = _debit(ctx.db, ctx.user_id)
     pots = []
     for pot in active_pots(ctx.db, ctx.user_id):
-        view = pot_txns(ctx.db, ctx.user_id, pot.id)
+        view = pot_txns(ctx.db, ctx.user_id, pot.id, commit_denial=False)
         spent = -sum(item["amount_fen"] for item in view["items"] if item["kind"] in ("pay", "refund"))
         plans, _ = _plans(ctx.db, ctx.user_id, pot.id)
         pots.append({**view["pot"], "until": str(pot.until) if pot.until else None,
@@ -166,9 +167,10 @@ def withdraw_propose(ctx: ToolContext, amount_text: str, pot_hint: str = "") -> 
 @bank_tool(name="pot.withdraw", domain="automation", base_risk=Risk.YELLOW, side_effect=True, llm_visible=False,
            policy_context=withdraw_context, description="心愿罐部分余额转回本人活期，保留心愿罐。")
 def withdraw(db, args: dict, *, idempotency_key: str, user_id: int) -> dict:
-    existing = db.scalar(select(Transaction).where(Transaction.idempotency_key == idempotency_key))
+    existing = ownership.replay(db, Transaction, idempotency_key, user_id)
     if existing is not None:
         pot = _own_pot(db, user_id, args.get("pot_id"))
+        ownership.require_link(db, Account, args["to_account_id"], user_id)
         if pot is None or existing.account_id != args.get("to_account_id") or existing.amount_fen != args.get("amount_fen"):
             raise LedgerError("心愿罐转出校验失败")
     elif problem := _problem(db, user_id, args):
