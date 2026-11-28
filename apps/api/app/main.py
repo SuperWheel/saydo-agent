@@ -17,6 +17,7 @@ from .db import Base, init_engine, new_session
 from .knowledge import warm_embeddings
 from .routes import admin, api, dev, public
 from .routes.link import router as link_router
+from .scenes import api as scene_api, commerce, travel, utility
 from .security.password_service import needs_secure_channel
 from .tools import bank  # noqa: F401  注册银行工具
 from .tools import bill  # noqa: F401  注册账单分析工具
@@ -76,6 +77,9 @@ def create_app() -> FastAPI:
             text = exc.body.get("text")
             if isinstance(text, str) and needs_secure_channel(text):
                 return JSONResponse(status_code=422, content={"detail": "消息格式无效，请勿在聊天中输入密码或验证码"})
+        if request.url.path.startswith(("/api/scene/", "/api/mcp/")):
+            return JSONResponse(status_code=422, content={"detail": {"code": "INVALID_INPUT",
+                                "message": "请检查业务参数及数据类型", "recoverable": False}})
         return await request_validation_exception_handler(request, exc)
 
     @app.middleware("http")
@@ -91,6 +95,8 @@ def create_app() -> FastAPI:
     app.include_router(link_router)
     app.include_router(wechat_mp.router)
     app.include_router(api)
+    for router in (scene_api.router, commerce.router, utility.router, travel.router):
+        app.include_router(router)
     app.include_router(admin)
     if get_settings().dev_routes:
         app.include_router(dev)
