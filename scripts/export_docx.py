@@ -38,7 +38,7 @@ PDF_BREAK = '\n\n<div style="break-after: page"></div>\n\n'
 COVERS = {"言行SayDo-技术文档": ("技术文档", "本文档收录系统架构图和产品技术文档，写明核心算法与安全设计。"),
           "言行SayDo-安全自评报告": ("安全自评报告", "本报告按权限分级、熔断止损、审计追溯和红队测试逐项给出自评结果。"),
           "言行SayDo-参赛文档合集": ("参赛文档合集", "本合集收录产品需求、技术文档、架构图、安全自评、测试报告和部署说明。")}
-TEAM_NAME = "坷垃的鸡屁踢"
+TEAM_NAME = "知行合一"
 TEAM = [("队长", "李依伦", "东北大学 · 会计学"), ("队员", "卫高钰", "同济大学 · 管理科学与工程")]
 COVER_ART = ROOT / "scripts/assets/cover-art.png"
 COVER_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
