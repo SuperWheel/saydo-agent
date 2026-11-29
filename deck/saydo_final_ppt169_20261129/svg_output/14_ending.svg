@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">14</text>
+
+  <g id="brand" data-pptx-bounds="440 56 400 92">
+    <image href="../images/logo.png" x="452" y="64" width="76" height="76" preserveAspectRatio="xMidYMid meet"/>
+    <text x="548" y="126" font-size="60" font-weight="bold" fill="#1F2329">言行</text>
+    <text x="684" y="124" font-size="46" font-weight="bold" fill="#1F2329">SayDo</text>
+  </g>
+
+  <g id="slogan" data-pptx-bounds="400 166 480 66">
+    <rect x="400" y="166" width="480" height="64" rx="12" ry="12" fill="#FCEBEE"/>
+    <text x="640" y="210" text-anchor="middle" font-size="34" font-weight="bold" fill="#C8102E">言出必行，行必有据</text>
+  </g>
+
+  <g id="kicker" data-pptx-bounds="56 250 1168 30">
+    <text x="640" y="272" text-anchor="middle" font-size="18" fill="#646A73">扫码关注与体验</text>
+  </g>
+
+  <g id="item-mp" data-pptx-bounds="130 292 300 336">
+    <rect x="130" y="292" width="300" height="336" rx="16" ry="16" fill="#F5F6F8"/>
+    <rect x="166" y="316" width="228" height="228" rx="10" ry="10" fill="#FFFFFF"/>
+    <image href="../images/wechat_mp_qr.jpg" x="176" y="326" width="208" height="208" preserveAspectRatio="xMidYMid meet"/>
+    <text x="280" y="580" text-anchor="middle" font-size="20" font-weight="bold" fill="#1F2329">微信公众号「言行SayDo」</text>
+    <text x="280" y="608" text-anchor="middle" font-size="16" fill="#646A73">微信扫码关注公众号</text>
+  </g>
+
+  <g id="item-apk" data-pptx-bounds="490 292 300 336">
+    <rect x="490" y="292" width="300" height="336" rx="16" ry="16" fill="#F5F6F8"/>
+    <rect x="526" y="316" width="228" height="228" rx="10" ry="10" fill="#FFFFFF"/>
+    <image href="../images/android_qr.png" x="536" y="326" width="208" height="208" preserveAspectRatio="xMidYMid meet"/>
+    <text x="640" y="580" text-anchor="middle" font-size="20" font-weight="bold" fill="#1F2329">安卓 App</text>
+    <text x="640" y="608" text-anchor="middle" font-size="16" fill="#646A73">扫码下载安卓 App</text>
+  </g>
+
+  <g id="item-web" data-pptx-bounds="850 292 300 336">
+    <rect x="850" y="292" width="300" height="336" rx="16" ry="16" fill="#F5F6F8"/>
+    <rect x="886" y="316" width="228" height="228" rx="10" ry="10" fill="#FFFFFF"/>
+    <use data-icon="tabler-outline/world" x="960" y="356" width="80" height="80" fill="#C8102E" stroke-width="1.6"/>
+    <text x="1000" y="492" text-anchor="middle" font-size="26" font-weight="bold" fill="#C8102E">saydo.leeyl.de</text>
+    <text x="1000" y="580" text-anchor="middle" font-size="20" font-weight="bold" fill="#1F2329">网页版</text>
+    <text x="1000" y="608" text-anchor="middle" font-size="16" fill="#646A73">浏览器打开网页版</text>
+  </g>
+</svg>

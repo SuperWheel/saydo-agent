@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 4 · 意图理解与任务规划（赛题要求 3）</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">11</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">任务规划与心愿罐</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="44 132 544 420">
+    <use data-icon="tabler-outline/calendar-event" x="56" y="140" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="158" font-size="18" font-weight="bold" fill="#1F2329">隐含意图</text>
+    <text x="92" y="186" font-size="16" fill="#1F2329">从授权的日历里发现家人生日并提醒；「我妈」对应到联系人</text>
+
+    <use data-icon="tabler-outline/sitemap" x="56" y="212" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="230" font-size="18" font-weight="bold" fill="#1F2329">DAG 计划</text>
+    <text x="92" y="258" font-size="16" fill="#1F2329">存钱、订花、订蛋糕拆成 5 个有依赖的步骤，临期自动询价</text>
+
+    <use data-icon="tabler-outline/repeat" x="56" y="284" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="302" font-size="18" font-weight="bold" fill="#1F2329">中断、回退与人工接管</text>
+    <text x="92" y="330" font-size="16" fill="#1F2329">计划可改可取消，已办步骤保留；口头说「算了」即作废确认卡</text>
+
+    <rect x="44" y="350" width="544" height="134" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/pig-money" x="56" y="362" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="380" font-size="18" font-weight="bold" fill="#C8102E">心愿罐专款专用</text>
+    <text x="92" y="408" font-size="16" fill="#1F2329">存入时绑定用途，用途不符的订单不能动用，改从借记卡付</text>
+    <use data-icon="tabler-outline/wallet" x="56" y="424" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="442" font-size="18" font-weight="bold" fill="#C8102E">资金保障</text>
+    <text x="92" y="470" font-size="16" fill="#1F2329">锁定预算；前一天余额不足会提醒，到期不足标为待补款</text>
+
+    <use data-icon="tabler-outline/lock" x="56" y="500" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="518" font-size="18" font-weight="bold" fill="#1F2329">信息只授权这一单</text>
+    <text x="92" y="546" font-size="16" fill="#1F2329">收货地址、实名信息只授权当前订单，每笔付款仍由本人确认</text>
+  </g>
+
+  <g id="shot-plan" data-pptx-bounds="608 132 226 494">
+    <image href="../images/plan_birthday.png" x="608" y="136" width="226" height="452" preserveAspectRatio="xMidYMid meet" />
+    <rect x="608" y="136" width="226" height="452" fill="none" stroke="#E5E6EB" stroke-width="1.5" />
+    <text x="721" y="616" text-anchor="middle" font-size="14" fill="#646A73">演示 7.2：生日计划拆成 5 步</text>
+  </g>
+
+  <g id="shot-pot" data-pptx-bounds="850 132 374 494">
+    <image href="../images/pot_purpose_mismatch.png" x="850" y="136" width="374" height="452" preserveAspectRatio="xMidYMid meet" />
+    <rect x="850" y="136" width="374" height="452" fill="none" stroke="#E5E6EB" stroke-width="1.5" />
+    <text x="1037" y="616" text-anchor="middle" font-size="14" fill="#646A73">演示 7.4：用途不符，只能用借记卡付</text>
+  </g>
+
+  <g id="fallback" data-pptx-bounds="44 562 544 66">
+    <rect x="44" y="562" width="544" height="66" rx="10" ry="10" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/shield-check" x="56" y="572" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="92" y="590" font-size="16" fill="#1F2329"><tspan font-weight="bold">规划兜底：</tspan>模型给出的计划不合规时整份丢弃，<tspan x="92" dy="24">按用户原话用模板重建，并写入审计</tspan></text>
+  </g>
+
+  <g id="source" data-pptx-bounds="44 640 544 20">
+    <text x="56" y="656" font-size="13" fill="#646A73">演示 7.1～7.5 · 计划推进由言行负责，每一笔付款仍按红绿灯核身</text>
+  </g>
+</svg>

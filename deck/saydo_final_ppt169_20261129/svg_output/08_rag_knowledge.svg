@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr11" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+    <marker id="arrGray11" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#A0A4AB"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 3 · 安全机制（赛题要求 2）</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">08</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">RAG 知识库</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 136 432 520">
+    <text x="56" y="160" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">定位清楚：</tspan>知识库回答「规则是什么」，<tspan x="56" dy="26">工具回答「你的账户是什么」，不触发办理</tspan></text>
+    <text x="56" y="250" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">条文有出处：</tspan>101 条知识，含 26 条监管 /<tspan x="56" dy="26">法规要点，带条款、文号、施行日期和原文链接</tspan></text>
+    <text x="56" y="340" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">三段检索：</tspan>BM25 + 向量混合召回，Qwen3<tspan x="56" dy="26">重排定门槛；没查到时让模型换说法重查</tspan></text>
+    <text x="56" y="430" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">问规则先查库：</tspan>「赎回要刷脸吗」这类问句<tspan x="56" dy="26">不再被办理流程接走，真实对话 64% → 93%</tspan></text>
+    <text x="56" y="520" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">降级不中断：</tspan>向量 / 重排超时退回 BM25，<tspan x="56" dy="26">查询先脱敏；设置页切换供应商不用重启</tspan></text>
+    <text x="56" y="610" font-size="13" fill="#646A73">后端测试：知识问答 109 · 重排 36 · 重查 8 · 检索设置 13 项</text>
+  </g>
+
+  <g id="pipeline" data-pptx-bounds="512 136 712 132">
+    <rect x="512" y="136" width="712" height="132" rx="12" ry="12" fill="#F5F6F8"/>
+    <rect x="528" y="150" width="104" height="56" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <text x="580" y="174" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">用户问句</text>
+    <text x="580" y="195" text-anchor="middle" font-size="13" fill="#646A73">先脱敏</text>
+    <line x1="634" y1="178" x2="648" y2="178" stroke="#C8102E" stroke-width="2" marker-end="url(#arr11)"/>
+    <rect x="652" y="150" width="128" height="56" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <text x="716" y="174" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">规则问句路由</text>
+    <text x="716" y="195" text-anchor="middle" font-size="13" fill="#646A73">asks_rule</text>
+    <line x1="782" y1="178" x2="796" y2="178" stroke="#C8102E" stroke-width="2" marker-end="url(#arr11)"/>
+    <rect x="800" y="150" width="128" height="56" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <text x="864" y="174" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">混合召回</text>
+    <text x="864" y="195" text-anchor="middle" font-size="13" fill="#646A73">BM25 + 向量</text>
+    <line x1="930" y1="178" x2="944" y2="178" stroke="#C8102E" stroke-width="2" marker-end="url(#arr11)"/>
+    <rect x="948" y="150" width="128" height="56" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <text x="1012" y="174" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">重排定门槛</text>
+    <text x="1012" y="195" text-anchor="middle" font-size="13" fill="#646A73">Qwen3-Reranker</text>
+    <line x1="1078" y1="178" x2="1092" y2="178" stroke="#C8102E" stroke-width="2" marker-end="url(#arr11)"/>
+    <rect x="1096" y="150" width="112" height="56" rx="8" ry="8" fill="#FCEBEE"/>
+    <text x="1152" y="174" text-anchor="middle" font-size="15" font-weight="bold" fill="#C8102E">知识卡</text>
+    <text x="1152" y="195" text-anchor="middle" font-size="13" fill="#A30D25">条文 + 出处</text>
+    <path d="M1012 208 V232 H864 V212" fill="none" stroke="#A0A4AB" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrGray11)"/>
+    <text x="938" y="256" text-anchor="middle" font-size="13" fill="#646A73">没查到：模型换 1–2 种说法重查（规则模式不改写）</text>
+  </g>
+
+  <g id="chart" data-pptx-bounds="512 288 368 330">
+    <text x="512" y="306" font-size="15" font-weight="bold" fill="#1F2329">168 道换说法难题 · 正确率</text>
+    <text x="512" y="352" font-size="15" fill="#1F2329">纯 BM25</text>
+    <rect x="620" y="332" width="200" height="30" rx="4" ry="4" fill="#F5F6F8"/>
+    <rect x="620" y="332" width="131" height="30" rx="4" ry="4" fill="#C9CDD4"/>
+    <text x="759" y="353" font-size="15" font-weight="bold" fill="#646A73">65.5%</text>
+    <text x="512" y="408" font-size="15" fill="#1F2329">+ 向量混合</text>
+    <rect x="620" y="388" width="200" height="30" rx="4" ry="4" fill="#F5F6F8"/>
+    <rect x="620" y="388" width="151" height="30" rx="4" ry="4" fill="#C9CDD4"/>
+    <text x="779" y="409" font-size="15" font-weight="bold" fill="#646A73">75.6%</text>
+    <text x="512" y="464" font-size="15" font-weight="bold" fill="#C8102E">+ 4B 重排</text>
+    <rect x="620" y="444" width="194" height="30" rx="4" ry="4" fill="#C8102E"/>
+    <text x="822" y="465" font-size="15" font-weight="bold" fill="#C8102E">97.0%</text>
+    <text x="512" y="508" font-size="13" fill="#646A73">原评测集：应命中 91 / 91，超范围拒答 12 / 12<tspan x="512" dy="22">放宽时限 + 重查 97.6%；接口拥挤超时回退时，</tspan><tspan x="512" dy="22">重查补回 85.7% → 89.9%</tspan></text>
+    <text x="512" y="590" font-size="13" fill="#646A73">只测检索，见测试报告 §3.7 · 2026-11-01</text>
+  </g>
+
+  <g id="kb-card" data-pptx-bounds="896 288 328 330">
+    <rect x="895" y="287" width="330" height="294" rx="10" ry="10" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <image x="896" y="288" width="328" height="292" href="../images/kb_card_stolen.png" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1060" y="606" text-anchor="middle" font-size="13" fill="#646A73">「卡被盗刷银行赔吗」· 规则模式实拍</text>
+  </g>
+
+  <g id="boundary" data-pptx-bounds="512 624 712 40">
+    <rect x="512" y="624" width="712" height="40" rx="8" ry="8" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/shield-check" x="526" y="632" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="560" y="650" font-size="14" fill="#A30D25">知识库不定权限：理财适当性只看产品主数据，个人数据走身份校验工具</text>
+  </g>
+</svg>
