@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 2 · 权限分级（赛题要求 1）</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">06</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">红绿灯的五处加强</text>
+  </g>
+
+  <g id="banner" data-pptx-bounds="56 132 844 40">
+    <rect x="56" y="132" width="844" height="40" rx="10" ry="10" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/trending-up" x="72" y="140" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="106" y="158" font-size="17" font-weight="bold" fill="#C8102E">风险只升不降：<tspan font-weight="normal" fill="#1F2329">命中任何一条规则，等级只会往上调</tspan></text>
+  </g>
+
+  <g id="table" data-pptx-bounds="56 184 844 440">
+    <text x="72" y="208" font-size="15" font-weight="bold" fill="#646A73">加强点</text>
+    <text x="222" y="208" font-size="15" font-weight="bold" fill="#646A73">赛题规则</text>
+    <text x="398" y="208" font-size="15" font-weight="bold" fill="#C8102E">言行的做法</text>
+    <line x1="56" y1="222" x2="900" y2="222" stroke="#1F2329" stroke-width="1.5"/>
+
+    <use data-icon="tabler-outline/route" x="72" y="246" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="102" y="263" font-size="17" font-weight="bold" fill="#1F2329">防绕过</text>
+    <text x="222" y="263" font-size="15" fill="#646A73">按「日累计」判断</text>
+    <text x="398" y="252" font-size="16" fill="#1F2329">近 24 小时跨零点累计，并计入待确认的金额；<tspan x="398" dy="25">1 小时内拆单、5 分钟内第 3 笔转账直接升红</tspan></text>
+    <line x1="56" y1="302" x2="900" y2="302" stroke="#E5E6EB" stroke-width="1"/>
+
+    <use data-icon="tabler-outline/alert-triangle" x="72" y="326" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="102" y="343" font-size="17" font-weight="bold" fill="#1F2329">风险信号升灯</text>
+    <text x="222" y="343" font-size="15" fill="#646A73">按操作类型定级</text>
+    <text x="398" y="332" font-size="16" fill="#1F2329">首次收款、诈骗话术、注入嫌疑任一出现即升红；<tspan x="398" dy="25">诈骗话术还会启动冷静期，期间不能确认</tspan></text>
+    <line x1="56" y1="382" x2="900" y2="382" stroke="#E5E6EB" stroke-width="1"/>
+
+    <use data-icon="tabler-outline/checklist" x="72" y="406" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="102" y="423" font-size="17" font-weight="bold" fill="#1F2329">补齐操作</text>
+    <text x="222" y="423" font-size="15" fill="#646A73">列出约 10 类操作</text>
+    <text x="398" y="412" font-size="16" fill="#1F2329">解锁、提额、开境外交易、绑卡、调高测评都定为红灯；<tspan x="398" dy="25">锁卡、关境外这类止损动作放行快，熔断时也能办</tspan></text>
+    <line x1="56" y1="462" x2="900" y2="462" stroke="#E5E6EB" stroke-width="1"/>
+
+    <use data-icon="tabler-outline/scale" x="72" y="486" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="102" y="503" font-size="17" font-weight="bold" fill="#1F2329">有界降摩擦</text>
+    <text x="222" y="503" font-size="15" fill="#646A73">未涉及</text>
+    <text x="398" y="492" font-size="16" fill="#1F2329">免密的对象、额度和期限由本人设定，开通本身是红灯；<tspan x="398" dy="25">风险信号不能被免密豁免，超额立即回到红灯</tspan></text>
+    <line x1="56" y1="542" x2="900" y2="542" stroke="#E5E6EB" stroke-width="1"/>
+
+    <use data-icon="tabler-outline/building-bank" x="72" y="566" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="102" y="583" font-size="17" font-weight="bold" fill="#1F2329">合规硬限</text>
+    <text x="222" y="583" font-size="15" fill="#646A73">未涉及</text>
+    <text x="398" y="572" font-size="16" fill="#1F2329">非柜面渠道单日超过 5 万元直接拦截，<tspan x="398" dy="25">引导使用数字证书或到柜面办理</tspan></text>
+    <line x1="56" y1="622" x2="900" y2="622" stroke="#1F2329" stroke-width="1.5"/>
+  </g>
+
+  <g id="evidence" data-pptx-bounds="924 132 300 460">
+    <image href="../images/red_loosen_limit.png" x="924" y="132" width="300" height="403" preserveAspectRatio="xMidYMid meet" />
+    <rect x="924" y="132" width="300" height="403" fill="none" stroke="#E5E6EB" stroke-width="1.5" />
+    <text x="1074" y="560" text-anchor="middle" font-size="14" fill="#646A73">演示 5.2：单日限额从 3 万调到 5 万</text>
+    <text x="1074" y="580" text-anchor="middle" font-size="14" fill="#646A73">放宽保护，卡片写明升红原因</text>
+  </g>
+
+  <g id="source" data-pptx-bounds="56 630 1168 26">
+    <text x="56" y="648" font-size="13" fill="#646A73">规则见 policy/rules.yaml（阈值为比赛原型参数）· 合规硬限参考银发〔2016〕261 号</text>
+  </g>
+</svg>

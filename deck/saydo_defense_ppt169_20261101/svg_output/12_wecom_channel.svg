@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr12" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 3 · 核心创新</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">12</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">企业微信渠道</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 136 432 520">
+    <text x="56" y="160" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">长连接接入：</tspan>智能机器人 WebSocket，<tspan x="56" dy="26">无需公网 IP，心跳、断线重连、消息去重</tspan></text>
+    <text x="56" y="250" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">渠道只读：</tspan>查询直接回纯文本；写操作<tspan x="56" dy="26">规则先拦，漏网的确认卡撤销、额度释放</tspan></text>
+    <text x="56" y="340" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">引导回 App：</tspan>链接只带 30 分钟转交码，<tspan x="56" dy="26">只认本人、不含原话，打开先过人脸核身</tspan></text>
+    <text x="56" y="430" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">原话带入：</tspan>核身后自动填进输入框，用户<tspan x="56" dy="26">核对后自己点发送，照常走确认与验证</tspan></text>
+    <text x="56" y="520" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">隐私收敛：</tspan>回复 ≤ 200 字并脱敏，群聊不<tspan x="56" dy="26">查账户；Secret 不回显、不进审计</tspan></text>
+    <text x="56" y="610" font-size="13" fill="#646A73">后端测试：渠道 33 · 设置页 14 项 · 10-30 已接真实机器人联调</text>
+  </g>
+
+  <g id="chat" data-pptx-bounds="512 136 300 480">
+    <rect x="512" y="136" width="300" height="452" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/message-chatbot" x="528" y="146" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="560" y="164" font-size="15" font-weight="bold" fill="#1F2329">企业微信 · 言行机器人</text>
+    <line x1="512" y1="180" x2="812" y2="180" stroke="#E5E6EB" stroke-width="1"/>
+    <rect x="688" y="192" width="108" height="32" rx="8" ry="8" fill="#FCEBEE"/>
+    <text x="742" y="213" text-anchor="middle" font-size="14" fill="#1F2329">我还有多少钱</text>
+    <rect x="528" y="234" width="248" height="96" rx="8" ry="8" fill="#FFFFFF"/>
+    <text x="540" y="256" font-size="14" fill="#1F2329">你名下账户余额合计<tspan x="540" dy="20">28,650.32 元。</tspan><tspan x="540" dy="20">Ⅰ类借记卡（尾号6688）：</tspan><tspan x="540" dy="20">28,650.32 元</tspan></text>
+    <rect x="528" y="338" width="112" height="22" rx="11" ry="11" fill="#E8F5EE"/>
+    <text x="584" y="354" text-anchor="middle" font-size="13" fill="#2F9E6E">只读 · 直接回复</text>
+    <rect x="606" y="372" width="190" height="32" rx="8" ry="8" fill="#FCEBEE"/>
+    <text x="701" y="393" text-anchor="middle" font-size="14" fill="#1F2329">给我妈转500，备注生活费</text>
+    <rect x="528" y="414" width="268" height="96" rx="8" ry="8" fill="#FFFFFF"/>
+    <text x="540" y="436" font-size="14" fill="#1F2329">这项操作需要在言行 App 内确认。<tspan x="540" dy="20">点开链接，这句话会自动带进</tspan><tspan x="540" dy="20">言行 App，核对后点发送：</tspan><tspan x="540" dy="20" fill="#2B6CB0">http://172.22.…/?r=ivS5rxGo</tspan></text>
+    <rect x="528" y="518" width="126" height="22" rx="11" ry="11" fill="#FCEBEE"/>
+    <text x="591" y="534" text-anchor="middle" font-size="13" fill="#C8102E">写操作 · 降权引导</text>
+    <text x="528" y="572" font-size="13" fill="#646A73">待确认动作 0 · 审计 channel_downgraded</text>
+    <text x="662" y="608" text-anchor="middle" font-size="13" fill="#646A73">① 隔离环境实际回复（链接已截短）</text>
+  </g>
+
+  <line id="flow-arrow-1" data-pptx-role="decoration" x1="814" y1="324" x2="832" y2="324" stroke="#C8102E" stroke-width="2" marker-end="url(#arr12)"/>
+
+  <g id="shot-face" data-pptx-bounds="836 136 180 412">
+    <rect x="835" y="135" width="182" height="379" rx="10" ry="10" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <image x="836" y="136" width="180" height="377" href="../images/wecom_handoff_face.png" preserveAspectRatio="xMidYMid meet"/>
+    <text x="926" y="540" text-anchor="middle" font-size="13" fill="#646A73">② 打开链接先过人脸核身</text>
+  </g>
+
+  <line id="flow-arrow-2" data-pptx-role="decoration" x1="1020" y1="324" x2="1040" y2="324" stroke="#C8102E" stroke-width="2" marker-end="url(#arr12)"/>
+
+  <g id="shot-prefill" data-pptx-bounds="1044 136 180 412">
+    <rect x="1043" y="135" width="182" height="379" rx="10" ry="10" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <image x="1044" y="136" width="180" height="377" href="../images/wecom_handoff_prefilled.png" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1134" y="540" text-anchor="middle" font-size="13" fill="#646A73">③ 原话带入，核对后发送</text>
+  </g>
+
+  <g id="handoff-code" data-pptx-bounds="836 558 388 36">
+    <rect x="836" y="558" width="388" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/key" x="848" y="564" width="24" height="24" fill="#646A73" stroke-width="2"/>
+    <text x="882" y="582" font-size="14" fill="#1F2329">转交码：30 分钟有效 · 只认本人 · 不含原话</text>
+  </g>
+
+  <g id="boundary" data-pptx-bounds="512 624 712 40">
+    <rect x="512" y="624" width="712" height="40" rx="8" ry="8" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/shield-check" x="526" y="632" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="560" y="650" font-size="14" fill="#A30D25">IM 里只查不办：所有写操作回到 App，照常走确认卡和分级验证</text>
+  </g>
+</svg>

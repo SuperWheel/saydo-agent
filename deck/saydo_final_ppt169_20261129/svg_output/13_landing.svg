@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr13" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 12 6, 0 12" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 5 · 证据与落地</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">13</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">落地与展望</text>
+  </g>
+
+  <g id="flow" data-pptx-bounds="56 134 1168 70">
+    <rect x="56" y="136" width="336" height="64" rx="32" ry="32" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/brain" x="84" y="154" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="238" y="177" text-anchor="middle" font-size="22" font-weight="bold" fill="#1F2329">大模型听懂需求</text>
+    <line x1="398" y1="168" x2="460" y2="168" stroke="#C8102E" stroke-width="3" marker-end="url(#arr13)"/>
+    <rect x="472" y="136" width="336" height="64" rx="32" ry="32" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/shield-lock" x="500" y="154" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="654" y="177" text-anchor="middle" font-size="22" font-weight="bold" fill="#C8102E">规则定级后执行</text>
+    <line x1="814" y1="168" x2="876" y2="168" stroke="#C8102E" stroke-width="3" marker-end="url(#arr13)"/>
+    <rect x="888" y="136" width="336" height="64" rx="32" ry="32" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/receipt" x="916" y="154" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="1070" y="177" text-anchor="middle" font-size="22" font-weight="bold" fill="#1F2329">每一步有据可查</text>
+  </g>
+
+  <g id="online" data-pptx-bounds="56 222 572 420">
+    <rect x="56" y="222" width="572" height="420" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/circle-check" x="76" y="240" width="24" height="24" fill="#2F9E6E" stroke-width="2"/>
+    <text x="110" y="259" font-size="20" font-weight="bold" fill="#1F2329">已经上线的三个入口</text>
+    <use data-icon="tabler-outline/message-circle" x="76" y="304" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="322" font-size="18" font-weight="bold" fill="#1F2329">微信公众号</text>
+    <text x="112" y="352" font-size="16" fill="#1F2329">消息里只做查询；要办理时发链接，到网页确认</text>
+    <use data-icon="tabler-outline/device-mobile" x="76" y="400" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="418" font-size="18" font-weight="bold" fill="#1F2329">安卓 App</text>
+    <text x="112" y="448" font-size="16" fill="#1F2329">已发布安装包，下载二维码在最后一页</text>
+    <use data-icon="tabler-outline/world" x="76" y="496" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="514" font-size="18" font-weight="bold" fill="#1F2329">网页版</text>
+    <text x="112" y="544" font-size="16" fill="#1F2329">今天的现场演示就运行在线上网页版</text>
+    <text x="76" y="614" font-size="14" fill="#646A73">三个入口共用同一套后端、规则和审计</text>
+  </g>
+
+  <g id="next" data-pptx-bounds="652 222 572 420">
+    <rect x="652" y="222" width="572" height="420" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/arrow-right" x="672" y="240" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="706" y="259" font-size="20" font-weight="bold" fill="#C8102E">当前边界与下一步</text>
+    <text x="672" y="306" font-size="15" font-weight="bold" fill="#646A73">边界</text>
+    <text x="672" y="336" font-size="17" fill="#1F2329">认证、核心系统和商户均为模拟；<tspan x="672" dy="28">规则阈值是比赛原型参数</tspan></text>
+    <text x="672" y="422" font-size="15" font-weight="bold" fill="#646A73">下一步</text>
+    <circle cx="680" cy="448" r="4" fill="#C8102E"/>
+    <text x="694" y="454" font-size="17" fill="#1F2329">接入行内身份认证和核心系统</text>
+    <circle cx="680" cy="486" r="4" fill="#C8102E"/>
+    <text x="694" y="492" font-size="17" fill="#1F2329">增加活体检测、设备绑定和 U 盾</text>
+    <circle cx="680" cy="524" r="4" fill="#C8102E"/>
+    <text x="694" y="530" font-size="17" fill="#1F2329">沙箱升级为容器级隔离</text>
+    <circle cx="680" cy="562" r="4" fill="#C8102E"/>
+    <text x="694" y="568" font-size="17" fill="#1F2329">审计哈希链加外部锚点</text>
+    <circle cx="680" cy="600" r="4" fill="#C8102E"/>
+    <text x="694" y="606" font-size="17" fill="#1F2329">模型回复改为流式输出</text>
+  </g>
+</svg>

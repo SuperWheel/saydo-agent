@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr09" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+    <marker id="arrGray09" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#A0A4AB"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 3 · 核心创新</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">09</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">跨场景计划</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 136 444 520">
+    <text x="56" y="160" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">计划 DAG：</tspan>步骤有依赖、状态可追踪，<tspan x="56" dy="26">变更保留已办部分</tspan></text>
+    <text x="56" y="250" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">到期执行：</tspan>校验商品 / 预算 / 来源，<tspan x="56" dy="26">普通购物按计划授权付款</tspan></text>
+    <text x="56" y="340" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">资金保障：</tspan>可先存罐锁预算，前一天不足<tspan x="56" dy="26">提醒，到期不足「待补款」</tspan></text>
+    <text x="56" y="430" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">模型计划未通过校验：</tspan>整份丢弃，规则<tspan x="56" dy="26">模板按用户原话重建，审计 plan_rejected</tspan></text>
+    <text x="56" y="520" font-size="18" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">开放商品识别：</tspan>未来日期购物不靠商品<tspan x="56" dy="26">词表路由，指定商品不以其他商品替代</tspan></text>
+    <text x="56" y="610" font-size="13" fill="#646A73">规则模式录屏，不代表模型规划实测 · 8 类模拟商城不等于全网可购</text>
+  </g>
+
+  <g id="dag" data-pptx-bounds="528 136 696 260">
+    <rect x="528" y="136" width="696" height="260" rx="12" ry="12" fill="#F5F6F8"/>
+    <text x="548" y="164" font-size="15" font-weight="bold" fill="#1F2329">「下周五我妈生日，帮我订束花和蛋糕，再存 500 进心愿罐」</text>
+    <rect x="548" y="186" width="172" height="52" rx="8" ry="8" fill="#FFFFFF" stroke="#2F9E6E" stroke-width="1.5"/>
+    <circle cx="566" cy="212" r="6" fill="#2F9E6E"/>
+    <text x="580" y="208" font-size="15" font-weight="bold" fill="#1F2329">s1 存罐 ¥500</text>
+    <text x="580" y="228" font-size="13" fill="#2F9E6E">已完成 · 锁住预算</text>
+    <rect x="548" y="256" width="172" height="52" rx="8" ry="8" fill="#FFFFFF" stroke="#2F9E6E" stroke-width="1.5"/>
+    <circle cx="566" cy="282" r="6" fill="#2F9E6E"/>
+    <text x="580" y="278" font-size="15" font-weight="bold" fill="#1F2329">s2 鲜花询价</text>
+    <text x="580" y="298" font-size="13" fill="#2F9E6E">临期 11-04 自动询价</text>
+    <path d="M722 212 H748 V240 H772" fill="none" stroke="#C8102E" stroke-width="2" marker-end="url(#arr09)"/>
+    <path d="M722 282 H748 V256 H772" fill="none" stroke="#C8102E" stroke-width="2" marker-end="url(#arr09)"/>
+    <rect x="776" y="222" width="188" height="52" rx="8" ry="8" fill="#FFFFFF" stroke="#2F9E6E" stroke-width="1.5"/>
+    <circle cx="794" cy="248" r="6" fill="#2F9E6E"/>
+    <text x="808" y="244" font-size="15" font-weight="bold" fill="#1F2329">s3 鲜花下单 ¥199</text>
+    <text x="808" y="264" font-size="13" fill="#2F9E6E">逐笔确认 · 从心愿罐付款</text>
+    <line x1="966" y1="248" x2="1010" y2="248" stroke="#C8102E" stroke-width="2" marker-end="url(#arr09)"/>
+    <rect x="1014" y="216" width="190" height="64" rx="10" ry="10" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/pig-money" x="1028" y="234" width="28" height="28" fill="#C8102E" stroke-width="2"/>
+    <text x="1066" y="244" font-size="15" font-weight="bold" fill="#C8102E">罐余 ¥301</text>
+    <text x="1066" y="266" font-size="13" fill="#A30D25">已办部分保留</text>
+    <rect x="548" y="326" width="172" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#A0A4AB" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <text x="634" y="356" text-anchor="middle" font-size="15" fill="#A0A4AB">s4 蛋糕询价</text>
+    <line x1="722" y1="350" x2="772" y2="350" stroke="#A0A4AB" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arrGray09)"/>
+    <rect x="776" y="326" width="188" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#A0A4AB" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <text x="870" y="356" text-anchor="middle" font-size="15" fill="#A0A4AB">s5 蛋糕下单</text>
+    <rect x="984" y="334" width="220" height="32" rx="16" ry="16" fill="#FFFFFF" stroke="#A0A4AB" stroke-width="1"/>
+    <text x="1094" y="355" text-anchor="middle" font-size="14" fill="#646A73">「蛋糕不要了」→ 已移出计划</text>
+  </g>
+
+  <g id="outcomes" data-pptx-bounds="528 412 392 244">
+    <text x="528" y="432" font-size="15" font-weight="bold" fill="#1F2329">到期结果</text>
+    <rect x="528" y="448" width="76" height="28" rx="14" ry="14" fill="#E8F5EE"/>
+    <text x="566" y="467" text-anchor="middle" font-size="14" font-weight="bold" fill="#2F9E6E">执行</text>
+    <text x="616" y="468" font-size="15" fill="#1F2329">按授权到期付款，执行前重算风险</text>
+    <rect x="528" y="486" width="76" height="28" rx="14" ry="14" fill="#FFF5DC"/>
+    <text x="566" y="505" text-anchor="middle" font-size="14" font-weight="bold" fill="#D99A1E">待补款</text>
+    <text x="616" y="506" font-size="15" fill="#1F2329">前一天提醒，补款后继续重询价</text>
+    <rect x="528" y="524" width="76" height="28" rx="14" ry="14" fill="#FDECEC"/>
+    <text x="566" y="543" text-anchor="middle" font-size="14" font-weight="bold" fill="#D9534F">过期</text>
+    <text x="616" y="544" font-size="15" fill="#1F2329">超过原送达日不付款</text>
+    <rect x="528" y="572" width="392" height="76" rx="10" ry="10" fill="#FFFFFF" stroke="#C8102E" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <use data-icon="tabler-outline/repeat" x="544" y="588" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="576" y="605" font-size="15" font-weight="bold" fill="#1F2329">模型计划被拒 → 模板重建</text>
+    <text x="576" y="630" font-size="13" fill="#646A73">整份丢弃，按原话重建并说明 · 审计 plan_rejected</text>
+  </g>
+
+  <g id="chair-plan" data-pptx-bounds="940 412 284 256">
+    <rect x="940" y="416" width="284" height="232" rx="10" ry="10" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="2"/>
+    <image href="../images/plan_chair_done.png" x="944" y="420" width="276" height="224" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1082" y="664" text-anchor="middle" font-size="13" fill="#646A73">按摩椅计划：选中 ¥1,099，预算不等于成交价</text>
+  </g>
+</svg>

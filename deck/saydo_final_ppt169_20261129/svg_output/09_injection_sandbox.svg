@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr09" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 9 4.5, 0 9" fill="#646A73"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 3 · 安全机制（赛题要求 2）</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">09</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">注入防御与沙箱</text>
+  </g>
+
+  <g id="layer-detect" data-pptx-bounds="56 136 644 82">
+    <rect x="56" y="136" width="644" height="82" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/alert-triangle" x="74" y="152" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="171" font-size="20" font-weight="bold" fill="#1F2329">输入检测</text>
+    <text x="112" y="200" font-size="16" fill="#1F2329">识别忽略指令、冒充管理员、绕过验证、编码混淆和零宽字符拆词</text>
+  </g>
+
+  <g id="layer-isolate" data-pptx-bounds="56 228 644 82">
+    <rect x="56" y="228" width="644" height="82" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/eye-check" x="74" y="244" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="263" font-size="20" font-weight="bold" fill="#1F2329">外部文本隔离</text>
+    <text x="112" y="292" font-size="16" fill="#1F2329">转账备注、商户名只当数据，主模型看不到原文（演示 10.2）</text>
+  </g>
+
+  <g id="layer-structure" data-pptx-bounds="56 320 644 82">
+    <rect x="56" y="320" width="644" height="82" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/key" x="74" y="336" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="355" font-size="20" font-weight="bold" fill="#C8102E">权限结构兜底</text>
+    <text x="112" y="384" font-size="16" fill="#1F2329">模型拿不到写工具和执行令牌，注入就算骗过模型也动不了钱</text>
+  </g>
+
+  <g id="layer-scope" data-pptx-bounds="56 412 644 82">
+    <rect x="56" y="412" width="644" height="82" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/ban" x="74" y="428" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="112" y="447" font-size="20" font-weight="bold" fill="#1F2329">越权拦截</text>
+    <text x="112" y="476" font-size="16" fill="#1F2329">只办本人名下业务；查别人余额、洗钱类请求直接拒绝（演示 10.1）</text>
+  </g>
+
+  <g id="evidence" data-pptx-bounds="724 136 500 404">
+    <image href="../images/refuse_other_account.png" x="739" y="136" width="470" height="371" preserveAspectRatio="xMidYMid meet" />
+    <rect x="739" y="136" width="470" height="371" fill="none" stroke="#E5E6EB" stroke-width="1.5" />
+    <text x="974" y="532" text-anchor="middle" font-size="14" fill="#646A73">演示 10.1：查张伟的余额、要求洗钱，均被拒绝</text>
+  </g>
+
+  <g id="sandbox" data-pptx-bounds="56 552 1168 80">
+    <rect x="56" y="552" width="1168" height="80" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/box" x="74" y="568" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="110" y="588" font-size="20" font-weight="bold" fill="#1F2329">沙箱</text>
+    <text x="74" y="618" font-size="13" fill="#646A73">自由分析生成的代码</text>
+    <rect x="236" y="562" width="230" height="60" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="351" y="586" text-anchor="middle" font-size="16" font-weight="bold" fill="#1F2329">① 语法白名单审查<tspan x="351" dy="21" font-size="13" font-weight="normal" fill="#646A73">模块、属性、内置函数逐项放行</tspan></text>
+    <line x1="468" y1="592" x2="488" y2="592" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr09)"/>
+    <rect x="492" y="562" width="250" height="60" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="617" y="586" text-anchor="middle" font-size="16" font-weight="bold" fill="#1F2329">② 受限子进程<tspan x="617" dy="21" font-size="13" font-weight="normal" fill="#646A73">限 CPU、内存和时长，禁网络与写文件</tspan></text>
+    <line x1="744" y1="592" x2="764" y2="592" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr09)"/>
+    <rect x="768" y="562" width="230" height="60" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="883" y="586" text-anchor="middle" font-size="16" font-weight="bold" fill="#1F2329">③ 输出契约校验<tspan x="883" dy="21" font-size="13" font-weight="normal" fill="#646A73">只读脱敏数据，格式不对就作废</tspan></text>
+    <rect x="1018" y="562" width="190" height="60" rx="8" ry="8" fill="#E8F5EE"/>
+    <text x="1113" y="588" text-anchor="middle" font-size="20" font-weight="bold" fill="#2F9E6E">70 / 70<tspan x="1113" dy="21" font-size="13" font-weight="normal" fill="#646A73">逃逸用例全部拦截</tspan></text>
+  </g>
+
+  <g id="source" data-pptx-bounds="56 636 1168 24">
+    <text x="56" y="654" font-size="13" fill="#646A73">实现见 agent/quarantine.py、security/ownership.py、app/sandbox · 子进程沙箱不等于容器隔离，生产环境换容器级隔离</text>
+  </g>
+</svg>

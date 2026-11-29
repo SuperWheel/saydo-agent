@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arr05" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 9 4.5, 0 9" fill="#646A73"/>
+    </marker>
+    <marker id="arrRed05" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 2 · 方案与能力</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">05</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">双平面架构</text>
+  </g>
+
+  <g id="frontend" data-pptx-bounds="56 136 744 40">
+    <rect x="56" y="136" width="744" height="40" rx="8" ry="8" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/users" x="72" y="145" width="22" height="22" fill="#646A73" stroke-width="2"/>
+    <text x="104" y="162" font-size="15" fill="#1F2329"><tspan font-weight="bold">用户 · 前端</tspan><tspan fill="#646A73">　对话页 · 卡片（确认 / 验证 / 回执 / 计划） · 运营后台</tspan></text>
+  </g>
+
+  <g id="architecture" data-pptx-bounds="40 186 760 394">
+  <g id="cognitive">
+    <rect x="56" y="186" width="744" height="160" rx="12" ry="12" fill="#FFFFFF" stroke="#C8102E" stroke-width="1.5"/>
+    <use data-icon="tabler-outline/brain" x="72" y="198" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="102" y="215" font-size="17" font-weight="bold" fill="#C8102E">认知平面 <tspan font-size="15" font-weight="normal" fill="#646A73">理解 · 规划 · 解释，只输出「提议」 · 模型 GLM / DeepSeek</tspan></text>
+    <rect x="76" y="250" width="124" height="56" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="138" y="274" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">输入检测<tspan x="138" dy="20" font-size="13" font-weight="normal" fill="#646A73">注入 · PII 脱敏</tspan></text>
+    <line x1="202" y1="278" x2="228" y2="278" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="232" y="250" width="86" height="56" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="275" y="284" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">路由</text>
+    <line x1="320" y1="270" x2="350" y2="246" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <line x1="320" y1="278" x2="350" y2="278" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <line x1="320" y1="286" x2="350" y2="310" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="354" y="230" width="222" height="30" rx="6" ry="6" fill="#FCEBEE"/>
+    <text x="465" y="250" text-anchor="middle" font-size="15" fill="#1F2329">确定性工作流 / 规则兜底</text>
+    <rect x="354" y="264" width="222" height="30" rx="6" ry="6" fill="#FCEBEE"/>
+    <text x="465" y="284" text-anchor="middle" font-size="15" fill="#1F2329">模型工具循环</text>
+    <rect x="354" y="298" width="222" height="30" rx="6" ry="6" fill="#FCEBEE"/>
+    <text x="465" y="318" text-anchor="middle" font-size="15" fill="#1F2329">任务规划器（计划 DAG）</text>
+    <line x1="578" y1="278" x2="600" y2="278" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="604" y="250" width="176" height="56" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="692" y="274" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">事实校验 · 隔离模型<tspan x="692" dy="20" font-size="13" font-weight="normal" fill="#646A73">核对数字 · 备注隔离</tspan></text>
+  </g>
+
+  <g id="boundary">
+    <line x1="56" y1="370" x2="800" y2="370" stroke="#C8102E" stroke-width="2" stroke-dasharray="8,5"/>
+    <rect x="176" y="356" width="504" height="28" rx="14" ry="14" fill="#C8102E"/>
+    <use data-icon="tabler-outline/lock" x="192" y="361" width="18" height="18" fill="#FFFFFF" stroke-width="2"/>
+    <text x="440" y="375" text-anchor="middle" font-size="14" font-weight="bold" fill="#FFFFFF">权限边界：模型只能调只读和提议工具，没有执行令牌</text>
+  </g>
+
+  <g id="execution">
+    <rect x="56" y="394" width="744" height="186" rx="12" ry="12" fill="#F5F6F8"/>
+    <use data-icon="tabler-outline/shield-lock" x="72" y="406" width="22" height="22" fill="#1F2329" stroke-width="2"/>
+    <text x="102" y="423" font-size="17" font-weight="bold" fill="#1F2329">执行平面 <tspan font-size="15" font-weight="normal" fill="#646A73">确定性代码：定级 · 确认 · 验证 · 记账 · 审计</tspan></text>
+    <rect x="76" y="446" width="118" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="135" y="476" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">提议出口</text>
+    <line x1="196" y1="470" x2="218" y2="470" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="222" y="446" width="118" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="281" y="476" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">策略引擎定级</text>
+    <line x1="342" y1="470" x2="364" y2="470" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="368" y="446" width="118" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="427" y="476" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">确认 / 强验证</text>
+    <line x1="488" y1="470" x2="510" y2="470" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="514" y="446" width="118" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#C8102E" stroke-width="1.5"/>
+    <text x="573" y="476" text-anchor="middle" font-size="15" font-weight="bold" fill="#C8102E">一次性令牌</text>
+    <line x1="634" y1="470" x2="656" y2="470" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+    <rect x="660" y="446" width="120" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="720" y="476" text-anchor="middle" font-size="15" font-weight="bold" fill="#1F2329">写工具网关</text>
+    <rect x="76" y="512" width="264" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <use data-icon="tabler-outline/hand-stop" x="90" y="525" width="22" height="22" fill="#D9534F" stroke-width="2"/>
+    <text x="122" y="542" font-size="15" fill="#1F2329">熔断器：疑似绕过即暂停资金操作</text>
+    <rect x="368" y="512" width="412" height="48" rx="8" ry="8" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1"/>
+    <use data-icon="tabler-outline/building-bank" x="382" y="525" width="22" height="22" fill="#1F2329" stroke-width="2"/>
+    <text x="414" y="542" font-size="15" fill="#1F2329">领域服务 → 复式记账核心（模拟） → 审计哈希链</text>
+    <line x1="720" y1="496" x2="720" y2="508" stroke="#646A73" stroke-width="1.5" marker-end="url(#arr05)"/>
+  </g>
+
+  <g id="proposal-link">
+    <path d="M70 306 H48 V470 H68" fill="none" stroke="#C8102E" stroke-width="2" marker-end="url(#arrRed05)"/>
+  </g>
+  </g>
+
+  <g id="tool-stats" data-pptx-bounds="56 592 744 70">
+    <rect x="56" y="592" width="236" height="70" rx="12" ry="12" fill="#F5F6F8"/>
+    <text x="76" y="640" font-size="44" font-weight="bold" fill="#1F2329">81</text>
+    <text x="146" y="622" font-size="15" fill="#646A73">工具</text>
+    <text x="146" y="644" font-size="15" fill="#646A73">共计</text>
+    <rect x="310" y="592" width="236" height="70" rx="12" ry="12" fill="#F5F6F8"/>
+    <text x="330" y="640" font-size="44" font-weight="bold" fill="#1F2329">53</text>
+    <text x="400" y="622" font-size="15" fill="#646A73">模型可见</text>
+    <text x="400" y="644" font-size="15" fill="#646A73">只读 / 提议</text>
+    <rect x="564" y="592" width="236" height="70" rx="12" ry="12" fill="#FCEBEE"/>
+    <text x="584" y="640" font-size="44" font-weight="bold" fill="#C8102E">28</text>
+    <text x="654" y="622" font-size="15" fill="#A30D25">写工具</text>
+    <text x="654" y="644" font-size="15" fill="#A30D25">模型不可见</text>
+  </g>
+
+  <g id="points" data-pptx-bounds="836 140 388 480">
+    <text x="836" y="160" font-size="20" font-weight="bold" fill="#C8102E">认知平面</text>
+    <text x="836" y="192" font-size="20" fill="#1F2329">AI 理解、规划、解释，<tspan x="836" dy="29">仅输出提议</tspan></text>
+    <line x1="836" y1="244" x2="1224" y2="244" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="836" y="278" font-size="20" font-weight="bold" fill="#1F2329">执行平面</text>
+    <text x="836" y="310" font-size="20" fill="#1F2329">规则把关，代码定级、确认、<tspan x="836" dy="29">验证、记账与审计</tspan></text>
+    <line x1="836" y1="362" x2="1224" y2="362" stroke="#E5E6EB" stroke-width="1"/>
+    <use data-icon="tabler-outline/key" x="836" y="380" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="872" y="400" font-size="20" fill="#1F2329">写工具不向模型开放，<tspan x="872" dy="29">执行必须持一次性令牌</tspan></text>
+    <line x1="836" y1="452" x2="1224" y2="452" stroke="#E5E6EB" stroke-width="1"/>
+    <use data-icon="tabler-outline/git-branch" x="836" y="470" width="26" height="26" fill="#C8102E" stroke-width="2"/>
+    <text x="872" y="490" font-size="20" fill="#1F2329">工作流和模型共用策略引擎、<tspan x="872" dy="29">确认卡与工具网关</tspan></text>
+  </g>
+
+  <g id="source" data-pptx-bounds="836 630 388 24">
+    <text x="836" y="648" font-size="13" fill="#646A73">据架构图 §1 重绘 · 同步 main 4a9b3fc</text>
+  </g>
+</svg>

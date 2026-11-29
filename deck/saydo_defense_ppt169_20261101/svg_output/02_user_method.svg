@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <defs>
+    <marker id="arrRed02" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <polygon points="0 0, 10 5, 0 10" fill="#C8102E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 1 · 用户与问题</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">02</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">用户与方法</text>
+  </g>
+
+  <g id="persona" data-pptx-bounds="56 140 600 104">
+    <rect x="56" y="140" width="600" height="104" rx="12" ry="12" fill="#F5F6F8"/>
+    <circle cx="116" cy="192" r="34" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/user" x="98" y="174" width="36" height="36" fill="#C8102E" stroke-width="2"/>
+    <text x="172" y="184" font-size="24" font-weight="bold" fill="#1F2329">陈姐 <tspan font-size="15" font-weight="normal" fill="#646A73">家庭财务管理者 · 示例人物</tspan></text>
+    <text x="172" y="218" font-size="20" fill="#646A73">为父母转账、管开支、记纪念日</text>
+  </g>
+
+  <g id="keywords" data-pptx-bounds="56 266 600 50">
+    <rect x="56" y="268" width="180" height="46" rx="23" ry="23" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <use data-icon="tabler-outline/heart" x="76" y="280" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="106" y="298" font-size="20" fill="#1F2329">父母生活费</text>
+    <rect x="266" y="268" width="180" height="46" rx="23" ry="23" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <use data-icon="tabler-outline/wallet" x="292" y="280" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="322" y="298" font-size="20" fill="#1F2329">家庭开支</text>
+    <rect x="476" y="268" width="180" height="46" rx="23" ry="23" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <use data-icon="tabler-outline/cake" x="502" y="280" width="22" height="22" fill="#C8102E" stroke-width="2"/>
+    <text x="532" y="298" font-size="20" fill="#1F2329">妈妈生日</text>
+  </g>
+
+  <g id="converge" data-pptx-bounds="140 318 432 58">
+    <path d="M146 318 V338 H566 V318 M356 318 V338" fill="none" stroke="#C8102E" stroke-width="2"/>
+    <line x1="356" y1="338" x2="356" y2="376" stroke="#C8102E" stroke-width="2" marker-end="url(#arrRed02)"/>
+  </g>
+
+  <g id="plan-card" data-pptx-bounds="102 378 508 280">
+    <rect x="102" y="380" width="508" height="276" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="2"/>
+    <image href="../images/plan_birthday_top.png" x="106" y="384" width="500" height="268" preserveAspectRatio="xMidYMid meet"/>
+  </g>
+
+  <g id="points" data-pptx-bounds="700 140 524 420">
+    <rect x="700" y="150" width="4" height="86" fill="#C8102E"/>
+    <text x="720" y="168" font-size="15" font-weight="bold" fill="#C8102E">服务对象</text>
+    <text x="720" y="200" font-size="20" fill="#1F2329">兼顾父母照料、家庭开支和纪念日的<tspan x="720" dy="29">家庭财务管理者</tspan></text>
+    <rect x="700" y="262" width="4" height="58" fill="#C8102E"/>
+    <text x="720" y="280" font-size="15" font-weight="bold" fill="#C8102E">痛点</text>
+    <text x="720" y="312" font-size="20" fill="#1F2329">同一目标的办理分散在多个入口</text>
+    <rect x="700" y="346" width="4" height="86" fill="#C8102E"/>
+    <text x="720" y="364" font-size="15" font-weight="bold" fill="#C8102E">方法</text>
+    <text x="720" y="396" font-size="20" fill="#1F2329">一句话生成可修改、可追踪、<tspan x="720" dy="29">按授权到期办理的计划</tspan></text>
+    <rect x="700" y="458" width="4" height="58" fill="#C8102E"/>
+    <text x="720" y="476" font-size="15" font-weight="bold" fill="#C8102E">底线</text>
+    <text x="720" y="508" font-size="20" font-weight="bold" fill="#1F2329">模型提议，规则把关，用户掌握授权</text>
+  </g>
+
+  <g id="note" data-pptx-bounds="700 630 524 24">
+    <text x="700" y="648" font-size="13" fill="#646A73">人物为示例，不编造访谈或用户增长数据 · 左下为规则模式真实计划卡</text>
+  </g>
+</svg>

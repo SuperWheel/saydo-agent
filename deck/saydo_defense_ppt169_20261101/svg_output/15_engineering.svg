@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+  <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 4 · 安全与工程</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">15</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">细节做扎实</text>
+  </g>
+
+  <g id="tile-1" data-pptx-bounds="56 136 376 252">
+    <rect x="56" y="136" width="376" height="252" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <circle cx="100" cy="182" r="22" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/face-id" x="88" y="170" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="136" y="190" font-size="22" font-weight="bold" fill="#1F2329">进入先核身</text>
+    <text x="80" y="242" font-size="15" fill="#1F2329">打开 App 先过人脸核身，签发 30 分钟<tspan x="80" dy="26">进入凭证；未核身调接口被拒，重置</tspan><tspan x="80" dy="26">演示数据后凭证随即失效</tspan></text>
+    <rect x="80" y="330" width="328" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="94" y="353" font-size="13" fill="#646A73">进入核身测试 9 项</text>
+  </g>
+
+  <g id="tile-2" data-pptx-bounds="452 136 376 252">
+    <rect x="452" y="136" width="376" height="252" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <circle cx="496" cy="182" r="22" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/eye-check" x="484" y="170" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="532" y="190" font-size="22" font-weight="bold" fill="#1F2329">事实核对防幻觉</text>
+    <text x="476" y="242" font-size="15" fill="#1F2329">数字和「已办理」的说法都要和账本<tspan x="476" dy="26">核对；对不上的模型草稿被拦下，</tspan><tspan x="476" dy="26">按核对结果改写后才回复</tspan></text>
+    <rect x="476" y="330" width="328" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="490" y="353" font-size="13" fill="#646A73">回归集 157 条最终回复无虚构数字</text>
+  </g>
+
+  <g id="tile-3" data-pptx-bounds="848 136 376 252">
+    <rect x="848" y="136" width="376" height="252" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <circle cx="892" cy="182" r="22" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/settings" x="880" y="170" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="928" y="190" font-size="22" font-weight="bold" fill="#1F2329">设置页热切换</text>
+    <text x="872" y="242" font-size="15" fill="#1F2329">模型（GLM / DeepSeek）、知识检索、<tspan x="872" dy="26">企业微信保存即生效，不用重启；</tspan><tspan x="872" dy="26">密钥不回显、不进审计</tspan></text>
+    <rect x="872" y="330" width="328" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="886" y="353" font-size="13" fill="#646A73">设置页测试：模型 14 · 检索 13 · 企微 14</text>
+  </g>
+
+  <g id="tile-4" data-pptx-bounds="56 408 376 252">
+    <rect x="56" y="408" width="376" height="252" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <circle cx="100" cy="454" r="22" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/users" x="88" y="442" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="136" y="462" font-size="22" font-weight="bold" fill="#1F2329">同名先澄清</text>
+    <text x="80" y="514" font-size="15" fill="#1F2329">两个「张伟」先问转给谁，缺金额<tspan x="80" dy="26">先追问；AA 收款自动拆分，</tspan><tspan x="80" dy="26">分不尽的尾差也有归属</tspan></text>
+    <rect x="80" y="602" width="328" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="94" y="625" font-size="13" fill="#646A73">转账测试 52 项 · 端到端流程 21 项</text>
+  </g>
+
+  <g id="tile-5" data-pptx-bounds="452 408 376 252">
+    <rect x="452" y="408" width="376" height="252" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <circle cx="496" cy="454" r="22" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/file-search" x="484" y="442" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="532" y="462" font-size="22" font-weight="bold" fill="#1F2329">不可信文本隔离</text>
+    <text x="476" y="514" font-size="15" fill="#1F2329">交易备注、商户名这类外部文本<tspan x="476" dy="26">交给隔离模型处理，夹带的指令</tspan><tspan x="476" dy="26">进不了主流程、改不了结果</tspan></text>
+    <rect x="476" y="602" width="328" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="490" y="625" font-size="13" fill="#646A73">账单测试 65 项，含注入备注不影响输出</text>
+  </g>
+
+  <g id="tile-6" data-pptx-bounds="848 408 376 252">
+    <rect x="848" y="408" width="376" height="252" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="1.5"/>
+    <circle cx="892" cy="454" r="22" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/code" x="880" y="442" width="24" height="24" fill="#C8102E" stroke-width="2"/>
+    <text x="928" y="462" font-size="22" font-weight="bold" fill="#1F2329">从零能装能跑</text>
+    <text x="872" y="514" font-size="15" fill="#1F2329">从 GitHub 克隆到新目录，按 README<tspan x="872" dy="26">安装、测试、启动、人脸进入、</tspan><tspan x="872" dy="26">查余额一次跑通</tspan></text>
+    <rect x="872" y="602" width="328" height="36" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="886" y="625" font-size="13" fill="#646A73">当时版本 make test 1420 / 1420</text>
+  </g>
+</svg>

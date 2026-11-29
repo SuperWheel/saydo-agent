@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720" data-pptx-page-role="content" font-family='"PingFang SC", Arial, sans-serif'>
+    <rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>
+  <rect id="hdr-bar" data-pptx-role="header" x="56" y="44" width="5" height="18" fill="#C8102E"/>
+  <text id="hdr-section" data-pptx-role="header" x="70" y="59" font-size="14" font-weight="bold" fill="#C8102E">Part 2 · 方案与能力</text>
+  <line id="ftr-rule" data-pptx-role="footer" x1="56" y1="676" x2="1224" y2="676" stroke="#E5E6EB" stroke-width="1"/>
+  <text id="ftr-text" data-pptx-role="footer" x="56" y="700" font-size="13" fill="#646A73">言行 SayDo Agent · 比赛原型 · 模拟业务</text>
+  <text id="page-num" data-pptx-role="page-number" x="1224" y="700" text-anchor="end" font-size="13" fill="#646A73">04</text>
+
+  <g id="title" data-pptx-bounds="56 70 1168 52">
+    <text x="56" y="110" font-size="36" font-weight="bold" fill="#1F2329">AI 的必要性</text>
+  </g>
+
+  <g id="quote" data-pptx-bounds="56 140 768 68">
+    <rect x="56" y="140" width="768" height="68" rx="12" ry="12" fill="#FCEBEE"/>
+    <use data-icon="tabler-outline/message-chatbot" x="76" y="158" width="32" height="32" fill="#C8102E" stroke-width="2"/>
+    <text x="122" y="183" font-size="20" fill="#A30D25">同一目标：<tspan font-size="24" font-weight="bold" fill="#1F2329">「下周五妈妈生日，订花和蛋糕，再存 500」</tspan></text>
+  </g>
+
+  <g id="points" data-pptx-bounds="56 224 768 132">
+    <circle cx="66" cy="246" r="4" fill="#646A73"/>
+    <text x="82" y="253" font-size="20" fill="#1F2329"><tspan fill="#646A73">传统办理：</tspan>用户自行组织查账、存钱、商品和日期</text>
+    <circle cx="66" cy="290" r="4" fill="#C8102E"/>
+    <text x="82" y="297" font-size="20" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">言行：</tspan>理解目标，生成有依赖的计划并追踪结果</text>
+    <circle cx="66" cy="334" r="4" fill="#C8102E"/>
+    <text x="82" y="341" font-size="20" fill="#1F2329"><tspan font-weight="bold" fill="#C8102E">改主意：</tspan>保留已办部分，移除蛋糕步骤，到期按授权继续</text>
+  </g>
+
+  <g id="compare-table" data-pptx-bounds="56 372 768 284">
+    <rect x="56" y="372" width="768" height="44" rx="8" ry="8" fill="#F5F6F8"/>
+    <text x="72" y="400" font-size="17" font-weight="bold" fill="#646A73">维度</text>
+    <text x="200" y="400" font-size="17" font-weight="bold" fill="#646A73">传统 App 常见方式（设计对照）</text>
+    <text x="508" y="400" font-size="17" font-weight="bold" fill="#C8102E">言行比赛原型</text>
+    <text x="72" y="452" font-size="17" font-weight="bold" fill="#1F2329">组织步骤</text>
+    <text x="200" y="452" font-size="17" fill="#646A73">用户在多个菜单中衔接</text>
+    <text x="508" y="452" font-size="17" fill="#1F2329">一句话生成计划卡</text>
+    <line x1="56" y1="478" x2="824" y2="478" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="72" y="514" font-size="17" font-weight="bold" fill="#1F2329">途中变更</text>
+    <text x="200" y="514" font-size="17" fill="#646A73">用户逐项检查、撤销或重办</text>
+    <text x="508" y="514" font-size="17" fill="#1F2329">「蛋糕不要了」更新计划，<tspan x="508" dy="25">已存款保留</tspan></text>
+    <line x1="56" y1="560" x2="824" y2="560" stroke="#E5E6EB" stroke-width="1"/>
+    <text x="72" y="596" font-size="17" font-weight="bold" fill="#1F2329">日期与结果</text>
+    <text x="200" y="596" font-size="17" fill="#646A73">自己记日期、查进度</text>
+    <text x="508" y="596" font-size="17" fill="#1F2329">临期询价；普通购物按授权到期付款，<tspan x="508" dy="25">风险升高重新确认</tspan></text>
+    <text x="56" y="652" font-size="13" fill="#646A73">表格为设计对照，并非某家银行 App 的实测</text>
+  </g>
+
+  <g id="plan-v2" data-pptx-bounds="874 140 350 516">
+    <rect x="874" y="140" width="350" height="484" rx="12" ry="12" fill="#FFFFFF" stroke="#E5E6EB" stroke-width="2"/>
+    <image href="../images/plan_v2_no_cake.png" x="878" y="144" width="342" height="476" preserveAspectRatio="xMidYMid meet"/>
+    <text x="1049" y="650" text-anchor="middle" font-size="15" fill="#646A73">「蛋糕不要了」后的计划第 2 版</text>
+  </g>
+</svg>
