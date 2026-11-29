@@ -50,7 +50,7 @@ class Decision:
     reasons: list[str] = field(default_factory=list)
     rule_hits: list[str] = field(default_factory=list)
     required_factors: list[str] = field(default_factory=list)
-    factor_mode: str = "all"  # all：要过全部因子；any：任选一个（🔴 小额只因额度升级时）
+    factor_mode: str = "all"  # all：要过全部因子；any：任选一个；none：免密额度内的低额黄色，只确认不核身
     block: bool = False
     block_reason: str | None = None
     cumulative_after_fen: int = 0
@@ -154,9 +154,19 @@ def evaluate(ctx: PolicyContext, rules: dict | None = None) -> Decision:
     )
 
 
+def _nopwd_confirm_only(auth: dict, ctx: PolicyContext, after: int) -> bool:
+    """免密额度内、含本笔的当日与近 24 小时累计都不超过黄色线（1000 元）：只确认，不核身。
+    近 24 小时累计必须由工具上下文明确算过（False），没算过的工具不放宽。"""
+    tier = auth.get("YELLOW_NOPWD_CONFIRM_ONLY")
+    return bool(tier and ctx.moves_money and ctx.facts.get("nopwd_ok") is True
+                and after <= tier["max_daily_fen"] and ctx.facts.get("rolling_24h_over") is False)
+
+
 def _factors(auth: dict, ctx: PolicyContext, level: Risk, hits: list[str], after: int) -> tuple[list[str], str]:
     """🔴 要哪些验证因子：小额、只因额度规则升级的任选一种（人脸或短信），其余人脸 + 短信（rules.yaml 的 auth）。"""
     if level == Risk.YELLOW:
+        if _nopwd_confirm_only(auth, ctx, after):
+            return [], "none"
         return list(auth["YELLOW"]), "any"
     lite = auth.get("RED_ONE_FACTOR")
     # 本人账户内存入、亲密关系绑定：只有本条规则时任选一个因子，注入等风险仍需两个。

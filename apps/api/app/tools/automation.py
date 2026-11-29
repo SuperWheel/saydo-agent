@@ -611,7 +611,7 @@ def edit_order(ctx: ToolContext, selection: dict) -> ToolResult:
 
 
 def order_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
-    from ..payments import apply_nopwd
+    from ..payments import apply_nopwd, transfer_outflows
 
     q = shops.lookup_quote(args["quote_id"])
     block = quote_problem(q, now())
@@ -636,6 +636,9 @@ def order_context(db: Session, args: dict, env: PolicyEnv) -> PolicyContext:
     after = ctx.outflow_today_fen + args["amount_fen"]
     ctx.facts["order_fast_path"] = bool(q and q.shop.whitelisted and pot is not None and after <= _YELLOW_MAX_FEN)
     if not args.get("pot_id"):
+        # 近 24 小时累计（含跨日预占和已执行）只用于「免密额度内只确认」的判断，订单定级仍按 order_strong_auth
+        _, rolling = transfer_outflows(db, env.user_id, 86400, env.exclude)
+        ctx.facts["rolling_24h_over"] = rolling + args["amount_fen"] > _YELLOW_MAX_FEN
         apply_nopwd(db, args, env, ctx, q.shop if q else None)
     return ctx
 

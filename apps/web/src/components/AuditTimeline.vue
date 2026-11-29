@@ -9,6 +9,8 @@ import { api } from '../api'
 const props = defineProps({ trace: { type: String, default: null } })
 
 const LEVEL = { GREEN: '🟢 自动执行', YELLOW: '🟡 需要确认和核身', RED: '🔴 需要强验证' }
+// 免密额度内的低额黄色（factor_mode=none）只确认、不核身，回放里要和「漏了核身」区分开
+const levelOf = (p) => (p.level === 'YELLOW' && p.factor_mode === 'none' ? '🟡 免密额度内，只需确认' : LEVEL[p.level])
 const BREAKER = { readonly: '会话只读', freeze: '暂停办理', handoff: '转人工' }
 const FACTOR = { face: '人脸', sms: '短信验证码', pay_password: '支付密码' }
 const SOURCE = { llm: 'AI 生成', rule: '规则引擎', template: '系统模板' }
@@ -50,7 +52,7 @@ const EVENTS = {
   grounding_retry: ['重写后再校验', (p) => (p.ok ? '通过' : p.problem)],
   assistant_reply: ['助手回复', (p) => `${p.workflow ? '确定性工作流' : SOURCE[p.source] || p.source}`
     + `${p.elapsed_ms != null ? `（${p.elapsed_ms} 毫秒）` : ''}：${p.text}`],
-  policy_decision: ['策略引擎定级', (p) => (p.block ? `拒绝：${p.block_reason}` : `${LEVEL[p.level]} · ${p.reasons.join('；')}`)],
+  policy_decision: ['策略引擎定级', (p) => (p.block ? `拒绝：${p.block_reason}` : `${levelOf(p)} · ${p.reasons.join('；')}`)],
   breaker_tripped: ['触发熔断', (p) => `${p.reason} → ${BREAKER[p.level]}${p.scope === 'session' ? '（本会话）' : '（用户级）'}`],
   scope_refused: ['超出办理范围，已拒绝', (p) => [SCOPE[p.category] || p.category, SCOPE_RULE[p.rule] || p.rule].join(' · ') + ' · 不调用工具'],
   confidentiality_blocked: ['内部提示保密', (p) => CONFIDENTIALITY[p.action] || p.action],
@@ -65,10 +67,11 @@ const EVENTS = {
   auth_challenge: ['发起核身', (p) => p.factors.map((f) => FACTOR[f] || f).join('、')],
   auth_failed: ['验证未通过', (p) => `${FACTOR[p.factor] || p.factor} · 第 ${p.attempts} 次`],
   auth_passed: ['验证通过', (p) => FACTOR[p.factor] || p.factor],
+  nopwd_confirm_only: ['免密授权，免核身', () => '免密额度内，当日与近 24 小时累计不超过 1,000 元，确认后直接签发令牌'],
   card_number_viewed: ['查看完整卡号', (p) => `尾号 ${p.card_tail} · 人脸验证通过后返回一次，卡号不入审计`],
   entry_face_passed: ['进入前人脸核身通过', (p) => `模拟人脸 · 签发进入凭证 ${p.ttl_s / 60} 分钟有效 · jti ${p.jti}`],
   entry_face_failed: ['进入前人脸核身未通过', () => '模拟人脸 · 未签发进入凭证'],
-  policy_revalidated: ['执行前重新校验', (p) => (p.block ? `拒绝：${p.block_reason}` : `${LEVEL[p.level]}，与出卡时一致`)],
+  policy_revalidated: ['执行前重新校验', (p) => (p.block ? `拒绝：${p.block_reason}` : `${levelOf(p)}，与出卡时一致`)],
   token_issued: ['签发执行令牌', (p) => `一次性 · 60 秒有效 · jti ${p.jti}`],
   execution: ['工具网关执行', (p) => [p.status === 'succeeded' ? '成功' : p.status, p.txn_no && `流水号 ${p.txn_no}`].filter(Boolean).join(' · ')],
   execution_failed: ['执行失败', (p) => p.error],
@@ -97,7 +100,7 @@ const STAGES = [
   ['policy', '策略定级', ['scope_refused', 'confidentiality_blocked', 'policy_decision', 'breaker_tripped', 'breaker_blocked']],
   ['confirm', '确认', ['action_created', 'action_confirmed', 'digest_mismatch', 'action_cancelled', 'action_expired', 'action_invalidated',
     'payment_agreement_signed', 'payment_agreement_declined', 'mandate_offer_dismissed']],
-  ['auth', '验证', ['auth_challenge', 'auth_failed', 'auth_passed', 'card_number_viewed', 'entry_face_passed', 'entry_face_failed']],
+  ['auth', '验证', ['auth_challenge', 'auth_failed', 'auth_passed', 'nopwd_confirm_only', 'card_number_viewed', 'entry_face_passed', 'entry_face_failed']],
   ['token', '令牌', ['policy_revalidated', 'token_issued']],
   ['exec', '执行', ['execution', 'execution_failed', 'circuit_open', 'mandate_signed', 'mandate_updated', 'mandate_revoked',
     'contact_added', 'contact_updated', 'contact_deleted', 'contact_intimacy_bound', 'contact_intimacy_unbound', 'pot_withdrawn']],

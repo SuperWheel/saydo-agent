@@ -109,7 +109,7 @@ async function act(kind) {
     </template>
     <div v-if="card.nopwd" class="nopwd" data-testid="confirm-nopwd">
       <van-tag type="success" plain size="medium">免密支付 · 今日已用 {{ card.nopwd.used_today }} / {{ card.nopwd.daily_max }} 元</van-tag>
-      <span class="nopwd-note">本笔仍需确认并核身</span>
+      <span class="nopwd-note">{{ card.auth_mode === 'none' ? '额度内确认即付款' : '本笔仍需确认并核身' }}</span>
     </div>
     <div v-for="[k, v] in card.rows" :key="k" class="row"><span class="k">{{ k }}</span><span class="v">{{ v }}</span></div>
     <div v-if="card.today_after" class="row"><span class="k">今日累计转出</span><span class="v">¥{{ card.today_after }}</span></div>

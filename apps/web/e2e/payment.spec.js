@@ -70,11 +70,14 @@ test('14 首次付款先签《支付服务协议》→ 原交易继续 → 回�
   const nopwd = cards(page, 'confirm-card').nth(2)
   await expect(nopwd).toContainText('🟡')
   await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('免密支付 · 今日已用 0.00 / 2,000.00 元')
-  await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('本笔仍需确认并核身')
+  // 免密额度内、当日累计（含本笔）不超过 1000 元：只确认，不再核身
+  await expect(nopwd.getByTestId('confirm-nopwd')).toContainText('额度内确认即付款')
+  await expect(nopwd).toContainText('免密额度内，确认后直接付款，不再核身')
+  const authBefore = await cards(page, 'auth-card').count()
   await nopwd.getByRole('button', { name: '确认' }).click()
-  await cards(page, 'auth-card').last().getByRole('button', { name: '模拟人脸识别' }).click()
   await expect(cards(page, 'receipt-card').nth(2)).toContainText('转账成功')
-  await expect(cards(page, 'receipt-card').nth(2).getByTestId('receipt-authorization')).toContainText('人脸识别（模拟）')
+  await expect(cards(page, 'auth-card')).toHaveCount(authBefore)
+  await expect(cards(page, 'receipt-card').nth(2).getByTestId('receipt-authorization')).toContainText('免密授权，未再核身')
 
   await say(page, '给我爱人转600')
   const over = cards(page, 'confirm-card').nth(3)

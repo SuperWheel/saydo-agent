@@ -59,6 +59,7 @@ def confirm_card(action) -> dict:
         "level_label": {"YELLOW": "需要确认", "RED": "需要强验证"}[action.level],
         "reasons": action.reasons,
         "auth_hint": auth_hint(action),
+        "auth_mode": action.display.get("auth_mode") or "all",
         "expires_at": action.expires_at.isoformat(),
         "expires_in_s": max(0, int((action.expires_at - now()).total_seconds())),  # 演示时钟快进后，前端按剩余秒数倒计时
         "status": action.status,
@@ -82,6 +83,8 @@ FACTOR_LABELS = {"face": "人脸识别（模拟）", "sms": "短信验证码（�
 
 def auth_hint(action) -> str:
     """确认卡上提示确认后要过哪些验证：小额只因额度升级的只要人脸，其余人脸 + 短信（policy 里算好存在 display）。"""
+    if action.level == "YELLOW" and action.display.get("auth_mode") == "none":
+        return "免密额度内，确认后直接付款，不再核身"
     if action.level == "YELLOW":
         return "确认后完成模拟人脸识别，也可在银行页面改用本人演示支付密码"
     factors = action.display.get("auth_factors") or ["face", "sms"]
