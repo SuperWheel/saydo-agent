@@ -41,6 +41,31 @@ const sending = ref(false)
 const sessionId = ref(null)
 const llm = ref(null)
 const scroller = ref(null)
+// 顶栏：「言行 AI 银行助手」和右侧三个带字按钮放不进一行时，按钮只留图标，品牌名不换行。
+// 带字按钮的宽度在带字状态下量一次记住，之后按「品牌名原宽 + 带字按钮宽」是否超出顶栏可用宽度来切换，避免来回抖动。
+const topEl = ref(null)
+const nameEl = ref(null)
+const toolsEl = ref(null)
+const toolsCompact = ref(false)
+let toolsFullWidth = 0
+function fitTop() {
+  const top = topEl.value, name = nameEl.value, tools = toolsEl.value
+  if (!top || !name || !tools) return
+  if (!toolsCompact.value) toolsFullWidth = tools.offsetWidth
+  const cs = getComputedStyle(top)
+  const avail = top.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.columnGap || 0)
+  toolsCompact.value = name.scrollWidth + toolsFullWidth > avail
+}
+let topObserver = null
+watch(topEl, (el) => {
+  topObserver?.disconnect()
+  topObserver = null
+  if (!el) return
+  topObserver = new ResizeObserver(() => fitTop())
+  topObserver.observe(el)
+  document.fonts?.ready.then(() => { if (!toolsCompact.value) fitTop() })
+})
+onUnmounted(() => topObserver?.disconnect())
 const inputRef = ref(null)
 const auditOpen = ref(false)
 const auditTab = ref('replay')
@@ -873,17 +898,17 @@ const tagKind = (m) => (m.how || m.workflow || m.source === 'rule' ? 'det' : m.s
     <LoginPhone v-else-if="showLogin" :notice="loginNotice" :purpose="pendingBind ? 'bind' : 'login'" @logged-in="onLoggedIn" />
     <EntryFace v-else-if="!entered" :notice="entryNotice" :handoff="fromHandoff" @passed="onEntered" />
     <template v-else>
-    <header class="top" :inert="compareCodes !== null">
-      <div class="name">言行 <small>AI 银行助手</small></div>
+    <header ref="topEl" class="top" :inert="compareCodes !== null">
+      <div ref="nameEl" class="name">言行 <small>AI 银行助手</small></div>
       <div class="sub">
         <van-tag type="danger" plain size="mini">演示环境 · 模拟数据</van-tag>
         <span v-if="me?.display_name" class="who" data-testid="account-name">{{ me.display_name }}</span>
         <span v-if="llm" class="model" @click="openSettings('model')">{{ llm.ready ? `模型 ${llm.model}` : '未配置模型 · 去设置' }}</span>
       </div>
-      <div class="tools">
-        <van-button size="mini" plain icon="orders-o" aria-label="订单" @click="openOrders()">订单</van-button>
-        <van-button size="mini" plain :icon="icon('settings', 'setting-o')" @click="openSettings()">设置</van-button>
-        <van-button size="mini" plain :icon="icon('console', 'records-o')" @click="openAudit()">运营后台</van-button>
+      <div ref="toolsEl" class="tools" :class="{ compact: toolsCompact }">
+        <van-button size="mini" plain icon="orders-o" aria-label="订单" title="订单" :text="toolsCompact ? '' : '订单'" @click="openOrders()" />
+        <van-button size="mini" plain :icon="icon('settings', 'setting-o')" aria-label="设置" title="设置" :text="toolsCompact ? '' : '设置'" @click="openSettings()" />
+        <van-button size="mini" plain :icon="icon('console', 'records-o')" aria-label="运营后台" title="运营后台" :text="toolsCompact ? '' : '运营后台'" @click="openAudit()" />
       </div>
     </header>
 
@@ -992,7 +1017,7 @@ const tagKind = (m) => (m.how || m.workflow || m.source === 'rule' ? 'det' : m.s
   padding: calc(10px + env(safe-area-inset-top)) var(--space-4) 10px;
   background: var(--surface); box-shadow: 0 1px 0 var(--line);
 }
-.name { grid-area: name; min-width: 0; font-size: 19px; font-weight: 700; color: var(--brand); line-height: 26px; letter-spacing: 0.5px; }
+.name { grid-area: name; justify-self: start; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 19px; font-weight: 700; color: var(--brand); line-height: 26px; letter-spacing: 0.5px; }
 .name small { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; margin-left: 6px; letter-spacing: 0; }
 .sub { grid-area: sub; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sub .van-tag { flex-shrink: 0; }
@@ -1000,6 +1025,7 @@ const tagKind = (m) => (m.how || m.workflow || m.source === 'rule' ? 'det' : m.s
 .model { font-size: var(--fs-2xs); color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { grid-area: tools; display: flex; gap: 6px; }
 .tools .van-button { height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius-pill); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-xs); }
+.tools.compact .van-button { width: 30px; padding: 0; }
 .chat { flex: 1; overflow-y: auto; padding: var(--space-4) var(--space-4) var(--space-5); }
 .msg { margin-bottom: var(--space-4); display: flex; flex-direction: column; }
 .msg.user { align-items: flex-end; }
