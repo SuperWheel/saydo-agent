@@ -9,12 +9,12 @@ from app import clock
 from app.auth.actions import PolicyEnv, decide
 from app.auth.tokens import compute_digest
 from app.db import new_session
-from app.models import Card, Contact, PaymentConsent, PendingAction
+from app.models import AuthChallenge, Card, Contact, PaymentConsent, PendingAction
 from app.nlu import rule_intent
 from app.payments import active_mandate, used_today
 from app.security import inspect
 
-from .conftest import confirm, say, text, tool
+from .conftest import confirm, confirm_only, say, text, tool
 from .helpers import balance, events, factors, pass_auth, pass_face, sms_code, verify
 
 
@@ -499,3 +499,69 @@ def test_invalid_validity_rejected(client, days):
     assert card["type"] == "notice" and "有效期" in card["text"]
     with new_session() as db:
         assert active_mandate(db, 1) is None and db.scalar(select(PendingAction.id)) is None
+
+
+# ---------- 免密两档：额度内且累计 ≤ 1000 元只确认；超过 1000 元的亲情豁免仍要一个因子 ----------
+
+def test_nopwd_small_transfer_confirm_only(client):
+    enable(client)
+    card = say(client, "给我妈转500")["cards"][0]
+    assert card["level"] == "YELLOW" and card["auth_mode"] == "none" and card["nopwd"]
+    assert card["auth_hint"] == "免密额度内，确认后直接付款，不再核身"
+    out = confirm_only(client, card).json()
+    assert out["status"] == "succeeded", out
+    proof = out["card"]["authorization"]
+    assert proof["result"] == "nopwd" and proof["factors"] == [] and proof["source"] == "bank_app"
+    with new_session() as db:
+        assert db.scalars(select(AuthChallenge).where(AuthChallenge.action_id == card["action_id"])).first() is None
+        assert used_today(db, 1) == 50_000
+    assert "nopwd_confirm_only" in events(client)
+
+
+def test_nopwd_above_1000_cumulative_still_needs_one_factor(client):
+    enable(client)
+    card = say(client, "给我妈转1500")["cards"][0]
+    assert card["level"] == "YELLOW" and card["auth_mode"] == "any" and card["nopwd"]
+    auth = confirm_only(client, card).json()["card"]
+    assert auth["mode"] == "any" and factors(auth) == ["face", "pay_password"]
+
+
+def test_nopwd_confirm_only_upgrades_when_cumulative_crosses_1000(client):
+    enable(client)
+    first = say(client, "给我妈转500")["cards"][0]
+    assert first["auth_mode"] == "none"
+    second = say(client, "给我妹转800")["cards"][0]
+    assert second["auth_mode"] == "any"
+    assert confirm(client, second).json()["status"] == "succeeded"
+    out = confirm_only(client, first).json()
+    assert out["status"] == "awaiting_auth" and out["card"]["mode"] == "any"
+    assert pass_face(client, out["card"])["status"] == "succeeded"
+
+
+def test_without_mandate_small_family_transfer_still_needs_one_factor(client):
+    card = say(client, "给我妈转500")["cards"][0]
+    assert card["level"] == "YELLOW" and card["auth_mode"] == "any" and "nopwd" not in card
+
+
+def test_nopwd_rolling_24h_over_1000_still_needs_one_factor(client):
+    enable(client)
+    first = say(client, "给我妈转900")["cards"][0]
+    assert first["auth_mode"] == "none" and confirm_only(client, first).json()["status"] == "succeeded"
+    clock.travel(timedelta(hours=13))  # 跨零点：当日累计清零，近 24 小时仍含前一笔 900 元
+    second = say(client, "给我妹转200")["cards"][0]
+    assert second["level"] == "YELLOW" and second["nopwd"]["used_today"] == "0.00"
+    assert second["auth_mode"] == "any"
+
+
+def test_merchant_nopwd_confirm_only_and_rolling_window(client):
+    from .helpers import order
+
+    enable(client)
+    card = order(client, "给妈妈订花")["cards"][0]
+    assert card["level"] == "YELLOW" and card["nopwd"] and card["auth_mode"] == "none"
+    assert confirm_only(client, card).json()["status"] == "succeeded"
+    big = say(client, "给我妈转800")["cards"][0]
+    assert confirm(client, big).json()["status"] == "succeeded"
+    clock.travel(timedelta(hours=13))
+    again = order(client, "给妈妈订花")["cards"][0]
+    assert again["level"] == "YELLOW" and again["nopwd"] and again["auth_mode"] == "any"

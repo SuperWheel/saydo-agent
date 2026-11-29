@@ -264,6 +264,9 @@ def _revalidate(db: Session, a: PendingAction, challenge: AuthChallenge | None =
         return _invalidate(db, a, "风险等级已变化：" + "；".join(decision.reasons))
     if decision.level == Risk[a.level] and decision.factor_mode == "all" and _mode_of(a) == "any":
         a.display = {**a.display, "auth_mode": "all", "auth_factors": decision.required_factors}
+    # 免密只确认的卡：出卡后累计涨过 1000 元等情况不再满足，改为要核身（只升不降）
+    if decision.level == Risk[a.level] and _mode_of(a) == "none" and decision.factor_mode != "none":
+        a.display = {**a.display, "auth_mode": decision.factor_mode, "auth_factors": decision.required_factors}
     return None
 
 
@@ -273,7 +276,7 @@ def _factors_of(a: PendingAction) -> list[str]:
 
 
 def _mode_of(a: PendingAction) -> str:
-    """all：要过全部因子；any：任选一个。"""
+    """all：要过全部因子；any：任选一个；none：免密额度内的低额黄色，只确认不核身。"""
     return a.display.get("auth_mode") or "all"
 
 
@@ -319,6 +322,8 @@ def confirm(db: Session, *, action_id: str, digest: str, user_id: int) -> Outcom
     breaker.on_money_confirmed(db, a)  # 资金转出在确认时计频率；这一笔触发熔断的话，下面的重新校验会拦下
     if (bad := _revalidate(db, a)) is not None:
         return bad
+    if _mode_of(a) == "none":
+        return _execute_confirm_only(db, a)
     ch = AuthChallenge(id="C" + secrets.token_hex(8), action_id=a.id,
                        factors_required=_factors_of(a), factors_passed=[], otp_issued_at=now())
     db.add(ch)
@@ -428,6 +433,19 @@ def _after_cards(db: Session, a: PendingAction) -> list[dict]:
     from ..tools.wealth import resume_after_assess
 
     return invite_after(db, a) + resume_after_assess(db, a) + _scene_order_cards(a)
+
+
+def _execute_confirm_only(db: Session, a: PendingAction) -> Outcome:
+    """免密额度内的低额黄色：本人在银行页确认即执行，不发核身挑战；回执写明按免密授权办理。"""
+    if a.level != "YELLOW" or not a.args.get("nopwd"):
+        raise ActionError(409, "这张确认卡不适用免密，请重新发起")
+    confirmed_at = now().isoformat()
+    a.display = {**a.display, "authorization": {
+        "action_id": a.id, "digest": a.digest, "user_id": a.user_id, "session_id": a.session_id,
+        "version": AUTH_VERSION, "source": "bank_app", "confirmed_at": confirmed_at,
+        "factors": [], "result": "nopwd", "mandate": a.args["nopwd"]}}
+    audit.record(db, a.trace_id, "nopwd_confirm_only", {"action_id": a.id, "mandate": a.args["nopwd"]}, a.session_id)
+    return _execute(db, a)
 
 
 def _execute(db: Session, a: PendingAction) -> Outcome:

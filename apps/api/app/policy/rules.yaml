@@ -21,7 +21,7 @@ rules:
     tool_in: [transfer.create]
     when: {family_transfer_waiver: true}
     elevate_to: YELLOW
-    reason: "符合亲情转账授权的收款关系、付款卡及签约额度，仍需逐笔确认和核身"
+    reason: "符合亲情转账授权的收款关系、付款卡及签约额度，仍需逐笔确认"
 
   - id: new_payee
     tool_in: [transfer.create]
@@ -201,6 +201,10 @@ bank_hard_limits:
 
 auth:
   YELLOW: [face, pay_password]
+  # 免密额度内（nopwd_ok）、含本笔的当日累计和近 24 小时累计都不超过 1000 元，且没有其他风险时只确认、不核身：
+  # 这一档在赛题里本来就是「黄色 = 用户确认」，免密授权开通时已做过人脸 + 短信。累计超过 1000 元的亲情豁免仍要一个因子
+  YELLOW_NOPWD_CONFIRM_ONLY:
+    max_daily_fen: 100000
   RED: [face, sms]                   # 默认两个因子
   # 小额只因为「额度」升到 🔴 时，任选一种验证即可（默认人脸，可改用短信验证码；人脸不能是唯一可选的方式，
   # 见《人脸识别技术应用安全管理办法》第十条）：命中的规则全在 rules 里、单笔和当日累计都不超过上限。

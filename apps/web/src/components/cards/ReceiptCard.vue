@@ -6,6 +6,7 @@ import { bankState, fen, hm, mdhm, providerName, providerState } from '../../sce
 
 const props = defineProps({ card: { type: Object, required: true } })
 const sources = { bank_app: '银行网页', plan: '已核身的购物计划授权' }
+const results = { passed: '已通过', nopwd: '免密授权，未再核身' }
 const factors = { face: '人脸识别（模拟）', sms: '短信验证码（模拟）', pay_password: '支付密码（演示）' }
 const verificationTime = (value) => value?.slice(0, 19).replace('T', ' ')
 const authorizationRows = computed(() => {
@@ -15,7 +16,7 @@ const authorizationRows = computed(() => {
     ['确认来源', sources[proof.source]],
     ['确认时间', verificationTime(proof.confirmed_at)],
     ['验证方式', proof.factors?.map((factor) => factors[factor]).filter(Boolean).join('、')],
-    ['验证结果', proof.result === 'passed' ? '已通过' : null],
+    ['验证结果', results[proof.result] || null],
     ['验证时间', verificationTime(proof.verified_at)],
   ].filter(([, value]) => value)
 })
